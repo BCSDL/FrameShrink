@@ -164,22 +164,35 @@ def test_never_replaces_source_or_existing_output(recordings, tmp_path):
         assert destination.read_bytes() == original
 
 
-@pytest.mark.parametrize("suffix", (".mkv", ".mp4"))
-def test_variable_rate_with_b_frames(suffix, tmp_path):
+@pytest.mark.parametrize("suffix,rate,mux", ((".mkv", 120, ()), (".mp4", 120, ()),
+                        (".mp4", 120, ("-output_ts_offset", "2.25", "-movie_timescale", "1001")),
+                        (".mp4", 2000, ())))
+def test_variable_rate_with_b_frames(suffix, rate, mux, tmp_path):
     source = tmp_path / ("vfr" + suffix)
     out = tmp_path / ("turned" + suffix)
-    tool("ffmpeg", ["-f", "lavfi", "-i", "testsrc2=s=96x64:r=120:d=0.6", "-vf",
+    tool("ffmpeg", ["-f", "lavfi", "-i", f"testsrc2=s=96x64:r={rate}:d={72/rate}", "-vf",
                     "select='not(mod(n,3))+not(mod(n,5))'", "-fps_mode", "vfr",
-                    "-c:v", "libx264", "-bf", "3", "-x264-params", "b-adapt=0", source])
+                    "-c:v", "libx264", "-bf", "3", "-x264-params", "b-adapt=0", *mux, source])
     original = video_frames(source)
     stamps = [float(f["best_effort_timestamp_time"]) for f in original]
     assert any(f["pict_type"] == "B" for f in original)
-    assert len({round(b - a, 3) for a, b in zip(stamps, stamps[1:])}) > 2
+    assert len({round(b - a, 6) for a, b in zip(stamps, stamps[1:])}) > 2
     plan = build_plan(probe(source), Settings(mode="orient", orientation_rotation=270))
     assert not plan.errors, plan.errors
     run_job(plan, str(out))
     assert [float(f["best_effort_timestamp_time"]) for f in video_frames(out)] == pytest.approx(stamps, abs=.0011)
     assert rendered_yuv(out, False) == expected_yuv(rendered_yuv(source), 96, 64, 270, "none")
+    if suffix == ".mp4":
+        # B-frame decode preroll can let the movie edit end a fraction of a
+        # millisecond after the last displayed sample. Both clocks must survive.
+        def endpoints(path):
+            stream = inspect(path, "-select_streams", "v:0", "-show_streams")["streams"][0]
+            tb = Fraction(stream["time_base"])
+            frame = tool("ffmpeg", ["-copyts", "-i", path, "-map", "0:v:0", "-fps_mode", "passthrough",
+                                    "-enc_time_base", "demux", "-f", "framehash", "-"]).splitlines()[-1].split(b",")
+            return tb * int(stream["duration_ts"]), tb * (int(frame[2]) + int(frame[3]))
+
+        assert endpoints(out) == endpoints(source)
 
 
 def test_rotated_anamorphic_hdr10_preserves_samples_and_mastering(tmp_path):

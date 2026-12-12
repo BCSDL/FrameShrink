@@ -161,6 +161,58 @@ def _track_header(fp, size, track_id):
     raise ValueError("无法定位源文件主视频轨的 QuickTime 显示矩阵。")
 
 
+def _movie_timescale(info):
+    with open(info.path, "rb") as fp:
+        for kind, moov, end in _boxes(fp, 0, info.size):
+            if kind != b"moov":
+                continue
+            for kind, body, stop in _boxes(fp, moov, end):
+                if kind != b"mvhd":
+                    continue
+                fp.seek(body)
+                version = fp.read(1)
+                offset = body + (20 if version == b"\1" else 12)
+                if version in (b"\0", b"\1") and offset + 4 <= stop:
+                    fp.seek(offset)
+                    scale, = struct.unpack(">I", fp.read(4))
+                    if 0 < scale <= 2**31 - 1:
+                        return scale
+    raise ValueError("无法读取源 MP4/MOV 的电影时间刻度。")
+
+
+def _mov_timing(info, slot):
+    # The sample table, the last displayed frame and the movie edit can end
+    # at three different times for VFR video with B frames. Keep all three
+    # when the lossless encoder emits packets entirely in display order.
+    scale = 1_000_000
+    options = []
+    video = info.video
+    first = info.packet_index.get("first_time")
+    last = info.packet_index.get("last_pts_time")
+    tail = info.packet_index.get("last_duration_time")
+    rate = engine._fraction(video.get("avg_frame_rate"))
+    count = info.packet_counts.get(video["index"])
+    declared_count = video.get("nb_frames")
+    complete = (not info.packet_index.get("error") and count
+                and (declared_count in (None, "N/A") or str(declared_count) == str(count)))
+    if complete and first is not None and last is not None and tail and rate and video.get("duration_ts") is not None:
+        tb = Fraction(video["time_base"])
+        span = round(last / tb) + round(tail / tb) - round(first / tb)
+        track_ticks = int(video["duration_ts"])
+        # In MOV the average frame rate is sample count divided by the total
+        # decode duration, which can exceed the visible span after B reordering.
+        sample_ticks = round(count / (rate * tb))
+        if sample_ticks > span:
+            lead = (sample_ticks - span) * tb
+            dts = f"if(eq(N,0),min(DTS,PTS-round(({lead})/TB)),DTS)"
+            options += [f"-bsf:{slot}", f"setts=pts=PTS:dts='{dts}':duration=DURATION"]
+        if track_ticks != span and track_ticks != sample_ticks:
+            # The input movie edit, rather than the sample table, determines
+            # duration_ts. Keep its original rounding at the movie time scale.
+            scale = _movie_timescale(info)
+    return [*options, "-movie_timescale", str(scale)]
+
+
 def _matrix_patch(info, target):
     with open(info.path, "rb") as fp:
         offset, header = _track_header(fp, info.size, int(str(info.video["id"]), 0))
@@ -247,7 +299,7 @@ def _encode(info, dest, transform, settings, progress, cancel, telemetry):
     if info.suffix in QUICKTIME:
         # mov_text extradata already includes its original sample-entry boxes.
         # A generated second btrt box changes the copied subtitle description.
-        cmd += ["-movflags", "+faststart+use_metadata_tags", "-movie_timescale", "1000000", "-write_btrt", "0"]
+        cmd += ["-movflags", "+faststart+use_metadata_tags", "-write_btrt", "0", *_mov_timing(info, slot)]
         if video.get("codec_tag_string") in ("hvc1", "hev1", "avc1", "av01"):
             cmd += [f"-tag:{slot}", video["codec_tag_string"]]
     cmd.append(str(dest))

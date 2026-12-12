@@ -46,6 +46,7 @@ def _tree(data, masters, convert):
 def _sei(info):
     entries = info.raw.get("video_frame_side_data", []) or info.video.get("side_data_list", [])
     payload = bytearray()
+    types = set()
     for kind, code in (("Mastering display", 137), ("Content light", 144)):
         entry = next((v for v in entries if kind in v.get("side_data_type", "")), None)
         if not entry:
@@ -57,10 +58,16 @@ def _sei(info):
         else:
             body = struct.pack(">2H", entry["max_content"], entry["max_average"])
         payload.extend(bytes((code, len(body))) + body)
+        types.add(code)
     if not payload:
-        return None
+        return b"", types
     payload.append(0x80)
-    escaped = bytearray((0x4E, 1))  # prefix SEI, layer 0, temporal_id_plus1=1
+    # Prefix SEI, layer 0, temporal_id_plus1=1.
+    return bytes((0x4E, 1)) + _escape_rbsp(payload), types
+
+
+def _escape_rbsp(payload):
+    escaped = bytearray()
     zeros = 0
     for value in payload:
         if zeros >= 2 and value <= 3:
@@ -71,25 +78,78 @@ def _sei(info):
     return bytes(escaped)
 
 
-def _irap_offset(body, video_track, length_size):
+def _keep_sei_messages(nal, replace_types):
+    """Remove replaced messages, retaining timing/user data even in a shared SEI NAL."""
+    original = bytes(nal[2:]).replace(b"\x00\x00\x03", b"\x00\x00")
+    if not original.endswith(b"\x80"):
+        raise ValueError("无效 HEVC SEI 结束标记")
+    end = len(original) - 1
+    keep, pos = bytearray(), 0
+    while pos < end:
+        start = pos
+        numbers = []
+        for _ in range(2):  # payload type and payload size each use 0xff extension bytes
+            value = 0
+            while pos < end and original[pos] == 255:
+                value += 255
+                pos += 1
+            if pos >= end:
+                raise ValueError("无效 HEVC SEI 消息头")
+            numbers.append(value + original[pos])
+            pos += 1
+        kind, size = numbers
+        pos += size
+        if pos > end:
+            raise ValueError("无效 HEVC SEI 消息长度")
+        if kind not in replace_types:
+            keep.extend(original[start:pos])
+    if len(keep) == end:
+        return nal
+    return bytes(nal[:2]) + _escape_rbsp(keep + b"\x80") if keep else b""
+
+
+def _patched_nals(body, video_track, length_size, prefix, replace_types):
     track, n = _vint(body, 0)
     if track != video_track:
         return None
     if len(body) < n + 3 or body[n + 2] & 6:
         raise ValueError("不支持视频 Block lacing")
     cursor = n + 3
+    first_slice = None
     random_access = False
+    sei_ranges = []
     while cursor < len(body):
+        start = cursor
         length = int.from_bytes(body[cursor:cursor + length_size], "big")
         cursor += length_size
         if length < 2 or cursor + length > len(body):
             raise ValueError("无效 HEVC NAL 长度")
-        random_access |= 16 <= ((body[cursor] >> 1) & 63) <= 23
+        kind = (body[cursor] >> 1) & 63
+        if kind <= 31 and first_slice is None:
+            first_slice = start
+            random_access = 16 <= kind <= 23
+        elif kind in (39, 40) and replace_types:
+            sei_ranges.append((start, cursor, cursor + length))
         cursor += length
-    return n + 3 if random_access else None
+    if not random_access:
+        return None
+    # Keep VPS/SPS/PPS and unrelated SEI in order. Emit source static metadata
+    # exactly once, immediately before the first random-access slice.
+    edits = [(first_slice, first_slice, prefix)]
+    for start, begin, end in sei_ranges:
+        nal = body[begin:end]
+        kept = _keep_sei_messages(nal, replace_types)
+        if kept is not nal:
+            edits.append((start, end, len(kept).to_bytes(length_size, "big") + kept if kept else b""))
+    chunks, cursor = [], 0
+    for start, end, replacement in sorted(edits):
+        chunks.extend((body[cursor:start], replacement))
+        cursor = end
+    chunks.append(body[cursor:])
+    return chunks
 
 
-def _patch_blocks(data, video_track, length_size, prefix, group=False):
+def _patch_blocks(data, video_track, length_size, prefix, group=False, replace_types=()):
     """Rebuild only modified Clusters/BlockGroups, keeping sparse cue shifts."""
     view = memoryview(data)
     result = bytearray()
@@ -106,13 +166,12 @@ def _patch_blocks(data, video_track, length_size, prefix, group=False):
             continue
         if ident in (0xA3, 0xA1):
             body = view[a:b]
-            insert = _irap_offset(body, video_track, length_size)
-            if insert is None:
+            chunks = _patched_nals(body, video_track, length_size, prefix, replace_types)
+            if chunks is None:
                 continue
-            chunks = (body[:insert], prefix, body[insert:])
-            new_size = len(body) + len(prefix)
+            new_size = sum(map(len, chunks))
         elif ident == 0xA0 and not group:
-            body, nested = _patch_blocks(view[a:b], video_track, length_size, prefix, group=True)
+            body, nested = _patch_blocks(view[a:b], video_track, length_size, prefix, group=True, replace_types=replace_types)
             if not nested:
                 continue
             chunks = (body,)
@@ -141,7 +200,7 @@ def _patch_blocks(data, video_track, length_size, prefix, group=False):
 
 
 def restore_bitstream_hdr(info, path, check_cancel):
-    sei = _sei(info)
+    sei, replace_types = _sei(info)
     if not sei or Path(path).suffix.lower() != ".mkv":
         return False
     path = Path(path)
@@ -207,7 +266,7 @@ def restore_bitstream_hdr(info, path, check_cancel):
                     if video_track is None:
                         raise ValueError("HDR 恢复未找到目标 HEVC 轨道")
                     prefix = len(sei).to_bytes(length_size, "big") + sei
-                    data, changes = _patch_blocks(data, video_track, length_size, prefix)
+                    data, changes = _patch_blocks(data, video_track, length_size, prefix, replace_types=replace_types)
                     if changes:
                         cluster_shifts[old_position] = changes
                 elif ident == 0x1C53BB6B:

@@ -169,9 +169,10 @@ def test_gpu_parallel_seeks_keyframes_without_losing_frames(fixture_dir, paralle
 
 
 @pytest.mark.parametrize("encoder", ["hevc_nvenc", "hevc_qsv", "libx265"])
-def test_hdr_container_and_bitstream_remain_distinct_with_audio_and_seeking(fixture_dir, encoder, require_encoder):
+def test_hdr_container_and_bitstream_remain_distinct_with_audio_and_seeking(fixture_dir, encoder, require_encoder, monkeypatch):
     if encoder != "libx265":
         require_encoder(encoder)
+    from compressor import engine
     from compressor.engine import _hdr_params
     from compressor.matroska import preserve_container_hdr
     params = "log-level=error:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc:master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(5000000,0):max-cll=500,500:keyint=12:min-keyint=12:scenecut=0"
@@ -202,6 +203,21 @@ def test_hdr_container_and_bitstream_remain_distinct_with_audio_and_seeking(fixt
     preserve_container_hdr(alternative, source)
     info = probe(source)
     assert len([v for v in _hdr_params(info) if v.startswith("master-display")]) == 2
+    # Input GOPs do not survive re-encoding. Give this short output a real
+    # nonzero random-access point so a seek to its Cues cannot start at zero.
+    build = engine.build_command
+
+    def build_seek_fixture(*args, **kwargs):
+        cmd = build(*args, **kwargs)
+        keyframe = ["-force_key_frames:v:0", "1"]
+        if encoder == "hevc_nvenc":
+            keyframe += ["-forced-idr:v:0", "1"]
+        elif encoder == "hevc_qsv":
+            keyframe += ["-forced_idr:v:0", "1"]
+        cmd[-1:-1] = keyframe
+        return cmd
+
+    monkeypatch.setattr(engine, "build_command", build_seek_fixture)
     result = run_job(build_plan(info, Settings(mode="quality", quality=20, encoder=encoder, preset="fast")),
                      str(fixture_dir / f"hdr-distinct-output-{encoder}.mkv"))
     actual = probe(result["path"])
@@ -211,12 +227,18 @@ def test_hdr_container_and_bitstream_remain_distinct_with_audio_and_seeking(fixt
     assert report["checks"]["copied_audio_packets"] is True
     assert report["decode_pipeline"] == {"hevc_nvenc": "cuda", "hevc_qsv": "qsv", "libx265": "cpu"}[encoder]
     # Exercise rewritten Cues/SeekHead, not just sequential playback.
-    seek = subprocess.run(["ffprobe", "-v", "error", "-read_intervals", "1%+0.3", "-select_streams", "v:0",
-                           "-show_frames", "-show_entries", "frame=pts_time", "-of", "json", result["path"]],
+    seek = subprocess.run(["ffprobe", "-v", "error", "-read_intervals", "1.1%+0.3", "-select_streams", "v:0",
+                           "-show_frames", "-show_entries", "frame=pts_time,key_frame:frame_side_data",
+                           "-of", "json", result["path"]],
                           capture_output=True, text=True, creationflags=FLAGS)
     assert seek.returncode == 0, seek.stderr
     frames = json.loads(seek.stdout)["frames"]
-    assert frames and float(frames[0]["pts_time"]) > 0
+    assert frames and frames[0]["key_frame"] == 1
+    assert float(frames[0]["pts_time"]) == pytest.approx(1, abs=1 / 24)
+    hdr = {item["side_data_type"]: item for item in frames[0].get("side_data_list", [])}
+    assert hdr["Content light level metadata"]["max_content"] == 500
+    assert hdr["Content light level metadata"]["max_average"] == 500
+    assert hdr["Mastering display metadata"]["red_x"] == "34000/50000"
 
 
 def test_first_below_does_not_reencode_to_fill_space(basic, fixture_dir, monkeypatch):

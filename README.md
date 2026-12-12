@@ -10,9 +10,9 @@ Android 0.2.3 增加「NPU 辅助首轮码率（实验）」。在麒麟 980 真
 
 | 平台 | 使用入口 | 验证范围 |
 | --- | --- | --- |
-| Windows | 下载 Windows Setup ZIP，解压后双击 `install.cmd`。源码工作区也可双击 `启动帧度.bat` | 本机独立程序和安装后的程序均完成无损压缩和拆分 |
-| Linux | Debian 13 使用 `.deb`，其他发行版使用 wheel 和系统 FFmpeg | Debian 13 容器内安装，WSL2 Ubuntu 验证 NVIDIA 硬解硬编 |
-| macOS | 将 macOS 包中的 FrameShrink.app 拖入「应用程序」，首次启动安装依赖 | 安装包未签名或公证。各版本的 macOS 安装与导出结果见对应发布页，VideoToolbox 硬编待实机验证 |
+| Windows | 下载 Windows Setup ZIP，解压后双击 `install.cmd`。源码工作区也可双击 `启动帧度.bat` | 安装后完成无损压缩、拆分、半速导出及旋转镜像。RTX 4090 Laptop 实测见[验收记录](VALIDATION.md) |
+| Linux | Debian 13 使用 `.deb`，其他发行版可通过 wheel 和系统 FFmpeg 安装 | Debian 13 容器内安装后完成四项导出。WSL2 Ubuntu 另有 NVIDIA 硬解硬编实测 |
+| macOS | 将 macOS 包中的 FrameShrink.app 拖入「应用程序」，首次启动安装依赖 | Apple Silicon 运行器挂载 DMG 后通过四项导出。此包未经 Developer ID 签名及公证，Intel Mac 和 VideoToolbox 硬编待实机验证 |
 | Android | 下载名称以 `android-system-local.apk` 结尾的安装包，使用手机的系统编码器 | 华为 LYA-AL10 真机验证海思 AVC 硬编、锁屏继续、完整解码及原 AAC 哈希。Android 36 模拟器另覆盖系统文件选择和保存 |
 | iOS／iPadOS | 手机本地网页支持添加到主屏幕；另有 SwiftUI 原生工程 | 网页通过 WebKit 验证，原生工程通过 GitHub Actions 的 iPhone 模拟器构建与测试，待真机实测 |
 | 原生鸿蒙 | DevEco 构建的 ArkTS HAP 支持手机、平板、二合一设备 | 未签名 HAP 已通过构建，待开发者签名和设备实测 |

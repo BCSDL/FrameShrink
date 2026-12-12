@@ -1,7 +1,7 @@
 #!/bin/sh
 # Finder and Terminal launches both work with Homebrew's standard paths.
 set -eu
-export PATH="/opt/homebrew/bin:/usr/local/bin:/opt/local/bin:${PATH:-/usr/bin:/bin}"
+export PATH="/opt/homebrew/opt/ffmpeg-full/bin:/usr/local/opt/ffmpeg-full/bin:/opt/homebrew/bin:/usr/local/bin:/opt/local/bin:${PATH:-/usr/bin:/bin}"
 resources=$(cd "$(dirname "$0")/../Resources" && pwd)
 set -- "$resources"/frameshrink-*-py3-none-any.whl "$@"
 wheel=$1

@@ -9,6 +9,8 @@
 | Debian 13 | 在安装包目录运行 `sudo apt install ./frameshrink_*_all.deb`。apt 安装 Qt、FFmpeg 和系统依赖。 | 应用菜单 → 帧度，或运行 `frameshrink`。 |
 | 其他 Linux 桌面 | 通过发行版安装 FFmpeg、Python、venv、Qt 所需 X11/Wayland 运行库和中文字体，然后使用下方 wheel 安装。 | 运行虚拟环境里的 `frameshrink`。 |
 
+在 Mac 上需要对 AV1 进行无损像素旋转或无损编码时，可运行 `brew install ffmpeg-full`。应用启动器会优先使用这个带有 `libaom-av1` 编码器的版本。[Homebrew 完整版](https://formulae.brew.sh/formula/ffmpeg-full)
+
 Windows 安装器依赖 PowerShell 5.1 或更新版本。卸载时可移除开始菜单中的 FrameShrink 快捷方式和 `%LOCALAPPDATA%\FrameShrink\app-版本号` 目录。macOS 可移除应用程序及个人 `~/Library/Application Support/FrameShrink/venv-版本号`。如果安装中断，请先退出安装进程，再移除同目录的对应 `.lock` 空目录并重试。Debian 使用 `sudo apt remove frameshrink`。
 
 ## 使用 wheel

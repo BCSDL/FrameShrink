@@ -62,5 +62,6 @@ class PacketIndex:
         step = self.last_duration or (self.last - self.previous if self.previous is not None else 0)
         end = self.last + max(.001, step) if self.last is not None else None
         return {'frames': self.count, 'first_time': self.first, 'end_time': end,
+                'last_pts_time': self.last, 'last_duration_time': self.last_duration,
                 'keyframes': self.keys, 'timestamps': self.timestamps, 'error': self.error,
                 'is_vfr': self.max_step - self.min_step > max(.0021, self.max_step * .05)}

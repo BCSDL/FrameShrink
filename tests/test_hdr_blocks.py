@@ -15,6 +15,26 @@ def with_crc(children):
     return _element(0xBF, zlib.crc32(children).to_bytes(4, "little")) + children
 
 
+def test_restore_static_hdr_replaces_only_conflicting_sei_in_an_irap():
+    # Mixed prefix SEI includes an extended payload type and an escaped
+    # 00 00 03 sequence. Its unrelated payload must survive byte for byte.
+    def nal(kind, data):
+        body = bytes((kind << 1, 1)) + data
+        return len(body).to_bytes(4, "big") + body
+
+    unrelated = bytes.fromhex("ff 01 05 41 00 00 03 03 42")
+    stale = bytes.fromhex("90 04 00 00 03 00 00")
+    fresh = nal(39, bytes.fromhex("90 04 01 f4 01 f4 80"))
+    parameter_set = nal(33, b"parameter set")
+    slice_data = nal(19, b"first slice") + nal(19, b"second slice")
+    input_packet = parameter_set + nal(39, unrelated + stale + b"\x80") + slice_data + nal(40, stale + b"\x80")
+    output_packet = parameter_set + nal(39, unrelated + b"\x80") + fresh + slice_data
+    block_header = bytes.fromhex("81 00 00 80")
+    cluster = _element(0xA3, block_header + input_packet)
+    actual, _ = _patch_blocks(cluster, 1, 4, fresh, replace_types={144})
+    assert actual == _element(0xA3, block_header + output_packet)
+
+
 def test_hdr_cluster_tracks_sparse_offsets_nested_crcs_and_growing_sizes():
     # Grow the SimpleBlock and the BlockGroup across the one-byte size limit.
     key = block(1, 19, 115)
