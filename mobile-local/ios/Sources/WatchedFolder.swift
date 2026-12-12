@@ -57,6 +57,8 @@ private struct WatchedRule: Codable {
     var enabled: Bool
     var paused: Bool
     var entries: [String: QueueEntry]
+    var startMinute: Int?
+    var endMinute: Int?
 }
 
 private func scope<T>(_ url: URL, _ body: () throws -> T) rethrows -> T {
@@ -169,6 +171,8 @@ final class FolderWatch: ObservableObject {
     var sourceURL: URL? { config.flatMap { try? resolve($0.source) } }
     var customURL: URL? { config?.custom.flatMap { try? resolve($0) } }
     var savedOutput: FolderOutput { config?.output ?? .child }
+    var startMinute: Int? { config?.startMinute }
+    var endMinute: Int? { config?.endMinute }
     var failures: [String] {
         (config?.entries ?? [:]).filter { $0.value.state == "failed" }.map { $0.key + " · " + ($0.value.failure ?? "") }.sorted()
     }
@@ -186,8 +190,13 @@ final class FolderWatch: ObservableObject {
         epoch += 1
         encoder.cancel()
     }
-    func configure(source: URL, output: FolderOutput, custom: URL?, preset: FolderPreset) async throws {
+    func configure(source: URL, output: FolderOutput, custom: URL?, preset: FolderPreset,
+                   startMinute: Int? = nil, endMinute: Int? = nil) async throws {
         guard !working && !savingRule else { throw ExportError.message("请先暂停自动队列并等待当前操作结束") }
+        if startMinute != nil || endMinute != nil {
+            guard let startMinute, let endMinute, (0..<1440).contains(startMinute), (0..<1440).contains(endMinute),
+                  startMinute != endMinute else { throw ExportError.message("请选择不同的时段起止时间") }
+        }
         stopCurrent()
         savingRule = true
         defer { savingRule = false }
@@ -208,7 +217,8 @@ final class FolderWatch: ObservableObject {
         }
         try valid(token)
         let rule = try WatchedRule(source:bookmark(source), custom:output == .custom ? custom.map(bookmark) : nil, output:output,
-                                   preset:preset, enabled:true, paused:false, entries:entries)
+                                   preset:preset, enabled:true, paused:false, entries:entries,
+                                   startMinute:startMinute, endMinute:endMinute)
         stopCurrent()
         try persist(rule)
         status = "正在监视 " + source.lastPathComponent
@@ -269,6 +279,12 @@ final class FolderWatch: ObservableObject {
             guard let name = ready.sorted().first, var entry = rule.entries[name] else {
                 if status == "等待检查监视文件夹" { status = "等待新视频" }
                 return
+            }
+            if let begin = rule.startMinute, let end = rule.endMinute {
+                let clock = Calendar.current.dateComponents([.hour,.minute], from:now)
+                let minute = (clock.hour ?? 0) * 60 + (clock.minute ?? 0)
+                let inside = begin < end ? minute >= begin && minute < end : minute >= begin || minute < end
+                if !inside { status = "等待允许启动的时间段"; return }
             }
             processing = name
             status = "正在处理 " + name
@@ -374,6 +390,17 @@ struct FolderWatchView: View {
     @State private var picking = false
     @State private var pickOutput = false
     @State private var saving = false
+    @State private var limitHours = false
+    @State private var begin = Date()
+    @State private var end = Date()
+
+    private func time(_ minute: Int) -> Date {
+        Calendar.current.date(bySettingHour:minute/60,minute:minute%60,second:0,of:Date()) ?? Date()
+    }
+    private func minute(_ time: Date) -> Int {
+        let parts = Calendar.current.dateComponents([.hour,.minute], from:time)
+        return (parts.hour ?? 0)*60 + (parts.minute ?? 0)
+    }
 
     var body: some View {
         Form {
@@ -392,12 +419,19 @@ struct FolderWatchView: View {
             Section("自动处理预设") {
                 if model.enabled { Text("已保存：" + model.presetLabel) }
                 Text("主界面当前设置：" + (preset?.label ?? "请先输入有效参数"))
+                Toggle("限制新任务启动时段", isOn:$limitHours)
+                if limitHours {
+                    DatePicker("开始", selection:$begin, displayedComponents:.hourAndMinute)
+                    DatePicker("结束", selection:$end, displayedComponents:.hourAndMinute)
+                }
                 Button(model.enabled ? "更新监视和处理预设" : "保存当前预设并启用") {
                     guard let source, let preset else { return }
                     saving = true
                     Task {
                         defer { saving = false }
-                        do { try await model.configure(source:source, output:output, custom:custom, preset:preset) }
+                        do { try await model.configure(source:source, output:output, custom:custom, preset:preset,
+                                                       startMinute:limitHours ? minute(begin) : nil,
+                                                       endMinute:limitHours ? minute(end) : nil) }
                         catch { model.notice(error.localizedDescription) }
                     }
                 }.disabled(source == nil || preset == nil || (output == .custom && custom == nil) || saving || model.working)
@@ -421,7 +455,10 @@ struct FolderWatchView: View {
                 }
             }
         }.navigationTitle("监视文件夹")
-        .onAppear { source = model.sourceURL; output = model.savedOutput; custom = model.customURL }
+        .onAppear {
+            source = model.sourceURL; output = model.savedOutput; custom = model.customURL
+            limitHours = model.startMinute != nil; begin = time(model.startMinute ?? 1320); end = time(model.endMinute ?? 420)
+        }
         .fileImporter(isPresented:$picking, allowedContentTypes:[.folder]) { result in
             switch result {
             case .success(let url): if pickOutput { custom = url } else { source = url }
