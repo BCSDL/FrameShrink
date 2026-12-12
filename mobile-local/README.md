@@ -1,5 +1,11 @@
 # 手机本地处理
 
+## 监视文件夹
+
+Android 系统版 0.2.7 可在主界面保存当前操作为自动预设。经系统面板授权后，应用在前台补扫新增 MP4，可限制新任务启动时段。麒麟 980 已实测自动处理、重启去重、指定目录及在源目录创建成品子目录。[Android 使用方法](android-native/README.md)
+
+iOS 0.2.7 原生工程提供前台监视 MP4、MOV、M4V。可将成品存到监视目录的子目录、应用文稿或另选的授权目录。手机网页、Android 增强编辑版及原生鸿蒙版目前使用手动选片。系统录屏相册和普通文档目录在鸿蒙上使用不同的授权机制，当前没有原生鸿蒙真机可核对其访问范围。[华为文件授权说明](https://developer.huawei.com/consumer/cn/doc/harmonyOS-faqs/faqs-local-file-manager-71/)
+
 ## Android 和手机浏览器
 
 Android 10+ 还可安装单独的系统编码版 APK，使用 Media3 调用本机 MediaCodec。它适用于需要手机硬件加速的常规 H.264 短片，显示实际编码器名称及硬件标记，可与下面的离线 WebAssembly 版同时安装。具体输入条件及两种签名包见 [Android 系统编码版](android-native/README.md)。

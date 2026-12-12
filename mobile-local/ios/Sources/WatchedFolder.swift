@@ -172,6 +172,9 @@ final class FolderWatch: ObservableObject {
     var failures: [String] {
         (config?.entries ?? [:]).filter { $0.value.state == "failed" }.map { $0.key + " · " + ($0.value.failure ?? "") }.sorted()
     }
+    var waiting: [String] {
+        (config?.entries ?? [:]).filter { $0.value.state == "pending" }.map { $0.key }.sorted()
+    }
     func notice(_ text: String) { status = text }
     private func persist(_ rule: WatchedRule) throws {
         try FileManager.default.createDirectory(at: stateFile.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -401,6 +404,7 @@ struct FolderWatchView: View {
             }
             Section("队列") {
                 Text(model.status)
+                ForEach(model.waiting, id:\.self) { Text($0).font(.footnote) }
                 if model.enabled {
                     Button(model.paused ? "继续自动队列" : "暂停自动队列") {
                         do { try model.togglePause() } catch { model.notice(error.localizedDescription) }
