@@ -1,5 +1,18 @@
 name: Publish mobile editor
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'mobile-local/public/**'
+      - 'mobile-local/licenses/**'
+      - 'mobile-local/build.mjs'
+      - 'mobile-local/install-engine.js'
+      - 'mobile-local/sw-template.js'
+      - 'mobile-local/package*.json'
+      - 'LICENSE'
+      - 'THIRD_PARTY.md'
+      - '.github/workflows/mobile-site.yml'
 permissions:
   contents: read
   pages: write

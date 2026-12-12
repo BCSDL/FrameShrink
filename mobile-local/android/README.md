@@ -2,7 +2,7 @@
 
 公开编辑版 0.2.6 首次打开时可点「下载并打开」，安装约 31 MiB 的固定版本引擎。应用校验组件的 SHA-256 后将其保存在专用目录，此后不需要网络。下载只请求这两个引擎文件。可从系统文件选择器导入和保存成品，拆分结果会保存为 ZIP。实体旋转、变速、画质和格式范围见[各个操作](../README.md)。此包可与支持海思硬编的系统编码版同时安装。
 
-构建此版本使用 `python mobile-local/android/package.py --download-engine`。省略该选项生成包含引擎的本机开发版。
+构建此版本使用 `python mobile-local/android/package.py --download-engine`。生成的 `android-editor-local.apk` 采用 release 配置并用本机调试密钥签名。省略该选项生成包含引擎的本机开发版。
 
 以下说明适用于完全内置引擎的版本。在系统文件选择器中选视频，处理后点“保存成品”选择位置。该 APK 包含与手机网页版相同的页面和单线程 FFmpeg WebAssembly 引擎。处理和校验都在设备内完成。应用只读取用户选择的文档、写入用户选定的目标，权限清单无需网络权限。手机 WebView 负责运行页面、Worker 和 WebAssembly，需要能运行当前网页语法的系统 WebView。安装包最低 Android 版本为 8.0，实际宿主验证见顶层验证记录。
 

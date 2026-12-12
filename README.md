@@ -4,7 +4,7 @@
 
 ## 下载与平台状态
 
-桌面版 0.2.5 新增变速、旋转与镜像，手机通过局域网控制电脑时也可使用。手机本机运行的是独立客户端，Android 系统编码版目前为 0.2.3。下载和验证记录见 [桌面 0.2.5](https://github.com/BCSDL/FrameShrink/releases/tag/v0.2.5) 和 [Android 0.2.3](https://github.com/BCSDL/FrameShrink/releases/tag/v0.2.3)。
+桌面版 0.2.5 支持压缩、拆分、变速和旋转镜像。移动版 0.2.6 新增手机本机编辑。Android 提供系统编码和完整短片编辑两个入口，手机浏览器也可离线使用。[桌面下载](https://github.com/BCSDL/FrameShrink/releases/tag/v0.2.5) · [移动版下载](https://github.com/BCSDL/FrameShrink/releases/tag/v0.2.6) · [打开手机本地编辑器](https://bcsdl.github.io/FrameShrink/)
 
 Android 0.2.3 增加「NPU 辅助首轮码率（实验）」。在麒麟 980 真机上，抽样试编使 5 分钟样片首次完整编码就达到 55 MiB 上限要求。CPU 执行相同分析也能得到相同的视频码流，NPU 选项默认关闭。[六轮同片对照与耗电测量条件](docs/麒麟980-NPU实测.md)
 
@@ -13,9 +13,9 @@ Android 0.2.3 增加「NPU 辅助首轮码率（实验）」。在麒麟 980 真
 | Windows | 下载 Windows Setup ZIP，解压后双击 `install.cmd`。源码工作区也可双击 `启动帧度.bat` | 安装后完成无损压缩、拆分、半速导出及旋转镜像。RTX 4090 Laptop 实测见[验收记录](VALIDATION.md) |
 | Linux | Debian 13 使用 `.deb`，其他发行版可通过 wheel 和系统 FFmpeg 安装 | Debian 13 容器内安装后完成四项导出。WSL2 Ubuntu 另有 NVIDIA 硬解硬编实测 |
 | macOS | 将 macOS 包中的 FrameShrink.app 拖入「应用程序」，首次启动安装依赖 | Apple Silicon 运行器挂载 DMG 后通过四项导出。此包未经 Developer ID 签名及公证，Intel Mac 和 VideoToolbox 硬编待实机验证 |
-| Android | 下载名称以 `android-system-local.apk` 结尾的安装包，使用手机的系统编码器 | 华为 LYA-AL10 真机验证海思 AVC 硬编、锁屏继续、完整解码及原 AAC 哈希。Android 36 模拟器另覆盖系统文件选择和保存 |
-| iOS／iPadOS | 手机本地网页支持添加到主屏幕；另有 SwiftUI 原生工程 | 网页通过 WebKit 验证，原生工程通过 GitHub Actions 的 iPhone 模拟器构建与测试，待真机实测 |
-| 原生鸿蒙 | DevEco 构建的 ArkTS HAP 支持手机、平板、二合一设备 | 未签名 HAP 已通过构建，待开发者签名和设备实测 |
+| Android | 系统编码版使用手机硬编，增强编辑版提供无损像素旋转、限帧和拆分。两个 APK 可以同时安装 | 麒麟 980 真机验证 120 fps 原片加减速、音高、海思硬编和 HDR10 方向标记。增强版首次联网安装引擎后可离线编辑 |
+| iOS／iPadOS | Safari 打开手机本地编辑器，可添加到主屏幕。另有 SwiftUI 原生工程 | 网页通过 WebKit 离线导出验证。原生验证使用 iPhone 模拟器，真机和 TestFlight 分发待完成 |
+| 原生鸿蒙 | 浏览器可打开编辑器。ArkTS 原生工程提供系统压缩和内置编辑器两个入口 | DevEco 已构建未签名 HAP，包内编辑资源已核对。ArkWeb 的系统选片、导出与保存待真机验证 |
 
 桌面安装所需依赖、命令和日志目录见 [桌面安装说明](docs/DESKTOP.md)。手机本机压缩和远程使用电脑显卡的入口见 [移动端说明](mobile-local/README.md) 和 [手机控制电脑](mobile/README.md)。麒麟 980 真机推理测试、高通、联发科、三星、Google、苹果和原生鸿蒙的媒体及推理接口见 [移动芯片与 NPU](docs/移动芯片与NPU.md)。桌面基准及上游源码对照见 [性能与开源项目](docs/性能与开源项目.md)。
 
