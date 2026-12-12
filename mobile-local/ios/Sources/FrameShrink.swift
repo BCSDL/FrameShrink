@@ -208,6 +208,10 @@ private struct ExportView: View {
                         DisclosureGroup("高级设置") { Toggle("允许音高随倍速变化", isOn: $pitch) }
                     }
                 }.disabled(model.busy)
+                Section {
+                    Link("打开完整本地短片编辑器", destination: URL(string: "https://bcsdl.github.io/FrameShrink/")!)
+                    Text("可在此设备的浏览器中选择短片并进行像素旋转、限制帧率或拆分。").font(.footnote)
+                }.disabled(model.busy)
                 if needsCap {
                     Section("最终大小上限（MiB）") {
                         TextField("8", text: $cap).keyboardType(.decimalPad)

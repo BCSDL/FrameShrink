@@ -34,13 +34,15 @@ import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
-/** The APK contains the entire site. Only selected content URIs cross the activity boundary. */
+/** Packaged local site. Only selected content URIs cross the activity boundary. */
 public final class MainActivity extends Activity {
     private static final String ORIGIN = "https://frameshrink.invalid";
     private static final String PAGE = ORIGIN + "/index.html";
     private static final int OPEN_VIDEO = 1, CREATE_RESULT = 2, CHUNK = 65536;
-    private static final long MAX_OUTPUT = 96L * 1024 * 1024;
+    private static final long MAX_OUTPUT = 128L * 1024 * 1024;
     private WebView web;
+    private FrameLayout root;
+    private EditorEngine engine;
     private ValueCallback<Uri[]> inputCallback;
     private boolean choosingOutput;
     private long length;
@@ -51,7 +53,9 @@ public final class MainActivity extends Activity {
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
-        FrameLayout root = new FrameLayout(this);
+        try { engine = new EditorEngine(this); }
+        catch (IOException e) { throw new IllegalStateException("本地资源不可用",e); }
+        root = new FrameLayout(this);
         web = new WebView(this);
         root.addView(web);
         root.setOnApplyWindowInsetsListener((view, insets) -> {
@@ -83,7 +87,7 @@ public final class MainActivity extends Activity {
                     return denied();
                 }
                 try {
-                    InputStream stream = getAssets().open(path.substring(1));
+                    InputStream stream = engine.open(MainActivity.this, path.substring(1));
                     Map<String, String> policy = Collections.singletonMap("Content-Security-Policy",
                             "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; "
                                     + "connect-src 'self' blob:; frame-src 'none'; object-src 'none'; base-uri 'none'");
@@ -104,7 +108,35 @@ public final class MainActivity extends Activity {
             }
         });
         web.addJavascriptInterface(new ExportBridge(), "FrameShrinkFiles");
-        web.loadUrl(PAGE);
+        if (engine.ready()) web.loadUrl(PAGE);
+        else offerEngine("");
+    }
+
+    private void offerEngine(String message) {
+        new AlertDialog.Builder(this).setTitle("安装本地编辑引擎")
+                .setMessage(message + "首次从 npm 的公共 CDN 下载约 31 MiB，并校验 SHA-256。此后可离线使用，所选视频在手机内处理。")
+                .setNegativeButton("退出",(d,w)->finish()).setOnCancelListener(d->finish())
+                .setPositiveButton("下载并打开",(d,w)->{
+                    TextView progress=new TextView(this);
+                    progress.setPadding(32,48,32,32);
+                    progress.setText("正在下载并校验编辑引擎…");
+                    web.setVisibility(android.view.View.GONE);
+                    root.addView(progress);
+                    writer.execute(()->{
+                        try {
+                            engine.install();
+                            runOnUiThread(()->{
+                                if (!isDestroyed() && web!=null) {
+                                    root.removeView(progress);
+                                    web.setVisibility(android.view.View.VISIBLE);
+                                    web.loadUrl(PAGE);
+                                }
+                            });
+                        } catch (IOException e) {
+                            runOnUiThread(()->{ if (!isDestroyed()) { root.removeView(progress); offerEngine("下载失败："+e.getMessage()+"。\n"); } });
+                        }
+                    });
+                }).show();
     }
 
     private void showNotices() {
@@ -154,6 +186,9 @@ public final class MainActivity extends Activity {
                 if (safeName.isEmpty()) safeName = "video.mp4";
                 String mime = "application/octet-stream";
                 if (type != null && type.matches("video/[A-Za-z0-9.+_-]+")) mime = type;
+                else if (safeName.toLowerCase(Locale.ROOT).endsWith(".zip")) mime = "application/zip";
+                else if (safeName.toLowerCase(Locale.ROOT).endsWith(".mov")) mime = "video/quicktime";
+                else if (safeName.toLowerCase(Locale.ROOT).endsWith(".m4v")) mime = "video/mp4";
                 else if (safeName.toLowerCase(Locale.ROOT).endsWith(".mkv")) mime = "video/x-matroska";
                 else if (safeName.toLowerCase(Locale.ROOT).endsWith(".mp4")) mime = "video/mp4";
                 Intent create = new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)

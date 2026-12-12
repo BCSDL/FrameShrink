@@ -1,12 +1,25 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#183d32"><meta name="apple-mobile-web-app-capable" content="yes"><link rel="manifest" href="./app.webmanifest"><link rel="apple-touch-icon" href="./icon-192.png">
-<title>帧度 · 本地压缩</title><link rel="icon" href="./icon-192.png"><link rel="stylesheet" href="./style.css"></head><body><main>
-<header><span>FrameShrink</span><p id="offline">手机本地处理</p></header><h1>视频压缩</h1>
-<p class="intro">适用于 96 MiB、10 分钟以内的 H.264 短片。视频在当前设备中处理，保留原音轨。</p>
-<form id="form"><label for="source">原视频</label><input type="file" id="source" accept="video/*,.mkv" required>
-<label for="cap">最终大小上限 <small>MiB</small></label><input type="number" id="cap" min="0.001" max="96" step="any" value="8" inputmode="decimal" required>
-<p class="hint">1 MiB = 1,048,576 字节。原片已经小于上限时直接保留原文件。</p>
+<title>帧度 · 本地视频处理</title><link rel="icon" href="./icon-192.png"><link rel="stylesheet" href="./style.css"></head><body><main>
+<header><span>FrameShrink</span><p id="offline">手机本地处理</p></header><h1>视频处理</h1>
+<p class="intro">选择手机中的视频，处理完成后另存成品。</p>
+<form id="form"><label for="source">原视频</label><input type="file" id="source" accept="video/*,.mkv,.mov,.m4v" required>
+<label for="mode">处理方式</label><select id="mode"><option value="size">指定大小</option><option value="quality">最高画质</option><option value="speed">仅变速</option><option value="combined">压缩并变速</option><option value="orient">旋转与镜像</option><option value="split">原码流拆分</option></select>
+<div id="sizeOpts"><label for="cap">最终大小上限 <small>MiB</small></label><input type="number" id="cap" min="0.001" max="96" step="any" value="8" inputmode="decimal" required>
+<p class="hint">1 MiB = 1,048,576 字节。成品须小于上限。</p></div>
+<p id="qualityNote" class="hint" hidden>无损编码并核对解码像素。若原文件更小，保留原文件。</p>
+<div id="speedOpts" hidden><label for="speed">播放倍速</label><input id="speed" value="2" type="text" placeholder="例如 0.5、2、3/2" required>
+<p class="hint">按源片当前播放速度计算，默认保留所有原帧和原音高。</p><details><summary>高级设置</summary>
+<label for="fps">输出帧率上限 <small>可留空</small></label><input id="fps" type="text" inputmode="decimal" placeholder="保留全部原帧">
+<label class="check"><input type="checkbox" id="pitch">允许音高随倍速变化</label></details></div>
+<div id="orientOpts" hidden><label for="angle">顺时针旋转</label><select id="angle"><option value="0">0°</option><option value="90" selected>90°</option><option value="180">180°</option><option value="270">270°（逆时针 90°）</option></select>
+<label for="mirror">旋转后镜像</label><select id="mirror"><option value="none">保持方向</option><option value="horizontal">左右镜像</option><option value="vertical">上下镜像</option></select>
+<label for="method">方向写入方式</label><select id="method"><option value="pixels">变换画面像素（无损）</option><option value="metadata">仅修改显示标记（MP4 / MOV / M4V）</option></select>
+<p class="hint">无损像素变换会改变实际画面宽高，成品可能增大。显示标记保留媒体数据，需要播放器识别。</p></div>
+<div id="splitOpts" hidden><label for="partMiB">每段大小上限 <small>MiB，可留空</small></label><input id="partMiB" type="number" inputmode="decimal" min="0.001" step="any">
+<label for="partSec">每段时长上限 <small>秒，可留空</small></label><input id="partSec" type="number" inputmode="decimal" min="0.001" step="any">
+<p class="hint">至少填一项。同时填写时按先达到的条件拆分，成品打包为 ZIP。</p></div>
 <div class="actions"><button id="start" type="submit">开始处理</button><button type="button" id="cancel" hidden>取消</button></div></form>
 <section aria-live="polite"><strong id="status">请选择视频</strong><progress id="progress" max="1" hidden></progress><a id="save" hidden>保存成品</a></section>
-<footer>本机短片模式支持常规 MP4／MKV、8 位 SDR 和 AAC 音轨。长片、HDR、多显卡及拆分可在桌面版处理。<br><a class="notices" href="./licenses/THIRD_PARTY.txt">开源组件与许可</a></footer></main><script type="module" src="./app.js"></script></body></html>
+<footer>手机离线引擎适合 96 MiB 以内的短片。压缩和无损像素编辑支持 10 分钟、1080p 以内的 H.264 8 位 SDR；MP4 方向标记编辑也可保留 HDR。<br><a class="notices" href="./licenses/THIRD_PARTY.txt">开源组件与许可</a></footer></main><script type="module" src="./app.js"></script></body></html>

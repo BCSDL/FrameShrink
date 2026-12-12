@@ -97,6 +97,41 @@ public final class ExportBench extends Instrumentation {
         });
         return text.get();
     }
+    private <T extends View> T described(Class<T> cls,String desc){
+        for(View v:flatten(app.getWindow().getDecorView()))if(cls.isInstance(v)&&desc.contentEquals(v.getContentDescription()==null?"":v.getContentDescription()))return cls.cast(v);
+        throw new IllegalStateException("Missing "+desc);
+    }
+    private void editTrial(String mode,int index) throws Exception {
+        selectActivity(false);
+        boolean turn=mode.equals("rotate"), combined=mode.equals("combined");
+        runOnMainSync(()->{
+            described(Spinner.class,"处理方式").setSelection(turn?2:combined?3:1);
+            described(Spinner.class,"顺时针旋转").setSelection(1);
+            described(Spinner.class,"旋转后的镜像").setSelection(1);
+            described(EditText.class,"播放倍数").setText(mode.equals("slow")?"0.5":"2");
+            find(CheckBox.class,"音高随倍速变化").setChecked(mode.equals("pitch"));
+        });
+        waitForIdleSync();
+        runOnMainSync(()->{
+            // Spinner callbacks normally run during visible layout. Exercise the same
+            // selection callback when Android keeps the device display asleep.
+            Spinner op=described(Spinner.class,"处理方式");
+            op.getOnItemSelectedListener().onItemSelected(op,op.getSelectedView(),op.getSelectedItemPosition(),op.getSelectedItemId());
+            Button go=find(Button.class,"开始导出");if(go==null||!go.isEnabled())throw new IllegalStateException("Export unavailable");
+            go.performClick();
+        });
+        long deadline=now()+120000;String state;
+        while(!(state=status()).contains("校验通过")){
+            if(state.contains("失败")||now()>deadline)throw new IllegalStateException("Edit "+mode+": "+state);
+            Thread.sleep(150);
+        }
+        runOnMainSync(()->activityResult(2,"out-"+index+".mp4"));
+        while(!(state=status()).contains("已保存")){
+            if(state.contains("失败")||now()>deadline)throw new IllegalStateException("Save "+mode+": "+state);
+            Thread.sleep(150);
+        }
+        event("edit",battery().put("mode",mode).put("result",state));
+    }
     private void trial(String mode,int trial) throws Exception {
         selectActivity(mode.equals("cpu"));
         runOnMainSync(()->{
@@ -167,6 +202,7 @@ public final class ExportBench extends Instrumentation {
                     Thread.sleep(20000);
                 }
                 for(int j=0;j<modes.length;j++){
+                    if(modes[j].matches("rotate|slow|fast|pitch|combined")){editTrial(modes[j],j+1);continue;}
                     if(!modes[j].matches("off|on|cpu")) throw new IllegalArgumentException("Unknown mode");
                     // Keep display and governor conditions consistent. Runner is independent of ADB.
                     if(j>0) Thread.sleep(Integer.parseInt(args.getString("rest","25"))*1000L);

@@ -20,6 +20,9 @@ import android.widget.*;
 
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MimeTypes;
+import androidx.media3.common.C;
+import androidx.media3.common.SpeedParameters;
+import androidx.media3.common.audio.SpeedProvider;
 import androidx.media3.common.util.Clock;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector;
@@ -42,6 +45,12 @@ public final class MainActivity extends Activity {
     private TextView selected, status;
     private EditText cap;
     private CheckBox npu;
+    private Spinner operation, rotation, mirror;
+    private LinearLayout sizeOptions, speedOptions, turnOptions, advanced;
+    private EditText factor;
+    private CheckBox changePitch;
+    private TextView description;
+    private Button advancedButton;
     private boolean cpuReference;
     // Only enable by default after controlled target-device evidence warrants it.
     private static final boolean NPU_DEFAULT_ON = false;
@@ -59,9 +68,10 @@ public final class MainActivity extends Activity {
 
     private static final class Job {
         final AtomicBoolean stopped = new AtomicBoolean();
-        final Uri source;
+        Uri source;
         final long cap, start = SystemClock.elapsedRealtime();
         final File temp;
+        File editFile, audioFile;
         MediaCheck before;
         long inputBytes, analysisStart, roundStart;
         int bitrate, attempt;
@@ -86,20 +96,31 @@ public final class MainActivity extends Activity {
         });
         setContentView(scroll);
         TextView title = text(layout, "帧度 · 系统编码"); title.setTextSize(26);
-        text(layout, "MP4 兼容导出 · H.264 SDR，可带一条 AAC 音轨。系统编码器可重写视频配置与容器标签。优先采用设备提供的硬件编码器。");
+        operation = choice(layout, "处理方式", "指定大小压缩", "仅变速", "旋转与镜像", "压缩并变速");
+        description = text(layout, "");
         pick = button(layout,"选择原视频", v -> {
             Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("video/mp4");
             startActivityForResult(intent,1);
         });
         selected = text(layout,"尚未选择文件");
-        text(layout, "最终大小上限（MiB）");
+        sizeOptions = group(layout);
+        text(sizeOptions, "最终大小上限（MiB）");
         cap = new EditText(this); cap.setSingleLine(); cap.setText("8");
-        cap.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL); layout.addView(cap);
+        cap.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL); sizeOptions.addView(cap);
         cpuReference = getIntent().getBooleanExtra("frameshrink_cpu_reference", false);
         npu = new CheckBox(this);
         npu.setText(cpuReference ? "CPU 参考算法（实验对照）" : "NPU 辅助首轮码率（实验）");
         npu.setChecked(NPU_DEFAULT_ON && kirin980() && !cpuReference);
-        layout.addView(npu);
+        sizeOptions.addView(npu);
+        speedOptions = group(layout);
+        text(speedOptions, "播放倍数");
+        factor = new EditText(this); factor.setSingleLine(); factor.setText("2"); factor.setContentDescription("播放倍数"); speedOptions.addView(factor);
+        advancedButton = button(speedOptions,"高级设置", v -> advanced.setVisibility(advanced.getVisibility()==View.VISIBLE ? View.GONE : View.VISIBLE));
+        advanced = group(speedOptions); advanced.setVisibility(View.GONE);
+        changePitch = new CheckBox(this); changePitch.setText("音高随倍速变化"); advanced.addView(changePitch);
+        turnOptions = group(layout);
+        rotation = choice(turnOptions, "顺时针旋转", "0°","90°","180°","270°");
+        mirror = choice(turnOptions, "旋转后的镜像", "不镜像","左右镜像","上下镜像");
         start = button(layout,"开始兼容导出",v -> begin());
         cancel = button(layout,"取消当前任务",v -> stopJob());
         bar = new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal); bar.setMax(100); layout.addView(bar);
@@ -108,6 +129,14 @@ public final class MainActivity extends Activity {
             Intent create = new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
                     .setType("video/mp4").putExtra(Intent.EXTRA_TITLE,name.replaceFirst("(?i)\\.mp4$", "") + "_export.mp4");
             startActivityForResult(create,2);
+        });
+        Intent offline = getPackageManager().getLaunchIntentForPackage("org.frameshrink.local");
+        if (offline != null) button(layout, "打开本机离线编辑器",v->{if(!busy)startActivity(offline);});
+        operation.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            public void onNothingSelected(AdapterView<?> a) { }
+            public void onItemSelected(AdapterView<?> a, View v, int p, long id) {
+                if(!busy){clearVerified();status.setText("");updateControls();}
+            }
         });
         layout.setFocusableInTouchMode(true); layout.requestFocus();
         updateControls();
@@ -119,7 +148,24 @@ public final class MainActivity extends Activity {
     private Button button(LinearLayout parent,String value,View.OnClickListener click) {
         Button b = new Button(this); b.setText(value); b.setOnClickListener(click); parent.addView(b); return b;
     }
+    private LinearLayout group(LinearLayout parent) {
+        LinearLayout g=new LinearLayout(this);g.setOrientation(LinearLayout.VERTICAL);parent.addView(g);return g;
+    }
+    private Spinner choice(LinearLayout parent,String label,String... choices) {
+        text(parent,label);Spinner s=new Spinner(this);s.setContentDescription(label);
+        s.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item,choices));parent.addView(s);return s;
+    }
     private void updateControls() {
+        int op=operation.getSelectedItemPosition();
+        sizeOptions.setVisibility(op==0||op==3?View.VISIBLE:View.GONE);
+        speedOptions.setVisibility(op==1||op==3?View.VISIBLE:View.GONE);
+        turnOptions.setVisibility(op==2?View.VISIBLE:View.GONE);
+        for(View v:new View[]{operation,rotation,mirror,factor,changePitch,advancedButton})v.setEnabled(!busy);
+        start.setText(op==0?"开始兼容导出":"开始导出");
+        description.setText(op==2?"修改 MP4 显示方向标记。原视频、HDR、音轨、字幕和章节保留。显示效果取决于播放器。":
+                op==1?"按原片播放速度变速。原视频包全部保留，AAC 跟随变速并默认保持音高。支持普通 MP4 文本字幕及章节。":
+                op==3?"先变速，再使用系统编码器压缩至大小上限。兼容压缩支持一条 H.264 SDR 视频和最多一条 AAC。":
+                "系统硬件兼容导出 · H.264 SDR，可带一条 AAC。编码器可能重写视频配置与容器标签。");
         pick.setEnabled(!busy); cap.setEnabled(!busy); start.setEnabled(source != null && !busy);
         npu.setEnabled(!busy && (kirin980() || cpuReference));
         cancel.setVisibility(job == null ? View.GONE : View.VISIBLE);
@@ -171,9 +217,15 @@ public final class MainActivity extends Activity {
     private void begin() {
         if (busy || source == null) return;
         try {
-            long bytes = capBytes(cap.getText().toString());
+            int op=operation.getSelectedItemPosition();
+            long bytes = (op==0||op==3)?capBytes(cap.getText().toString()):Long.MAX_VALUE;
+            Mp4Edit.Rate speed=(op==1||op==3)?Mp4Edit.Rate.parse(factor.getText().toString()):new Mp4Edit.Rate(1,1);
             clearVerified(); job = new Job(source,bytes,File.createTempFile("fs-native-", ".mp4", getCacheDir()), npu.isChecked());
-        } catch (IllegalArgumentException | ArithmeticException e) { status.setText("请输入有效的正大小。"); return; }
+            if(op!=0) {
+                startEdit(job,op,speed,rotation.getSelectedItemPosition()*90,mirror.getSelectedItemPosition(),changePitch.isChecked());
+                return;
+            }
+        } catch (IllegalArgumentException | ArithmeticException e) { status.setText("请输入有效的大小或倍速。"); return; }
         catch (IOException e) { status.setText(e.toString()); return; }
         Job j = job; busy = true; updateControls();
         Log.i(EXPORT_LOG, "job_start npu_requested=" + (j.usePlanner && !cpuReference)
@@ -198,6 +250,64 @@ public final class MainActivity extends Activity {
             } catch(Exception e) { main.post(() -> fail(j,e)); }
         });
     }
+    private void startEdit(Job j,int op,Mp4Edit.Rate speed,int degrees,int mirrorMode,boolean pitch) {
+        busy=true;updateControls();bar.setIndeterminate(true);status.setText("读取原片，准备本机处理…");
+        worker.execute(()->{
+            try {
+                try(InputStream in=getContentResolver().openInputStream(j.source);OutputStream out=new FileOutputStream(j.temp)){
+                    if(copy(in,out,j.stopped::get)<=0)throw new IOException("原片为空。");
+                }
+                Mp4Edit movie=new Mp4Edit(j.temp);
+                if(op==2){
+                    movie.orient(degrees,mirrorMode);
+                    main.post(()->finish(j,"显示矩阵校验通过，原媒体轨道原样复制"));return;
+                }
+                boolean audio=movie.prepare(speed,j.stopped::get);
+                if(audio && (speed.value()<0.1 || speed.value()>8))throw new IOException("系统音频处理支持 0.1 至 8 倍。");
+                if(audio) {
+                    j.audioFile=File.createTempFile("fs-native-audio-",".mp4",getCacheDir());
+                    if(!j.audioFile.delete())throw new IOException("无法创建临时音轨。");
+                    main.post(()->encodeEditedAudio(j,movie,speed,pitch,op==3));
+                } else completeEdit(j,movie,speed,op==3);
+            } catch(Exception e){main.post(()->fail(j,e));}
+        });
+    }
+    private void encodeEditedAudio(Job j,Mp4Edit movie,Mp4Edit.Rate speed,boolean pitch,boolean compress) {
+        if(!active(j))return;
+        try {
+            status.setText(pitch?"正在变速并调整音高…":"正在变速并保持音高…");
+            SpeedProvider provider=new SpeedProvider(){
+                public float getSpeed(long timeUs){return (float)speed.value();}
+                public long getNextSpeedChangeTimeUs(long timeUs){return C.TIME_UNSET;}
+            };
+            EditedMediaItem item=new EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(j.temp))).setRemoveVideo(true)
+                    .setSpeed(new SpeedParameters(provider,!pitch)).build();
+            transformer=new Transformer.Builder(this).setAudioMimeType(MimeTypes.AUDIO_AAC).addListener(new Transformer.Listener(){
+                public void onCompleted(Composition c,ExportResult r){
+                    if(!active(j))return;transformer=null;
+                    if(r.audioEncoderName==null){fail(j,new IOException("系统未执行音频变速编码。"));return;}
+                    worker.execute(()->{try{completeEdit(j,movie,speed,compress);}catch(Exception e){main.post(()->fail(j,e));}});
+                }
+                public void onError(Composition c,ExportResult r,ExportException ex){fail(j,ex);}
+            }).build();
+            transformer.start(item,j.audioFile.getAbsolutePath());
+        }catch(Exception e){fail(j,e);}
+    }
+    private void completeEdit(Job j,Mp4Edit movie,Mp4Edit.Rate speed,boolean compress)throws IOException{
+        movie.retime(speed,j.audioFile,j.stopped::get);
+        if(j.audioFile!=null)j.audioFile.delete();
+        if(!compress || j.temp.length()<j.cap){main.post(()->finish(j,"变速时间轴已校验，保留原视频包"));return;}
+        if(!movie.plainAvForCompression())throw new IOException("系统兼容压缩不能保留额外轨道或章节，请使用仅变速。");
+        j.editFile=File.createTempFile("fs-native-retimed-",".mp4",getCacheDir());
+        if(!j.temp.renameTo(j.editFile))throw new IOException("无法暂存变速文件。");
+        j.source=Uri.fromFile(j.editFile);
+        j.before=MediaCheck.inspect(j.editFile,j.stopped::get);
+        double videoBudget=Math.floor(j.cap*.978)-4096-j.before.audioBytes;
+        j.bitrate=(int)Math.min(Integer.MAX_VALUE,Math.floor(videoBudget*8000000d/j.before.durationUs));
+        if(j.bitrate<8000)throw new IOException("保留音轨后视频空间不足。");
+        prepareFirstRound(j);
+    }
+    private static void cleanInputs(Job j){if(j.editFile!=null)j.editFile.delete();if(j.audioFile!=null)j.audioFile.delete();}
     private boolean active(Job j) { return job == j && !j.stopped.get() && !isDestroyed(); }
     private static boolean kirin980() {
         return Build.VERSION.SDK_INT == 29 && "LYA-AL10".equalsIgnoreCase(Build.MODEL) &&
@@ -341,7 +451,7 @@ public final class MainActivity extends Activity {
     private void finish(Job j,String message) {
         if (!active(j)) return;
         if (j.temp.length() <= 0 || j.temp.length() >= j.cap) { fail(j,new IOException("成品大小未通过校验。")); return; }
-        verified=j.temp; job=null; busy=false;
+        cleanInputs(j);verified=j.temp; job=null; busy=false;
         Log.i(EXPORT_LOG, "verified bytes=" + verified.length() + " attempts=" + j.attempt + " total_ms="
                 + (SystemClock.elapsedRealtime()-j.start) + " " + message);
         status.setText(String.format(Locale.ROOT,"%s\n校验通过 · %,d 字节 · %.1f 秒",message,verified.length(),
@@ -349,14 +459,14 @@ public final class MainActivity extends Activity {
     }
     private void fail(Job j,Exception ex) {
         if (!active(j)) return;
-        transformer=null; job=null; busy=false; j.temp.delete();
+        transformer=null; job=null; busy=false; j.temp.delete();cleanInputs(j);
         Log.w(EXPORT_LOG, "failed attempts=" + j.attempt + " exception=" + ex.getClass().getSimpleName());
         status.setText("导出失败 · "+ex.getMessage()); updateControls();
     }
     private void stopJob() {
         Job j = job; if(j == null) return;
         j.stopped.set(true); if(transformer!=null) transformer.cancel();
-        transformer=null; job=null; busy=false; worker.execute(j.temp::delete);
+        transformer=null; job=null; busy=false; worker.execute(()->{j.temp.delete();cleanInputs(j);});
         status.setText("已取消。"); updateControls();
     }
     private void clearVerified() { if (verified != null) { verified.delete(); verified=null; } }

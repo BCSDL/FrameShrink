@@ -151,6 +151,9 @@ struct Index {
     Scroll() {
       Column({space:16}) {
         Text('帧度 · 本机导出').fontSize(28).fontWeight(FontWeight.Bold)
+        Button('打开本地编辑器 · 变速、旋转与拆分').enabled(!this.busy).onClick(() => {
+          this.getUIContext().getRouter().pushUrl({url: 'pages/Editor'});
+        })
         Button('选择 MP4 原片').enabled(!this.busy).onClick(() => { this.choose(); })
         Text(this.label).fontSize(15)
         Text('最终大小上限（MiB）')

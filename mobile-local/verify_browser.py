@@ -1,5 +1,9 @@
 """Exercise the offline UI, strict cap, cancellation and output using real browser engines."""
 import argparse
+from array import array
+import json
+import zipfile
+from fractions import Fraction
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -27,7 +31,7 @@ def ff(*args):
 def audio_hash(path):
     return ff("-i", path, "-map", "0:a", "-c", "copy", "-f", "streamhash", "-hash", "sha256", "-")
 
-def verify(browser, http, source, target):
+def verify(browser, http, source, target, fixtures):
     http.online = True
     context = browser.new_context(viewport={"width": 390, "height": 844}, accept_downloads=True, locale="zh-CN")
     page = context.new_page()
@@ -39,7 +43,7 @@ def verify(browser, http, source, target):
     # automation-layer offline switch interrupts navigation before SW dispatch.
     http.online = False
     page.reload()
-    assert page.title() == "帧度 · 本地压缩"
+    assert page.title() == "帧度 · 本地视频处理"
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     page.set_input_files("#source", source)
     page.fill("#cap", "0.22")
@@ -67,8 +71,171 @@ def verify(browser, http, source, target):
     page.wait_for_function("!document.querySelector('#start').disabled", timeout=90000)
     assert page.locator("#save").is_hidden()
     assert "未生成成品" in page.locator("#status").inner_text()
+    verify_edits(page, target, fixtures)
+    verify_split(page, target)
     context.close()
     return message
+
+def media(path, *args):
+    return json.loads(subprocess.check_output(["ffprobe", "-v", "error", *args, "-of", "json", path]))
+
+
+def make_edits(directory):
+    plain = directory / "highrate.mp4"
+    ff("-f", "lavfi", "-i", "testsrc2=s=128x96:r=120:d=2", "-f", "lavfi", "-i", "sine=f=440:r=48000:d=2",
+       "-c:v", "libx264", "-bf", "2", "-crf", "18", "-c:a", "aac", "-b:a", "96k", plain)
+    subtitles = directory / "sub.srt"
+    subtitles.write_text("1\n00:00:00,200 --> 00:00:00,700\nFirst\n\n2\n00:00:01,000 --> 00:00:01,500\nSecond\n")
+    chapters = directory / "chapters.txt"
+    chapters.write_text(";FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=1000\ntitle=A\n"
+                        "[CHAPTER]\nTIMEBASE=1/1000\nSTART=1000\nEND=2000\ntitle=B\n")
+    files = []
+    for ext, sub in [("mp4", "mov_text"), ("mkv", "srt")]:
+        file = directory / ("chapters." + ext)
+        ff("-i", plain, "-i", subtitles, "-i", chapters, "-map", "0:v", "-map", "0:a", "-map", "1:s",
+           "-map_chapters", "2", "-c", "copy", "-c:s", sub, file)
+        files.append(file)
+    hdr=directory/"hdr.mp4"
+    params=("log-level=error:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc:"
+            "master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,50):max-cll=1000,400")
+    ff("-f","lavfi","-i","testsrc2=s=128x96:r=24:d=0.5","-c:v","libx265","-preset","ultrafast",
+       "-pix_fmt","yuv420p10le","-x265-params",params,hdr)
+    return [*files,hdr]
+
+
+def video_packets(path):
+    return media(path, "-select_streams", "v:0", "-show_packets", "-show_entries",
+                 "packet=pts_time,data_hash", "-show_data_hash", "sha256")["packets"]
+
+
+def frequency(path):
+    data = array("h", ff("-ss", "0.2", "-i", path, "-map", "0:a", "-t", "0.5", "-ac", "1", "-ar", "48000",
+                         "-f", "s16le", "-"))
+    rising = [i for i in range(1, len(data)) if data[i - 1] < 0 <= data[i]]
+    assert len(rising) > 2
+    return (len(rising) - 1) * 48000 / (rising[-1] - rising[0])
+
+
+def run_edit(page, mode, file, dest, **values):
+    page.select_option("#mode", mode)
+    page.set_input_files("#source", file)
+    if mode in {"speed","combined"}:
+        page.locator("details").evaluate("(el) => el.open = true")
+        page.fill("#speed", values["speed"])
+        page.fill("#fps", values.get("fps", ""))
+        page.locator("#pitch").set_checked(values.get("pitch", False))
+    if mode == "combined":
+        page.fill("#cap", "0.06")
+    if mode == "orient":
+        page.select_option("#angle", "90")
+        page.select_option("#mirror", "horizontal")
+        page.select_option("#method", values["method"])
+    page.click("#start")
+    page.wait_for_function("!document.querySelector('#start').disabled", timeout=240000)
+    assert page.locator("#save").is_visible(), (mode, file.name, values, page.locator("#status").inner_text())
+    with page.expect_download() as download:
+        page.click("#save")
+    download.value.save_as(dest)
+
+
+def verify_edits(page, target, fixtures):
+    source, mkv, hdr = fixtures
+    src_packets = video_packets(source)
+    for path, speed in [(source, 2), (source, .5), (mkv, 2)]:
+        output = target.with_suffix(path.suffix)
+        run_edit(page, "speed", path, output, speed=str(speed))
+        old = video_packets(path)
+        new = video_packets(output)
+        assert len(old) == len(new) == 240
+        for a, b in zip(old, new):
+            assert a["data_hash"] == b["data_hash"] and abs(float(a["pts_time"])/speed-float(b["pts_time"])) < .0011
+        info = media(output, "-show_streams", "-show_chapters")
+        assert float(Fraction(info["streams"][0]["avg_frame_rate"])) == 120*speed
+        assert abs(frequency(output) - 440) < 5
+        assert [c["tags"]["title"] for c in info["chapters"]] == ["A", "B"]
+        assert abs(float(info["chapters"][1]["start_time"])-1/speed) < .002
+        before = media(path, "-select_streams", "s", "-show_packets")["packets"]
+        after = media(output, "-select_streams", "s", "-show_packets")["packets"]
+        a_cues, b_cues = ([q for q in seq if int(q["size"]) > 2] for seq in (before, after))
+        assert len(a_cues) == len(b_cues) == 2
+        for a, b in zip(a_cues, b_cues):
+            assert abs(float(a["duration_time"])/speed-float(b["duration_time"])) < .002
+            assert abs(float(a["pts_time"])/speed-float(b["pts_time"])) < .002
+
+    run_edit(page, "speed", source, target, speed="3/2", fps="90", pitch=True)
+    v = media(target, "-select_streams", "v", "-count_frames", "-show_streams")["streams"][0]
+    assert int(v["nb_read_frames"]) == 120 and abs(frequency(target)-660)<5
+    run_edit(page, "combined", source, target, speed="2")
+    assert target.stat().st_size < int(.06*1048576) and len(video_packets(target)) == len(src_packets)
+    assert abs(frequency(target)-440) < 5
+    run_edit(page, "quality", source, target)
+    pix = ("-map","0:v","-fps_mode","passthrough","-threads","1","-f","hash","-hash","sha256","-")
+    assert ff("-i", source, *pix) == ff("-i", target, *pix)
+    expected=ff("-noautorotate", "-i", source,"-vf","transpose=clock,hflip", *pix)
+    for method in ("pixels", "metadata"):
+        run_edit(page,"orient",source,target,method=method)
+        v=media(target,"-show_streams")["streams"][0]
+        assert (v["width"],v["height"]) == ((96,128) if method=="pixels" else (128,96))
+        assert ff("-i", target, *pix) == expected and audio_hash(target) == audio_hash(source)
+        if method=="metadata":
+            assert target.stat().st_size == source.stat().st_size
+            assert 1 <= sum(a!=b for a,b in zip(source.read_bytes(),target.read_bytes())) <= 36
+
+    run_edit(page, "orient", hdr, target, method="metadata")
+    assert hdr.stat().st_size == target.stat().st_size
+    assert 1 <= sum(a != b for a,b in zip(hdr.read_bytes(),target.read_bytes())) <= 36
+    def hdr_info(path):
+        frames=media(path,"-read_intervals","%+#8","-select_streams","v:0","-show_frames")["frames"]
+        return {m["side_data_type"]:m for m in frames[0].get("side_data_list",[])
+                if m["side_data_type"] in {"Content light level metadata","Mastering display metadata"}}
+    before=hdr_info(hdr)
+    assert len(before)==2 and before==hdr_info(target)
+    page.select_option("#mode","speed")
+    page.fill("#speed","2")
+    page.fill("#fps","")
+    page.click("#start")
+    page.wait_for_function("!document.querySelector('#start').disabled",timeout=120000)
+    assert page.locator("#save").is_hidden() and "HDR" in page.locator("#status").inner_text()
+
+
+def verify_split(page, target):
+    source = target.with_name("split-input.mp4")
+    ff("-y", "-f","lavfi","-i","testsrc2=s=160x96:r=30:d=3", "-f","lavfi","-i","sine=r=48000:d=3",
+       "-c:v","libx264","-preset","ultrafast","-crf","14","-g","15","-keyint_min","15","-sc_threshold","0",
+       "-bf","0","-c:a","aac","-b:a","96k",source)
+    source_packets=video_packets(source)
+    page.select_option("#mode","split")
+    page.set_input_files("#source",source)
+    limit=source.stat().st_size//2
+    for size, seconds in [(limit,None),(None,1.4),(limit,1.4),(64,0.01)]:
+        page.fill("#partMiB",str(size/1048576) if size else "")
+        page.fill("#partSec",str(seconds) if seconds else "")
+        # The final failure exercises the muxer's limits, not HTML min validation.
+        if size==64:
+            page.fill("#partMiB","0.002")
+        page.click("#start")
+        page.wait_for_function("!document.querySelector('#start').disabled", timeout=120000)
+        if size==64:
+            assert page.locator("#save").is_hidden() and "未生成成品" in page.locator("#status").inner_text()
+            continue
+        assert page.locator("#save").is_visible(), page.locator("#status").inner_text()
+        with page.expect_download() as dl:
+            page.click("#save")
+        archive=target.with_suffix(".zip")
+        dl.value.save_as(archive)
+        hashes=[]
+        with zipfile.ZipFile(archive) as z:
+            assert z.testzip() is None and len(z.namelist())>=2
+            for entry in z.infolist():
+                if size: assert entry.file_size<size
+                target.write_bytes(z.read(entry))
+                if seconds:
+                    duration=float(media(target,"-show_format")["format"]["duration"])
+                    assert duration<=seconds
+                ff("-xerror","-i",target,"-map","0:v","-map","0:a","-f","null","-")
+                hashes.extend(row["data_hash"] for row in video_packets(target))
+        assert hashes==[row["data_hash"] for row in source_packets]
+
 
 def main():
     parser = argparse.ArgumentParser()
@@ -82,13 +249,14 @@ def main():
         source = Path(tmp) / "input.mp4"
         ff("-f","lavfi","-i","testsrc2=size=320x180:rate=24","-f","lavfi","-i","sine=r=48000","-t","6",
            "-c:v","libx264","-preset","ultrafast","-crf","15","-pix_fmt","yuv420p","-c:a","aac","-b:a","96k",source)
+        fixtures = make_edits(Path(tmp))
         try:
             with sync_playwright() as pw:
                 for engine in args.browsers:
                     browser = getattr(pw, engine).launch()
                     try:
-                        message = verify(browser, http, source, Path(tmp) / "saved.mp4")
-                        print(f"{engine} offline export: {message}; direct copy, cancellation, undersize rejection passed.", flush=True)
+                        message = verify(browser, http, source, Path(tmp) / "saved.mp4", fixtures)
+                        print(f"{engine} offline export: {message}; copy, cancellation, size, speed, orientation, lossless and split checks passed.", flush=True)
                     finally:
                         browser.close()
         finally:
