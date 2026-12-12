@@ -24,6 +24,15 @@ Windows 安装器依赖 PowerShell 5.1 或更新版本。卸载时可移除开�
 - macOS 使用 FFmpeg 的 H.264/HEVC VideoToolbox 编码器。应用会实际试编，当前素材的硬解硬编组合会再做预检。真无损使用已验证的软件编码路径。
 - 任务日志在 Windows 的 `%LOCALAPPDATA%\FrameShrink\logs`、macOS 的 `~/Library/Logs/FrameShrink`、Linux 的 `$XDG_STATE_HOME/FrameShrink/logs`（默认 `~/.local/state/FrameShrink/logs`）。
 
+## 监视文件夹
+
+1. 在主窗口选好处理方式、目标大小、设备、并发数和运行预算。在「01 源视频与任务队列」打开「监视文件夹」，启用监视，选择录屏目录，把当前设置保存为自动预设。之后手动处理其他视频时可以独立改设置。
+2. 选择输出位置。默认选项是在源目录新建 `FrameShrink` 子目录，也可选系统视频目录中的 `FrameShrink` 或另指定一个目录。监视只读取源目录的直属视频。首次启用时已有的文件跳过，新文件大小和修改时间稳定至少 30 秒，并通过本机可用的写入检查后才开始。
+3. 选择「等待负载回落」「繁忙时按滑条最低档」或「用户和硬件都空闲」。新任务和正在分析、编码的任务都会按所选策略让步。最低档是 10% 运行时间预算，实际显卡利用率和功耗随素材、驱动而变。资源恢复后使用预设原值。还可以限制本地运行时段，例如 22:00–07:00。
+4. 保持帧度运行，窗口可最小化。再次打开「自动队列」能看当前文件、等待原因、最近结果，或暂停和重试失败项。关闭程序会安全停止；再次启动后自动补扫，并恢复未完成的监视任务。手动队列运行时自动队列让步。长片要从已编码分段继续，请在保存预设前开启「断点续作」。
+
+Windows 使用当前会话的最近输入时间判断用户空闲。CPU 和支持逐进程计数的 GPU 会扣除帧度自身的占用，多显卡机器参考可测显卡里最忙的引擎。仅提供总量的驱动在编码中会显示「参考开工前占用」。纯 CPU 预设只看 CPU。桌面当前的视频处理链使用 CPU 和 GPU。无法读取输入空闲时，「仅空闲」策略会显示原因并等待。[Windows 输入空闲检测](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getlastinputinfo)
+
 ## 构建安装包
 
 先安装 Python 3.10 或更新版本，运行 `python tools/build_desktop.py windows macos` 生成应用 wheel、Windows 安装 ZIP、macOS 应用 ZIP。在 macOS 运行同一命令也会生成 DMG。在安装了 dpkg-deb 的 Linux 上运行 `python tools/build_desktop.py debian` 生成 Deb。默认输出目录为 `dist/installers`。本地依赖各自来自 pip 或系统仓库，安装脚本需要网络。桌面工作流可手动构建、安装并测试后生成下载用构建产物。
