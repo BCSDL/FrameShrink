@@ -5,8 +5,9 @@ import UIKit
 
 @main
 struct FrameShrinkApp: App {
+    @StateObject private var watch = FolderWatch()
     var body: some Scene {
-        WindowGroup { ExportView() }
+        WindowGroup { ExportView().environmentObject(watch) }
     }
 }
 
@@ -170,6 +171,8 @@ final class Exporter: ObservableObject {
 
 private struct ExportView: View {
     @StateObject private var model = Exporter()
+    @EnvironmentObject private var watch: FolderWatch
+    @Environment(\.scenePhase) private var scene
     @State private var source: URL?
     @State private var picking = false
     @State private var cap = "8"
@@ -184,6 +187,21 @@ private struct ExportView: View {
         case compress = "指定大小", speed = "仅变速", combined = "压缩并变速", orient = "旋转与镜像"
     }
     private var needsCap: Bool { operation == .compress || operation == .combined }
+    private var folderPreset: FolderPreset? {
+        let capValue = Double(cap.replacingOccurrences(of:",",with:".")) ?? 0
+        let factor = MovieEdit.rate(rate)
+        if needsCap && (!capValue.isFinite || capValue < 0.001 || capValue > 1048576) { return nil }
+        if (operation == .speed || operation == .combined) && factor == nil { return nil }
+        let kind: String
+        switch operation {
+        case .compress: kind = "size"
+        case .speed: kind = "speed"
+        case .combined: kind = "combined"
+        case .orient: kind = "orient"
+        }
+        return FolderPreset(operation:kind, cap:needsCap ? Int64(capValue * 1048576) : 0,
+                            conversion:allowConversion, speed:factor ?? 1, pitch:pitch, degrees:rotation, mirror:mirror.rawValue)
+    }
 
     var body: some View {
         NavigationStack {
@@ -211,6 +229,9 @@ private struct ExportView: View {
                     }
                 }.disabled(model.busy)
                 Section {
+                    NavigationLink("监视文件夹 · 自动队列") {
+                        FolderWatchView(model:watch, preset:folderPreset)
+                    }
                     Link("打开完整本地短片编辑器", destination: URL(string: "https://bcsdl.github.io/FrameShrink/")!)
                     Text("可在此设备的浏览器中选择短片并进行像素旋转、限制帧率或拆分。").font(.footnote)
                 }.disabled(model.busy)
@@ -249,6 +270,15 @@ private struct ExportView: View {
                 }
             }.navigationTitle("帧度")
         }
+        .task(id:scene) {
+            guard scene == .active else { return }
+            while !Task.isCancelled {
+                if !model.busy { await watch.tick() }
+                do { try await Task.sleep(nanoseconds:3_000_000_000) } catch { return }
+            }
+        }
+        .onChange(of:scene) { if $0 != .active { watch.stopCurrent() } }
+        .onChange(of:model.busy) { if $0 { watch.stopCurrent() } }
         .fileImporter(isPresented: $picking, allowedContentTypes: [.movie, .mpeg4Movie, .quickTimeMovie]) { result in
             if case .success(let url) = result { source = url; model.status = "已选择原片" }
         }
