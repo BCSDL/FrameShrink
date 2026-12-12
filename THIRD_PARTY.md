@@ -26,8 +26,12 @@ The browser and Android builds use @ffmpeg/ffmpeg 0.12.15 (Jerome Wu, MIT)
 and the single-threaded @ffmpeg/core 0.12.10 (GPL-2.0-or-later). The package
 integrities are fixed in mobile-local/package-lock.json. License texts are in
 mobile-local/licenses and in the built site's licenses directory. The Android
-package embeds the site. Native HarmonyOS and iOS implementations use the
-platform media frameworks.
+bundled package embeds the site and its engine. The downloadable Android editor
+and the public mobile website distribute the interface and MIT wrapper. The
+device fetches the pinned runtime directly from the upstream npm distribution
+and verifies its SHA-256 before use. Media processing runs locally. The
+HarmonyOS development HAP embeds the full offline editor alongside the system
+transcoder. The iOS native app uses AVFoundation.
 
 Upstream published these versions together in [release v12.15](https://github.com/ffmpegwasm/ffmpeg.wasm/releases/tag/v12.15).
 The [build recipe](https://github.com/ffmpegwasm/ffmpeg.wasm/blob/v12.15/Dockerfile)

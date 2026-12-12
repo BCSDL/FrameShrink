@@ -1,5 +1,5 @@
 import {FFmpeg} from "./vendor/index.js";
-import {processClip} from "./job.js";
+import {editClip} from "./edit.js";
 
 const el = id => document.getElementById(id);
 let current = null, saved = null, savedName = "", url = "";
@@ -10,7 +10,9 @@ function clearResult() {
   el("save").hidden = true; el("save").removeAttribute("href");
 }
 function busy(value) {
-  for (const id of ["source","cap","start"]) el(id).disabled = value;
+  for (const control of el("form").elements) {
+    if (control.id !== "cancel") control.disabled = value || !!control.closest("[hidden]");
+  }
   el("cancel").hidden = !value;
   el("progress").hidden = !value;
 }
@@ -18,7 +20,15 @@ el("cancel").onclick = () => {
   current?.terminate(); current = null; busy(false); status("已取消");
 };
 function reset() { clearResult(); status(el("source").files[0]?.name || "请选择视频"); }
-el("source").onchange = reset; el("cap").oninput = reset;
+function showOptions() {
+  const mode=el("mode").value;
+  for (const [id, visible] of Object.entries({sizeOpts:["size","combined"].includes(mode),speedOpts:["speed","combined"].includes(mode),
+       orientOpts:mode==="orient",splitOpts:mode==="split",qualityNote:mode==="quality"})) el(id).hidden=!visible;
+  busy(false);
+}
+el("form").addEventListener("input", reset);
+el("mode").onchange = () => { showOptions(); reset(); };
+showOptions();
 el("form").onsubmit = async event => {
   event.preventDefault();
   if (current) return;
@@ -28,21 +38,32 @@ el("form").onsubmit = async event => {
   const ff = new FFmpeg();
   current = ff;
   try {
-    const limit = Number(el("cap").value);
-    if (file.size >= Math.floor(limit * 1024 ** 2)) {
+    const limit = Number(el("cap").value), mode=el("mode").value;
+    const settings={mode,limitMiB:limit,speed:el("speed").value,fps:el("fps").value.trim(),pitch:el("pitch").checked,
+                    angle:Number(el("angle").value),mirror:el("mirror").value,method:el("method").value};
+    const needsEngine = mode==="size" ? file.size >= Math.floor(limit * 1024 ** 2) : !(mode==="orient" && settings.method==="metadata");
+    if (needsEngine) {
       const coreURL = new URL("./vendor/ffmpeg-core.js", location.href).href;
       await ff.load({coreURL});
       ff.on("progress", ({progress}) => {
         if (current === ff && Number.isFinite(progress) && progress >= 0) el("progress").value = Math.min(1, progress);
       });
     }
-    const result = await processClip(ff, file, limit, status);
+    let result;
+    const report = message => { if (current===ff) status(message); };
+    if (mode==="split") {
+      const {splitClip}=await import("./split.js");
+      const maxBytes=el("partMiB").value ? Math.floor(Number(el("partMiB").value)*1048576) : null;
+      const maxSeconds=el("partSec").value ? Number(el("partSec").value) : null;
+      result=await splitClip(ff,file,{maxBytes,maxSeconds},report);
+    } else result=await editClip(ff,file,settings,report);
     if (current !== ff) return;
     saved = result.blob;
-    savedName = result.original ? file.name : file.name.replace(/(\.[^.]+)$/, "_compressed$1");
+    const suffix={size:"compressed",quality:"lossless",orient:"oriented",speed:"retimed",combined:"retimed_compressed"};
+    savedName = result.name || (result.original ? file.name : file.name.replace(/(\.[^.]+)$/, "_"+suffix[mode]+"$1"));
     url = URL.createObjectURL(saved);
     const save = el("save"); save.href = url; save.download = savedName; save.hidden = false;
-    status((result.original ? "原片已低于上限" : "已通过校验") + " · " + saved.size.toLocaleString() + " 字节");
+    status((result.original ? "已保留原文件" : "已通过校验") + " · " + saved.size.toLocaleString() + " 字节");
   } catch (error) {
     if (current === ff) status("未生成成品 · " + (error.message || error));
   } finally {
