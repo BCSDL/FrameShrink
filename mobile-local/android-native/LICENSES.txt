@@ -1,0 +1,5 @@
+FrameShrink's original code is licensed under the MIT License in LICENSE.
+This APK includes AndroidX Media3 and AndroidX libraries (Apache License 2.0).
+Media3 source and license: https://github.com/androidx/media
+Transitive libraries may include Guava (Apache License 2.0) and checker or annotations libraries.
+The Apache License text is included in APACHE-2.0.txt. Individual upstream projects retain their notices.

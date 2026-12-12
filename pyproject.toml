@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "frameshrink"
+dynamic = ["version", "dependencies", "optional-dependencies"]
+requires-python = ">=3.10"
+description = "本地视频压缩与原码流拆分"
+license = "MIT"
+license-files = ["LICENSE"]
+
+[project.gui-scripts]
+frameshrink = "compressor.desktop:main"
+
+[project.scripts]
+frameshrink-lan = "mobile.server:main"
+
+[tool.setuptools]
+packages = ["compressor", "mobile"]
+
+[tool.setuptools.dynamic]
+version = {attr = "compressor.__version__"}
+dependencies = {file = "requirements.txt"}
+
+[tool.setuptools.dynamic.optional-dependencies]
+lan = {file = "mobile/requirements.txt"}
+
+[tool.setuptools.package-data]
+compressor = ["assets/*.svg"]
+mobile = ["web/*.html", "web/*.js", "web/*.css"]

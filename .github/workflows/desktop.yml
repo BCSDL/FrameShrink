@@ -1,0 +1,81 @@
+name: Desktop installers
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'compressor/**'
+      - 'mobile/**'
+      - 'packaging/desktop/**'
+      - 'tools/*desktop*'
+      - 'pyproject.toml'
+      - 'requirements*.txt'
+      - 'LICENSE'
+      - '.github/workflows/desktop.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  installer:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            format: windows
+          - os: macos-latest
+            format: macos
+          - os: ubuntu-24.04
+            format: debian
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install media tools on Windows
+        if: runner.os == 'Windows'
+        run: choco install ffmpeg -y --no-progress
+      - name: Install media tools on macOS
+        if: runner.os == 'macOS'
+        run: command -v ffmpeg || brew install ffmpeg
+      - name: Install Linux runtime
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg libgl1 libegl1 libxkbcommon0 libxcb-cursor0 libopengl0
+      - name: Build native installation media
+        run: python tools/build_desktop.py ${{ matrix.format }}
+      - name: Run desktop and engine regressions on Windows
+        if: runner.os == 'Windows'
+        env:
+          QT_QPA_PLATFORM: offscreen
+          PYTHONUTF8: '1'
+        run: |
+          python -m pip install -r requirements-dev.txt
+          python -m pytest -q -rs
+      - name: Install through Windows setup
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Expand-Archive (Get-Item dist/installers/*-Setup.zip) "$env:RUNNER_TEMP/frameshrink-setup"
+          & "$env:RUNNER_TEMP/frameshrink-setup/install.ps1"
+          $entry = (Get-Item "$env:LOCALAPPDATA/FrameShrink/app-*/venv/Scripts/frameshrink.exe").FullName
+          python tools/verify_desktop_install.py "$entry"
+      - name: Exercise macOS application from disk image
+        if: runner.os == 'macOS'
+        run: |
+          hdiutil attach dist/installers/*.dmg -nobrowse -readonly -mountpoint "$RUNNER_TEMP/frame-dmg"
+          trap 'hdiutil detach "$RUNNER_TEMP/frame-dmg"' EXIT
+          python tools/verify_desktop_install.py "$RUNNER_TEMP/frame-dmg/FrameShrink.app/Contents/MacOS/FrameShrink"
+      - name: Install Debian package and exercise the menu launcher
+        if: runner.os == 'Linux'
+        run: |
+          docker run --rm -v "$PWD:/src:ro" -w /src debian:trixie-slim sh -ec '
+            apt-get update -qq
+            apt-get install -y --no-install-recommends /src/dist/installers/frameshrink_*_all.deb
+            python3 tools/verify_desktop_install.py /usr/bin/frameshrink'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FrameShrink-${{ matrix.format }}
+          path: dist/installers/

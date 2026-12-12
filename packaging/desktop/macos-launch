@@ -1,0 +1,36 @@
+#!/bin/sh
+# Finder and Terminal launches both work with Homebrew's standard paths.
+set -eu
+export PATH="/opt/homebrew/bin:/usr/local/bin:/opt/local/bin:${PATH:-/usr/bin:/bin}"
+resources=$(cd "$(dirname "$0")/../Resources" && pwd)
+set -- "$resources"/frameshrink-*-py3-none-any.whl "$@"
+wheel=$1
+shift
+version=$(basename "$wheel" | cut -d- -f2)
+base="$HOME/Library/Application Support/FrameShrink"
+envdir="$base/venv-$version"
+mkdir -p "$base"
+alert() { /usr/bin/osascript -e "display alert \"FrameShrink\" message \"$1\"" >/dev/null; }
+if ! command -v ffprobe >/dev/null || ! command -v ffmpeg >/dev/null; then
+    alert '请先安装含 ffprobe 的 FFmpeg 6.1 或更新版本。有 Homebrew 时可运行 brew install ffmpeg。'
+    exit 1
+fi
+if [ ! -x "$envdir/bin/frameshrink" ]; then
+    if ! command -v python3 >/dev/null || ! python3 -c 'import sys; sys.exit(sys.version_info < (3,10))'; then
+        alert '请先安装 Python 3.10 或更新版本。有 Homebrew 时可运行 brew install python。'
+        exit 1
+    fi
+    # Serialize first launch. The venv stays at its final path for its shebangs.
+    if ! mkdir "$envdir.lock"; then
+        alert '另一个窗口正在安装依赖。如果安装曾意外中断，请按安装说明清理锁目录并重试。'
+        exit 1
+    fi
+    trap 'rmdir "$envdir.lock"' EXIT
+    if ! (python3 -m venv "$envdir" && "$envdir/bin/python" -m pip install --only-binary=:all: "$wheel[lan]") >"$base/install.log" 2>&1; then
+        alert '安装依赖失败。详情见主目录 Library/Application Support/FrameShrink/install.log。'
+        exit 1
+    fi
+    rmdir "$envdir.lock"
+    trap - EXIT
+fi
+exec "$envdir/bin/frameshrink" "$@"

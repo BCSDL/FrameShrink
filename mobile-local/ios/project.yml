@@ -1,0 +1,43 @@
+name: FrameShrink
+options:
+  bundleIdPrefix: org.frameshrink
+  deploymentTarget:
+    iOS: "16.0"
+targets:
+  FrameShrink:
+    type: application
+    platform: iOS
+    sources:
+      - Sources
+      - path: ../../LICENSE
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.frameshrink.mobile
+        MARKETING_VERSION: 0.2.0
+        CURRENT_PROJECT_VERSION: 200
+        TARGETED_DEVICE_FAMILY: "1,2"
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: 帧度
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        SWIFT_VERSION: "5.0"
+  FrameShrinkTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - Tests
+      - path: Fixtures
+        buildPhase: resources
+    dependencies:
+      - target: FrameShrink
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+schemes:
+  FrameShrink:
+    build:
+      targets:
+        FrameShrink: all
+    test:
+      targets:
+        - FrameShrinkTests

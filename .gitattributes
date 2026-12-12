@@ -1,0 +1,6 @@
+* text=auto
+*.sh text eol=lf
+packaging/desktop/macos-launch text eol=lf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.png binary

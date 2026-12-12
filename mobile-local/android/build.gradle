@@ -1,0 +1,35 @@
+plugins {
+    id 'com.android.application' version '9.0.0'
+}
+
+def webRoot = file('../../dist/mobile-local')
+def projectVersion = (file('../../compressor/__init__.py').text =~ /__version__ = "([^"]+)"/)[0][1]
+def parts = projectVersion.tokenize('.').collect { it.toInteger() }
+android {
+    namespace 'org.frameshrink.local'
+    compileSdk 36
+    defaultConfig {
+        applicationId 'org.frameshrink.local'
+        minSdk 26
+        targetSdk 36
+        versionCode parts[0] * 1000000 + parts[1] * 1000 + parts[2]
+        versionName projectVersion
+    }
+    sourceSets.main.assets.srcDirs = [webRoot]
+    sourceSets.main.res.srcDirs += [layout.buildDirectory.dir('frameShrinkIcon').get().asFile]
+    androidResources { noCompress += 'wasm' }
+}
+
+def prepareIcon = tasks.register('prepareFrameShrinkIcon', Copy) {
+    from(file('../public/icon-192.png'))
+    into(layout.buildDirectory.dir('frameShrinkIcon/drawable-nodpi'))
+    rename { 'app_icon.png' }
+}
+tasks.named('preBuild').configure {
+    dependsOn prepareIcon
+    doFirst {
+        if (!new File(webRoot, 'vendor/ffmpeg-core.wasm').isFile()) {
+            throw new GradleException('Build mobile-local assets with npm ci and npm run build first.')
+        }
+    }
+}

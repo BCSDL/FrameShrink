@@ -1,0 +1,22 @@
+:root { font: 16px/1.55 system-ui, sans-serif; --bg: #f2f2ed; --panel: #fff; --ink: #192d2c; --muted: #475d5b; --accent: #176452; --line: #a7b5b1; }
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #101b1c; --panel: #1b2929; --ink: #f1f6f2; --muted: #b2c3bd; --accent: #9bdebd; --line: #71847c; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); }
+main { max-width: 38rem; margin: 0 auto; padding: 1.2rem clamp(.8rem,4vw,2rem) 4rem; }
+header { display: flex; align-items: center; gap: .7rem; margin: 1rem 0 1.5rem; }
+.mark { display: grid; place-items: center; width: 2rem; height: 2rem; background: var(--accent); color: var(--bg); border-radius: .45rem; font-size: 1.4rem; line-height: 1; }
+h1, h2 { margin: 0; font-weight: 700; }
+h1 { font-size: 1.65rem; } h1 small { font-size: .95rem; color: var(--muted); font-weight: 500; }
+h2 { font-size: 1rem; margin-bottom: .5rem; color: var(--muted); }
+form, section { padding: 1.1rem; margin: 0 0 1rem; background: var(--panel); border-radius: .8rem; }
+label { display: block; font-weight: 600; margin-bottom: .35rem; }
+button, select, input { width: 100%; min-height: 2.8rem; border: 1px solid var(--line); border-radius: .45rem; padding: .4rem .65rem; font: inherit; }
+input, select { margin-bottom: 1rem; background: var(--bg); color: var(--ink); }
+button { cursor: pointer; color: var(--bg); background: var(--accent); border-color: transparent; font-weight: 650; }
+button:disabled { opacity: .55; } button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+button + button { background: var(--panel); color: var(--ink); border-color: var(--line); }
+p { margin: .35rem 0 .85rem; color: var(--muted); } #notice, #status, strong, a { overflow-wrap: anywhere; }
+#controls { display: flex; gap: .5rem; } progress { display: block; width: 100%; margin: .8rem 0; accent-color: var(--accent); }
+a { display: block; min-height: 2.75rem; padding: .55rem 0; color: var(--accent); } [hidden] { display: none !important; }

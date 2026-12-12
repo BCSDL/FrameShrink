@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=FrameShrink
+Name[zh_CN]=帧度
+Comment=Local video compression and stream-copy splitting
+Exec=frameshrink %F
+Icon=applications-multimedia
+Terminal=false
+Categories=AudioVideo;Video;

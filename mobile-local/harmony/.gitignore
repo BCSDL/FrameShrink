@@ -1,0 +1,7 @@
+.hvigor/
+.idea/
+build/
+oh_modules/
+local.properties
+*.hap
+*.app

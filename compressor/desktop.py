@@ -1,0 +1,98 @@
+"""Start the native FrameShrink desktop application."""
+import os
+import sys
+from pathlib import Path
+
+
+def main():
+    task_args = list(sys.argv[1:])
+    # Bundled tools take precedence; a source checkout can use PATH.
+    base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[1]))
+    directories = [str(base / "bin")] if (base / "bin").is_dir() else []
+    directories.extend(os.get_exec_path())
+    if sys.platform == "darwin":
+        # Finder starts apps outside the user's login shell.
+        directories.extend(("/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin"))
+    os.environ["PATH"] = os.pathsep.join(dict.fromkeys(directories))
+    from PySide6.QtCore import QTimer, QSettings
+    from PySide6.QtGui import QFont
+    from PySide6.QtWidgets import QApplication
+    from compressor.ui import MainWindow
+
+    app = QApplication(sys.argv)
+    app.setApplicationName("帧度 FrameShrink")
+    app.setOrganizationName("FrameShrink")
+    if "--bundle-self-test" in task_args and os.environ.get("FRAMESHRINK_QA_HOME"):
+        QSettings.setDefaultFormat(QSettings.Format.IniFormat)
+        QSettings.setPath(QSettings.Format.IniFormat, QSettings.Scope.UserScope, os.environ["FRAMESHRINK_QA_HOME"])
+    if sys.platform == "win32":
+        app.setFont(QFont("Microsoft YaHei UI", 10))
+    window = MainWindow()
+    available = app.primaryScreen().availableGeometry()
+    window.resize(min(1270, available.width() - 40), min(930, available.height() - 70))
+    window.show()
+    files = [str(Path(arg).resolve()) for arg in task_args if not arg.startswith("-") and Path(arg).is_file()]
+    if files:
+        window.add_files(files)
+    if "--smoke" in task_args:
+        def capture():
+            window.grab().save(str(Path.cwd() / "test-output" / "ui-preview.png"))
+            window.close()
+        (Path.cwd() / "test-output").mkdir(exist_ok=True)
+        QTimer.singleShot(15000, capture)
+    if "--bundle-self-test" in task_args:
+        import json
+        # Invoked only for local QA, never for a normal launch.
+        root = Path.cwd() / "test-output"
+        root.mkdir(exist_ok=True)
+        gpu_check = "--bundle-gpu" in task_args
+        parallel_check = '--bundle-parallel' in task_args
+        window.device_mode.setCurrentIndex(window.device_mode.findData("auto" if gpu_check else "cpu"))
+        if parallel_check:
+            window.device_mode.setCurrentIndex(window.device_mode.findData('parallel'))
+            window.workers.setValue(2)
+        window.mode.setCurrentIndex(window.mode.findData("quality"))
+        window.settings.preset = "best" if gpu_check else "fast"
+        if gpu_check:
+            window.settings.quality = 20
+            window.settings.nvenc_split = 'forced'
+        if "--bundle-fast" in task_args:
+            window.settings.validation_mode = "fast"
+        if "--bundle-size" in task_args:
+            window.mode.setCurrentIndex(window.mode.findData("size"))
+            window.units.setCurrentIndex(window.units.findData(1024**2))
+            window.target.setValue(float(task_args[task_args.index("--bundle-size") + 1]))
+        if '--bundle-split' in task_args:
+            window.mode.setCurrentIndex(window.mode.findData('split_both'))
+            window.target.setValue(Path(files[0]).stat().st_size * .4 / 1024**2)
+            window.split_time_units.setCurrentIndex(window.split_time_units.findData(1))
+            window.split_time.setValue(2.5)
+        window.output.setText(str(root / "bundle-check"))
+        window.output_name.setText("{name}_bundle-check")
+        state = {"started": False}
+        timer = QTimer(window)
+        def tick():
+            analyzing = window.analysis_active
+            (root / "bundle-state.json").write_text(json.dumps({
+                "argv": task_args, "files": window.paths, "infos": list(window.infos),
+                "analyzing": bool(analyzing), "busy": window.busy,
+                "log": window.log.toPlainText(), "status": window.status.text(),
+                "metrics": window.job_metrics, "metrics_label": window.metrics_label.text(),
+            }, ensure_ascii=False, indent=2), encoding="utf-8")
+            if not window.paths or (not analyzing and not window.analysis_pending and any(p not in window.infos for p in window.paths)):
+                timer.stop()
+                window.grab().save(str(root / "bundle-preview.png"))
+                window.close()
+                return
+            if not state["started"] and window.paths and not analyzing and not window.analysis_pending:
+                if gpu_check and not window.capabilities:
+                    return
+                state["started"] = True
+                window._start()
+            elif state["started"] and not window.busy:
+                timer.stop()
+                window.grab().save(str(root / "bundle-preview.png"))
+                window.close()
+        timer.timeout.connect(tick)
+        timer.start(200)
+    return app.exec()

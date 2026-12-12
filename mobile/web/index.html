@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>帧度 · 移动控制台</title>
+  <link rel="stylesheet" href="/app.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <main>
+    <header><span aria-hidden="true" class="mark">▥</span><h1>帧度 <small>移动控制台</small></h1></header>
+    <form id="pair" hidden>
+      <label for="code">电脑显示的连接码</label>
+      <input id="code" autocomplete="off" autocapitalize="none" spellcheck="false" required>
+      <button>连接电脑</button>
+    </form>
+    <form id="setup" hidden>
+      <label for="source">电脑共享的视频</label><select id="source" required></select>
+      <label for="mode">处理方式</label>
+      <select id="mode">
+        <option value="size">压缩到指定大小</option><option value="quality">最高画质</option>
+        <option value="split_size">按大小拆分</option><option value="split_time">按时长拆分</option>
+        <option value="split_both">按大小和时长拆分</option>
+      </select>
+      <div id="sizeField"><label id="capLabel" for="size">成品大小上限（MiB）</label><input id="size" type="number" min="0.000001" step="any" value="100"></div>
+      <div id="timeField" hidden><label for="duration">每段时长上限（秒）</label><input id="duration" type="number" min="0.001" step="any" value="600"></div>
+      <p id="description"></p>
+      <button id="start">开始压缩</button>
+    </form>
+    <section id="job" hidden>
+      <h2>当前任务</h2><strong id="name"></strong>
+      <progress max="1" value="0" aria-label="任务进度"></progress>
+      <p id="status" role="status"></p><p id="metrics"></p>
+      <div id="controls"><button id="pause" type="button"></button><button id="cancel" type="button">取消任务</button></div>
+      <nav id="downloads" aria-label="本次成品"></nav>
+    </section>
+    <p id="notice" role="alert"></p>
+  </main>
+</body></html>

@@ -1,0 +1,12 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#183d32"><meta name="apple-mobile-web-app-capable" content="yes"><link rel="manifest" href="./app.webmanifest"><link rel="apple-touch-icon" href="./icon-192.png">
+<title>帧度 · 本地压缩</title><link rel="icon" href="./icon-192.png"><link rel="stylesheet" href="./style.css"></head><body><main>
+<header><span>FrameShrink</span><p id="offline">手机本地处理</p></header><h1>视频压缩</h1>
+<p class="intro">适用于 96 MiB、10 分钟以内的 H.264 短片。视频在当前设备中处理，保留原音轨。</p>
+<form id="form"><label for="source">原视频</label><input type="file" id="source" accept="video/*,.mkv" required>
+<label for="cap">最终大小上限 <small>MiB</small></label><input type="number" id="cap" min="0.001" max="96" step="any" value="8" inputmode="decimal" required>
+<p class="hint">1 MiB = 1,048,576 字节。原片已经小于上限时直接保留原文件。</p>
+<div class="actions"><button id="start" type="submit">开始处理</button><button type="button" id="cancel" hidden>取消</button></div></form>
+<section aria-live="polite"><strong id="status">请选择视频</strong><progress id="progress" max="1" hidden></progress><a id="save" hidden>保存成品</a></section>
+<footer>本机短片模式支持常规 MP4／MKV、8 位 SDR 和 AAC 音轨。长片、HDR、多显卡及拆分可在桌面版处理。<br><a class="notices" href="./licenses/THIRD_PARTY.txt">开源组件与许可</a></footer></main><script type="module" src="./app.js"></script></body></html>

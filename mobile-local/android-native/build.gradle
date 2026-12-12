@@ -1,0 +1,33 @@
+plugins { id 'com.android.application' version '9.0.0' }
+def version = (file('../../compressor/__init__.py').getText('UTF-8') =~ /__version__ = "([^"]+)"/)[0][1]
+def parts = version.tokenize('.').collect { it.toInteger() }
+android {
+    namespace 'org.frameshrink.systemcodec'
+    compileSdk 36
+    defaultConfig {
+        applicationId 'org.frameshrink.systemcodec'
+        minSdk 29
+        targetSdk 36
+        versionName version
+        versionCode parts[0] * 1000000 + parts[1] * 1000 + parts[2]
+    }
+    buildTypes.release {
+        minifyEnabled true
+        shrinkResources true
+        proguardFiles getDefaultProguardFile('proguard-android-optimize.txt')
+    }
+    buildTypes {
+        local {
+            initWith release
+            signingConfig signingConfigs.debug
+            matchingFallbacks = ['release']
+        }
+    }
+    sourceSets.main.assets.srcDirs = [layout.buildDirectory.dir('notices').get().asFile]
+}
+def noticeTask = tasks.register('copyNotices', Copy) {
+    from(file('../../LICENSE'), file('LICENSES.txt'), file('APACHE-2.0.txt'))
+    into(layout.buildDirectory.dir('notices'))
+}
+tasks.named('preBuild').configure { dependsOn noticeTask }
+dependencies { implementation 'androidx.media3:media3-transformer:1.11.1' }
