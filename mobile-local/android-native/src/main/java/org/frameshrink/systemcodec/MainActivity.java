@@ -71,7 +71,7 @@ public final class MainActivity extends Activity {
         Uri source;
         final long cap, start = SystemClock.elapsedRealtime();
         final File temp;
-        File editFile, audioFile;
+        File editFile, audioFile, audioInput;
         MediaCheck before;
         long inputBytes, analysisStart, roundStart;
         int bitrate, attempt;
@@ -265,6 +265,10 @@ public final class MainActivity extends Activity {
                 boolean audio=movie.prepare(speed,j.stopped::get);
                 if(audio && (speed.value()<0.1 || speed.value()>8))throw new IOException("系统音频处理支持 0.1 至 8 倍。");
                 if(audio) {
+                    if(movie.hasDelayedAudio()){
+                        j.audioInput=File.createTempFile("fs-native-aac-input-",".mp4",getCacheDir());
+                        movie.writeUndelayedAudio(j.audioInput,j.stopped::get);
+                    }
                     j.audioFile=File.createTempFile("fs-native-audio-",".mp4",getCacheDir());
                     if(!j.audioFile.delete())throw new IOException("无法创建临时音轨。");
                     main.post(()->encodeEditedAudio(j,movie,speed,pitch,op==3));
@@ -280,7 +284,8 @@ public final class MainActivity extends Activity {
                 public float getSpeed(long timeUs){return (float)speed.value();}
                 public long getNextSpeedChangeTimeUs(long timeUs){return C.TIME_UNSET;}
             };
-            EditedMediaItem item=new EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(j.temp))).setRemoveVideo(true)
+            MediaItem.Builder sourceItem=new MediaItem.Builder().setUri(Uri.fromFile(j.audioInput==null?j.temp:j.audioInput));
+            EditedMediaItem item=new EditedMediaItem.Builder(sourceItem.build()).setRemoveVideo(true)
                     .setSpeed(new SpeedParameters(provider,!pitch)).build();
             transformer=new Transformer.Builder(this).setAudioMimeType(MimeTypes.AUDIO_AAC).addListener(new Transformer.Listener(){
                 public void onCompleted(Composition c,ExportResult r){
@@ -307,7 +312,7 @@ public final class MainActivity extends Activity {
         if(j.bitrate<8000)throw new IOException("保留音轨后视频空间不足。");
         prepareFirstRound(j);
     }
-    private static void cleanInputs(Job j){if(j.editFile!=null)j.editFile.delete();if(j.audioFile!=null)j.audioFile.delete();}
+    private static void cleanInputs(Job j){if(j.editFile!=null)j.editFile.delete();if(j.audioFile!=null)j.audioFile.delete();if(j.audioInput!=null)j.audioInput.delete();}
     private boolean active(Job j) { return job == j && !j.stopped.get() && !isDestroyed(); }
     private static boolean kirin980() {
         return Build.VERSION.SDK_INT == 29 && "LYA-AL10".equalsIgnoreCase(Build.MODEL) &&

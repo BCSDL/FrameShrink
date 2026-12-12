@@ -490,6 +490,62 @@ final class Mp4Edit {
         }
         return !audio.isEmpty();
     }
+    boolean hasDelayedAudio() throws IOException {
+        if(audio.isEmpty())return false;
+        Box ed = audio.get(0).one("edts");
+        if (ed == null) return false;
+        Box el = ed.need("elst");
+        int stride = version(el) == 1 ? 20 : 12;
+        return rows(el, stride)==2 && ticks(el,8)>0;
+    }
+
+    /** Create a standalone AAC input whose clock starts at zero. Media3 otherwise
+     * synthesizes leading silence on some devices, especially at fractional speed.
+     * Reuse the AAC samples and decode start edit. Restore its display offset on
+     * the final video timeline only after the audio has been stretched. */
+    void writeUndelayedAudio(File dst, BooleanSupplier stopped) throws IOException {
+        Box movie=moov.need("mvhd"), track=audio.get(0), tk=track.need("tkhd"), el=track.need("edts").need("elst");
+        int stride=version(el)==1?20:12;
+        byte[] edit=new byte[8+stride];System.arraycopy(el.data,0,edit,0,8);
+        put32(edit,4,1);
+        System.arraycopy(el.data,8+stride,edit,8,stride);
+        Box onlyEdit=new Box("elst",edit);
+        long duration=ticks(onlyEdit,8);
+        Box audioTk=new Box("tkhd",tk.data.clone()); setTicks(audioTk,tkDuration(audioTk),duration);
+        Box audioMv=new Box("mvhd",movie.data.clone());setTicks(audioMv,clockOffset(audioMv)+4,duration);
+        Box outMoov=new Box("moov",new byte[0]),outTrack=new Box("trak",new byte[0]);
+        Box edts=new Box("edts",new byte[0]);edts.items().add(onlyEdit);
+        Box mdia=new Box("mdia",new byte[0]),minf=new Box("minf",new byte[0]),stbl=new Box("stbl",new byte[0]);
+        for (Box c:track.need("mdia").items())if(!c.kind.equals("minf"))mdia.items().add(c);
+        for (Box c:track.need("mdia").need("minf").items())if(!c.kind.equals("stbl"))minf.items().add(c);
+        Box table=table(track), offsets=table.one("co64");if(offsets==null)offsets=table.need("stco");
+        for(Box c:table.items())if(c!=offsets)stbl.items().add(c);
+        int width=offsets.kind.equals("co64")?8:4,chunks=rows(offsets,width);
+        byte[] moved=new byte[8+Math.multiplyExact(chunks,8)];put32(moved,4,chunks);
+        stbl.items().add(new Box("co64",moved));minf.items().add(stbl);mdia.items().add(minf);
+        outTrack.items().addAll(Arrays.asList(audioTk,edts,mdia)); outMoov.items().addAll(Arrays.asList(audioMv,outTrack));
+        Box stsc=table.need("stsc"), stsz=table.need("stsz");
+        int runs=rows(stsc,12), index=0, run=0;
+        if(runs<1||u32(stsc.data,8)!=1)throw bad("缺少 AAC 区块索引。");
+        long samples=u32(stsz.data,8),fixed=u32(stsz.data,4);
+        if(samples>Integer.MAX_VALUE || fixed==0&&samples*4!=stsz.data.length-12)throw bad("AAC 样本数无效。");
+        try(RandomAccessFile in=new RandomAccessFile(file,"r");RandomAccessFile out=new RandomAccessFile(dst,"rw")){
+            out.setLength(0);out.writeInt(24);out.writeBytes("ftypisom");out.writeInt(0);out.writeBytes("isommp42");
+            long mdat=out.getFilePointer();out.writeInt(1);out.writeBytes("mdat");out.writeLong(0);
+            byte[] buf=new byte[65536];
+            for(int i=0;i<chunks;i++){
+                if(run+1<runs && u32(stsc.data,8+12*(run+1))==i+1)run++;
+                long count=u32(stsc.data,12+12*run),length=0,offset=width==8?i64(offsets.data,8+8*i):u32(offsets.data,8+4*i);
+                if(count>samples-index)throw bad("AAC 样本范围无效。");
+                for(int j=0;j<count;j++,index++)length=Math.addExact(length,fixed==0?u32(stsz.data,12+4*index):fixed);
+                if(offset<0||length>in.length()-offset)throw bad("AAC 数据位置无效。");
+                put64(moved,8+8*i,out.getFilePointer());in.seek(offset);
+                for(long left=length;left>0;){stop(stopped);int n=(int)Math.min(buf.length,left);in.readFully(buf,0,n);out.write(buf,0,n);left-=n;}
+            }
+            if(index!=samples)throw bad("AAC 样本未完整复制。");
+            long end=out.getFilePointer();out.seek(mdat+8);out.writeLong(end-mdat);out.seek(end);outMoov.write(out);
+        }
+    }
     private static long convert(long t, long in, long out) {
         return BigDecimal.valueOf(t)
                 .multiply(BigDecimal.valueOf(out))
