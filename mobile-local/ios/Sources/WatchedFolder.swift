@@ -352,20 +352,29 @@ final class FolderWatch: ObservableObject {
             let staging = target.appendingPathComponent(".frameshrink-" + UUID().uuidString + ".tmp")
             defer { try? fs.removeItem(at:staging) }
             try await Task.detached {
+                // Coordinate creation through the existing parent. Coordinating a
+                // nonexistent directory itself can stall external file providers.
+                if !FileManager.default.fileExists(atPath:target.path) {
+                    try writeCoordinated(target.deletingLastPathComponent()) { parent in
+                        try FileManager.default.createDirectory(at:parent.appendingPathComponent(target.lastPathComponent),
+                                                               withIntermediateDirectories:false)
+                    }
+                }
                 try writeCoordinated(target) { dir in
-                    try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true)
                     let staged = dir.appendingPathComponent(staging.lastPathComponent)
                     try FileManager.default.copyItem(at:product,to:staged)
                     guard try checksum(staged) == digest else { throw ExportError.message("写入后的成品校验失败") }
                 }
             }.value
             try valid(token)
-            let unchanged = try readCoordinated(src) { try stamp($0) == originalStamp }
-            guard unchanged else { throw CancellationError() }
-            try writeCoordinated(target) { dir in
-                try fs.moveItem(at:dir.appendingPathComponent(staging.lastPathComponent),
-                                to:dir.appendingPathComponent(final.lastPathComponent))
-            }
+            try await Task.detached {
+                let unchanged = try readCoordinated(src) { try stamp($0) == originalStamp }
+                guard unchanged else { throw CancellationError() }
+                try writeCoordinated(target) { dir in
+                    try FileManager.default.moveItem(at:dir.appendingPathComponent(staging.lastPathComponent),
+                                                     to:dir.appendingPathComponent(final.lastPathComponent))
+                }
+            }.value
             entry.state = "done"; rule.entries[name] = entry; try persist(rule)
             status = "已保存 " + filename
         } catch {
