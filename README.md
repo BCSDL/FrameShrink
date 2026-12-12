@@ -4,7 +4,7 @@
 
 ## 下载与平台状态
 
-桌面版和 Android 系统编码版 0.2.7 新增「监视文件夹」。录完的新视频可按保存的预设自动处理，桌面版还可在游戏占用硬件时暂停或使用最低资源档。Android 增强编辑版与手机网页版提供无损像素旋转、限帧和拆分。[0.2.7 下载](https://github.com/BCSDL/FrameShrink/releases/tag/v0.2.7) · [Android 增强编辑版](https://github.com/BCSDL/FrameShrink/releases/tag/v0.2.6) · [打开手机本地编辑器](https://bcsdl.github.io/FrameShrink/)
+0.2.7 新增「监视文件夹」。桌面版能按保存的预设自动处理新录屏，游戏占用硬件时可选择暂停或降到最低资源档。Android 系统编码版和 iOS 原生工程支持前台监视；iPhone 安装需自行签名。Android 增强编辑版与手机网页版提供无损像素旋转、限帧和拆分。[0.2.7 下载](https://github.com/BCSDL/FrameShrink/releases/tag/v0.2.7) · [手机端说明](mobile-local/README.md) · [Android 增强编辑版](https://github.com/BCSDL/FrameShrink/releases/tag/v0.2.6) · [打开手机本地编辑器](https://bcsdl.github.io/FrameShrink/)
 
 Android 0.2.3 增加「NPU 辅助首轮码率（实验）」。在麒麟 980 真机上，抽样试编使 5 分钟样片首次完整编码就达到 55 MiB 上限要求。CPU 执行相同分析也能得到相同的视频码流，NPU 选项默认关闭。[六轮同片对照与耗电测量条件](docs/麒麟980-NPU实测.md)
 
