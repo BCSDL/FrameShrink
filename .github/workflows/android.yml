@@ -27,6 +27,8 @@ jobs:
         with:
           gradle-version: '9.1.0'
       - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
       - run: sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;27.3.13750724"
       - run: python3 mobile-local/android/package.py --release
       - run: python3 mobile-local/android-native/package.py

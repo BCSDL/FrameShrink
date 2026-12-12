@@ -10,11 +10,17 @@
 
 本地安装选择 `dist/<版本>/Android/FrameShrink-<版本>-android-system-local.apk`。文件名中的 `local` 表示优化过的 APK 使用本机调试密钥签名。公开发行由发布者为 `android-system-unsigned.apk` 签署长期密钥。
 
-准备 Python 3.11+、JDK 17 或 21、Gradle 9.1 和 Android SDK Platform 36，在项目根目录执行以下命令。Gradle 已配置固定的 Media3 版本，首次构建需要联网解析依赖。
+准备 Python 3.11+、JDK 17 或 21、Gradle 9.1、Android SDK Platform 36 和 NDK 27.3.13750724（r27d），在项目根目录执行以下命令。Gradle 已配置固定的 Media3 版本，首次构建需要联网解析依赖。
 
 ```sh
 python mobile-local/android-native/package.py
 ```
+
+## 实验性 NPU 码率规划
+
+在已验证的华为 LYA-AL10、麒麟 980、Android API 29 组合上，可以勾选「NPU 辅助首轮码率（实验）」。对至少 60 秒的视频，应用从 7 个位置各取两张缩略图，指定华为 `ipuadaptor` 驱动计算边缘，用纹理和运动信息选取代表窗口。随后海思 AVC 硬件编码器试编 10 秒，应用根据中间 8 秒的视频负载调整首轮码率。成品仍须通过实际字节数、帧数和原音轨校验。
+
+关闭开关时直接按音频与封装预算开始编码。驱动或试编不可用时会回到这个流程。[真机复测工具与测量方法](benchmark/README.md)
 
 可以用 `--gradle /path/to/gradle` 指定构建程序。脚本将两个 APK 和各自的 SHA-256 写入上述目录。
 
