@@ -27,9 +27,8 @@ def main():
             project.mkdir(parents=True)
             shutil.copytree(here / "src", project / "src")
             for name in ("build.gradle", "settings.gradle", "gradle.properties", "proguard-rules.pro",
-                         "APACHE-2.0.txt", "LICENSES.txt"):
+                         "APACHE-2.0.txt", "LICENSES.txt", "VERSION"):
                 shutil.copy2(here / name, project / name)
-            shutil.copy2(here.parent / "VERSION", project.parent / "VERSION")
             shutil.copy2(here.parents[1] / "LICENSE", root / "LICENSE")
         subprocess.run([gradle, "--console=plain", "assembleLocal", "assembleRelease"], cwd=project, check=True)
         collect(project, here.parents[1])

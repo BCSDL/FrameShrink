@@ -8,6 +8,8 @@ import sqlite3
 import subprocess
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -18,7 +20,8 @@ from PySide6.QtWidgets import QApplication, QDialogButtonBox
 from compressor.activity import ActivitySample
 from compressor.planner import Settings
 from compressor.ui import MainWindow
-from compressor.watch_runner import MIN_BUDGET, WatchRunner, completed_output, output_for
+from compressor.control import TaskControl
+from compressor.watch_runner import Devices, MIN_BUDGET, WatchControl, WatchRunner, completed_output, output_for
 from compressor.watchfolder import WatchFolder
 
 
@@ -204,6 +207,61 @@ def test_all_output_locations_are_resolved_from_saved_rule(tmp_path):
     assert output_for(rule, default) == tmp_path / "录屏" / "FrameShrink"
     assert output_for(dict(rule, output_mode="default"), default) == default
     assert output_for(dict(rule, output_mode="custom", custom_output=str(tmp_path / "成品")), default) == tmp_path / "成品"
+
+
+def test_busy_during_copy_or_changed_recording_cannot_publish(tmp_path):
+    from compressor.engine import publish_verified
+    source = tmp_path / "incoming"
+    source.mkdir()
+    out = tmp_path / "out"
+    out.mkdir()
+    scanner = WatchFolder(tmp_path / "db", source, out, settle_seconds=0)
+    scanner.poll()
+    movie = source / "a.mkv"
+    movie.write_bytes(b"old frames")
+    scanner.poll()
+    item, = scanner.poll()
+    candidate = tmp_path / "stage.mkv"
+    candidate.write_bytes(b"already validated output")
+    with movie.open("ab") as writer:
+        with pytest.raises(RuntimeError, match="源视频"):
+            publish_verified(candidate, out / "a.mkv", WatchControl(10, scanner, item))
+        writer.write(b"new frames")
+    with pytest.raises(RuntimeError, match="源视频"):
+        publish_verified(candidate, out / "a.mkv", WatchControl(70, scanner, item))
+    assert not (out / "a.mkv").exists()
+    scanner.poll()
+    new_item, = scanner.poll()
+    assert new_item.key != item.key
+
+
+def test_saved_mixed_device_filters_and_simultaneous_jobs(monkeypatch):
+    available = [
+        {"kind": "nvenc", "name": "GPU", "index": 0, "encoders": ["h264_nvenc"], "usable": True},
+        {"kind": "qsv", "name": "iGPU", "index": 1, "encoders": ["h264_qsv"], "usable": True},
+        {"kind": "cpu", "name": "CPU", "index": 0, "encoders": ["libx264"], "usable": True},
+    ]
+    monkeypatch.setattr("compressor.watch_runner.engine.capabilities", lambda: {"devices": available})
+    pool = Devices()
+    mixed = SimpleNamespace(video_codec="h264", settings=Settings(acceleration="mixed",
+                            selected_devices=["qsv:1", "nvenc:0"]))
+    control = TaskControl()
+    both = threading.Barrier(2)
+
+    def acquire():
+        with pool.acquire(mixed, None, control) as device:
+            both.wait(5)
+            return device["kind"]
+
+    with ThreadPoolExecutor(2) as threads:
+        futures = [threads.submit(acquire) for _ in range(2)]
+        assert {f.result(timeout=8) for f in futures} == {"qsv", "nvenc"}
+    single = SimpleNamespace(video_codec="h264", settings=Settings(acceleration="gpu"))
+    with pool.acquire(single, ["qsv", 1, "iGPU"], control) as device:
+        assert device["kind"] == "qsv"
+    with pytest.raises(ValueError, match="不可用"):
+        with pool.acquire(single, ["qsv", 1, "removed"], control):
+            pytest.fail("an unavailable selected GPU was admitted")
 
 
 @pytest.mark.integration

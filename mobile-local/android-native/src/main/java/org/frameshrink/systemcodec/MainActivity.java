@@ -38,6 +38,7 @@ import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
+import org.json.JSONObject;
 
 @UnstableApi
 public final class MainActivity extends Activity {
@@ -65,6 +66,9 @@ public final class MainActivity extends Activity {
     private Job job;
     private Transformer transformer;
     private boolean busy;
+    private FolderWatch watch;
+    private FolderWatch.Item automatic;
+    private boolean foreground;
 
     private static final class Job {
         final AtomicBoolean stopped = new AtomicBoolean();
@@ -130,6 +134,7 @@ public final class MainActivity extends Activity {
                     .setType("video/mp4").putExtra(Intent.EXTRA_TITLE,name.replaceFirst("(?i)\\.mp4$", "") + "_export.mp4");
             startActivityForResult(create,2);
         });
+        watch = new FolderWatch(this, layout);
         Intent offline = getPackageManager().getLaunchIntentForPackage("org.frameshrink.local");
         if (offline != null) button(layout, "打开本机离线编辑器",v->{if(!busy)startActivity(offline);});
         operation.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
@@ -174,6 +179,7 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onActivityResult(int code,int result,Intent data) {
         super.onActivityResult(code,result,data);
+        if (watch != null && watch.receiveTree(code,result,data)) return;
         if (result != RESULT_OK || data == null || data.getData() == null) return;
         Uri uri = data.getData();
         if (!"content".equals(uri.getScheme())) return;
@@ -214,32 +220,53 @@ public final class MainActivity extends Activity {
         if (bytes <= 0) throw new IllegalArgumentException();
         return bytes;
     }
+    JSONObject watchPreset() throws Exception {
+        int op = operation.getSelectedItemPosition();
+        if (op == 0 || op == 3) capBytes(cap.getText().toString());
+        if (op == 1 || op == 3) Mp4Edit.Rate.parse(factor.getText().toString());
+        return new JSONObject().put("op", op).put("limit", cap.getText().toString())
+                .put("factor", factor.getText().toString()).put("angle", rotation.getSelectedItemPosition()*90)
+                .put("mirror", mirror.getSelectedItemPosition()).put("pitch", changePitch.isChecked())
+                .put("npu", npu.isChecked());
+    }
+    boolean watchReady() { return foreground && !busy && automatic == null && verified == null && !isDestroyed(); }
+    boolean watchConfigurable() { return !busy && automatic == null && !isDestroyed(); }
+    void beginWatched(FolderWatch.Item entry, JSONObject preset) {
+        if (!watchReady()) return;
+        automatic = entry;
+        begin(entry.uri, entry.size, preset);
+    }
     private void begin() {
         if (busy || source == null) return;
+        try { begin(source, inputSize, watchPreset()); }
+        catch(Exception e) { status.setText("请输入有效的大小或倍速。"); }
+    }
+    private void begin(Uri input, long reportedBytes, JSONObject settings) {
+        final boolean automated = automatic != null;
         try {
-            int op=operation.getSelectedItemPosition();
-            long bytes = (op==0||op==3)?capBytes(cap.getText().toString()):Long.MAX_VALUE;
-            Mp4Edit.Rate speed=(op==1||op==3)?Mp4Edit.Rate.parse(factor.getText().toString()):new Mp4Edit.Rate(1,1);
-            clearVerified(); job = new Job(source,bytes,File.createTempFile("fs-native-", ".mp4", getCacheDir()), npu.isChecked());
+            int op=settings.getInt("op");
+            long bytes = (op==0||op==3)?capBytes(settings.getString("limit")):Long.MAX_VALUE;
+            Mp4Edit.Rate speed=(op==1||op==3)?Mp4Edit.Rate.parse(settings.getString("factor")):new Mp4Edit.Rate(1,1);
+            clearVerified(); job = new Job(input,bytes,File.createTempFile("fs-native-", ".mp4", getCacheDir()), settings.getBoolean("npu"));
             if(op!=0) {
-                startEdit(job,op,speed,rotation.getSelectedItemPosition()*90,mirror.getSelectedItemPosition(),changePitch.isChecked());
+                startEdit(job,op,speed,settings.getInt("angle"),settings.getInt("mirror"),settings.getBoolean("pitch"));
                 return;
             }
-        } catch (IllegalArgumentException | ArithmeticException e) { status.setText("请输入有效的大小或倍速。"); return; }
-        catch (IOException e) { status.setText(e.toString()); return; }
+        } catch (Exception e) { status.setText("无法启动任务：" + e.getMessage()); watchFailed(e.getMessage()); return; }
         Job j = job; busy = true; updateControls();
         Log.i(EXPORT_LOG, "job_start npu_requested=" + (j.usePlanner && !cpuReference)
                 + " cpu_reference=" + (j.usePlanner && cpuReference) + " cap_bytes=" + j.cap);
         status.setText("读取轨道与音频体积…"); bar.setIndeterminate(true);
         worker.execute(() -> {
             try {
-                j.inputBytes = inputSize;
+                j.inputBytes = reportedBytes;
                 if (j.inputBytes < 0 || j.inputBytes < j.cap) {
                     // Providers can omit or misreport size; count the actual stream before accepting it.
                     try (InputStream in=getContentResolver().openInputStream(j.source); OutputStream out=new FileOutputStream(j.temp)) {
                         j.inputBytes=copy(in,out,j.stopped::get);
                     }
                     if (j.inputBytes == 0) throw new IOException("原文件为空。");
+                    if (automated && j.inputBytes < j.cap) new Mp4Edit(j.temp);
                     if (j.inputBytes < j.cap) { main.post(() -> finish(j,"原片已低于上限，按字节复制")); return; }
                 }
                 j.before = MediaCheck.inspect(this,j.source,j.stopped::get);
@@ -460,22 +487,56 @@ public final class MainActivity extends Activity {
         Log.i(EXPORT_LOG, "verified bytes=" + verified.length() + " attempts=" + j.attempt + " total_ms="
                 + (SystemClock.elapsedRealtime()-j.start) + " " + message);
         status.setText(String.format(Locale.ROOT,"%s\n校验通过 · %,d 字节 · %.1f 秒",message,verified.length(),
-                (SystemClock.elapsedRealtime()-j.start)/1000.0)); updateControls();
+                (SystemClock.elapsedRealtime()-j.start)/1000.0));
+        if (automatic != null) {
+            FolderWatch.Item item = automatic;
+            File product = verified;
+            verified = null; busy = true;
+            worker.execute(() -> {
+                String outcome;
+                try { outcome = "已自动保存 · " + watch.saveChecked(item,product); }
+                catch (Exception e) { outcome = "自动保存失败 · " + e.getMessage(); watch.recordFailure(item, outcome); }
+                product.delete();
+                final String result = outcome;
+                main.post(() -> {
+                    if (isDestroyed()) return;
+                    automatic = null; busy = false; watch.note(result); updateControls();
+                });
+            });
+        }
+        updateControls();
     }
     private void fail(Job j,Exception ex) {
         if (!active(j)) return;
         transformer=null; job=null; busy=false; j.temp.delete();cleanInputs(j);
         Log.w(EXPORT_LOG, "failed attempts=" + j.attempt + " exception=" + ex.getClass().getSimpleName());
-        status.setText("导出失败 · "+ex.getMessage()); updateControls();
+        status.setText("导出失败 · "+ex.getMessage()); watchFailed(ex.getMessage()); updateControls();
+    }
+    private void watchFailed(String reason) {
+        if (automatic == null) return;
+        FolderWatch.Item item = automatic; automatic = null;
+        watch.recordFailure(item,reason);
+        watch.note("自动任务未交付 · " + item.name + " · " + reason);
     }
     private void stopJob() {
         Job j = job; if(j == null) return;
         j.stopped.set(true); if(transformer!=null) transformer.cancel();
         transformer=null; job=null; busy=false; worker.execute(()->{j.temp.delete();cleanInputs(j);});
+        if (automatic != null && !isFinishing() && !isDestroyed()) watchFailed("已取消");
         status.setText("已取消。"); updateControls();
     }
     private void clearVerified() { if (verified != null) { verified.delete(); verified=null; } }
+    @Override protected void onResume() {
+        super.onResume(); foreground = true;
+        if (watch != null) watch.resume();
+    }
+    @Override protected void onPause() {
+        foreground = false; if (watch != null) watch.pause();
+        super.onPause();
+    }
     @Override protected void onDestroy() {
+        automatic = null;
+        if (watch != null) watch.close();
         stopJob();
         if (verified != null) { File f = verified; verified = null; worker.execute(f::delete); }
         main.removeCallbacksAndMessages(null); worker.shutdown(); super.onDestroy();

@@ -1,5 +1,5 @@
 plugins { id 'com.android.application' version '9.0.0' }
-def version = file('../VERSION').getText('UTF-8').trim()
+def version = file('VERSION').getText('UTF-8').trim()
 def parts = version.tokenize('.').collect { it.toInteger() }
 android {
     namespace 'org.frameshrink.systemcodec'

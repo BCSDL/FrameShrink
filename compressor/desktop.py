@@ -22,7 +22,7 @@ def main():
     app = QApplication(sys.argv)
     app.setApplicationName("帧度 FrameShrink")
     app.setOrganizationName("FrameShrink")
-    if "--bundle-self-test" in task_args and os.environ.get("FRAMESHRINK_QA_HOME"):
+    if os.environ.get("FRAMESHRINK_QA_HOME"):
         QSettings.setDefaultFormat(QSettings.Format.IniFormat)
         QSettings.setPath(QSettings.Format.IniFormat, QSettings.Scope.UserScope, os.environ["FRAMESHRINK_QA_HOME"])
     if sys.platform == "win32":

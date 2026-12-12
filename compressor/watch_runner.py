@@ -8,7 +8,6 @@ from dataclasses import dataclass
 import json
 from pathlib import Path
 import threading
-import time
 
 from PySide6.QtCore import QThread, Signal
 
@@ -155,7 +154,10 @@ class WatchRunner(QThread):
     def set_flag(self, flag, enabled):
         if flag.is_set() == enabled:
             return
-        flag.set() if enabled else flag.clear()
+        if enabled:
+            flag.set()
+        else:
+            flag.clear()
         with self.lock:
             if enabled:
                 for job in self.active.values():
@@ -225,10 +227,14 @@ class WatchRunner(QThread):
         decision = policy(use_gpu)
         with self.lock:
             hold = self.stopping.is_set() or self.paused.is_set() or self.manual.is_set()
+            low_slot_taken = False
             for job in self.active.values():
                 now = policy(job.uses_gpu)
+                low_slot_wait = now.action == "minimum" and low_slot_taken
+                if now.action == "minimum":
+                    low_slot_taken = True
                 job.control.set_percent(MIN_BUDGET if now.action == "minimum" else job.budget)
-                job.control.pause(hold or now.action == "wait")
+                job.control.pause(hold or now.action == "wait" or low_slot_wait)
             waiting = [item for item in items if item.key not in self.active]
             capacity = 1 if settings.acceleration == "parallel" or settings.mode.startswith("split_") else settings.workers
             # Under contention admit only one new job, even for a mixed-device preset.
@@ -241,11 +247,12 @@ class WatchRunner(QThread):
                     self.active[item.key] = job
                     job.future = pool.submit(self._process, scanner, job, rule)
             waiting = [item for item in waiting if item.key not in self.active]
-            rows = [f"{job.item.path.name} · {job.progress}" for job in self.active.values()]
+            rows = [f"{job.item.path.name} · {'已暂停 · ' if job.control.paused else ''}{job.progress}"
+                    for job in self.active.values()]
         rows.extend(f"{i.path.name} · 待处理" for i in waiting)
         failed = scanner.failed_items()
         rows.extend(f"{p.name} · 失败 · {reason}" for p, reason in failed)
-        rows.extend(self.recent)
+        rows.extend(line for line in self.recent if line not in rows)
         if self.paused.is_set():
             status = "自动队列已暂停"
         elif self.manual.is_set():
