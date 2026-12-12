@@ -184,10 +184,15 @@ def test_live_minimum_wait_preset_and_manual_pause(tmp_path, app, monitor, monke
         runner.wake.set()
         wait_for(app, lambda: len(controls) == 2 and not controls[0].paused)
         assert all(control.percent == 74 for control in controls)
+        # The second file can finish probing first and take the only GPU.
+        with runner.lock:
+            second = next(job for job in runner.active.values() if job.control is controls[1])
+            second.has_device = True
         monitor.current = ActivitySample(cpu_percent=99, gpu_percent=0, idle_seconds=2)
         runner.update_rule(rule)
         wait_for(app, lambda: all(control.percent == MIN_BUDGET for control in controls)
                  and sum(not control.paused for control in controls) == 1)
+        assert controls[0].paused and not controls[1].paused
         monitor.current = ActivitySample(cpu_percent=5, gpu_percent=0, idle_seconds=600)
         runner.wake.set()
         wait_for(app, lambda: all(control.percent == 74 and not control.paused for control in controls))

@@ -119,6 +119,7 @@ class Running:
     uses_gpu: bool
     progress: str = "正在分析"
     future: object = None
+    has_device: bool = False
 
 
 class WatchRunner(QThread):
@@ -228,7 +229,9 @@ class WatchRunner(QThread):
         with self.lock:
             hold = self.stopping.is_set() or self.paused.is_set() or self.manual.is_set()
             low_slot_taken = False
-            for job in self.active.values():
+            # The oldest file may still be waiting for an encoder held by a
+            # later one. Let a device holder run first when only one may run.
+            for job in sorted(self.active.values(), key=lambda task: not task.has_device):
                 now = policy(job.uses_gpu)
                 low_slot_wait = now.action == "minimum" and low_slot_taken
                 if now.action == "minimum":
@@ -283,6 +286,7 @@ class WatchRunner(QThread):
                 candidate = output_candidate(item.path, scanner.output, rule["output_name"], plan.output_suffix)
                 destination = scanner.reserve_output(item, candidate)
                 with self.devices.acquire(plan, rule.get("selected_device"), control) as device:
+                    job.has_device = device is not None
                     result = engine.run_job(plan, str(destination), progress, control, device)
                 scanner.acknowledge(item)
                 return "已校验 → " + result["path"]
