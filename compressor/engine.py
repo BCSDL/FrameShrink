@@ -26,7 +26,8 @@ import threading
 from typing import Callable
 
 from .hardware import ResourceGovernor, detect_capabilities, device_options
-from .media import probe
+from .media import probe, finite_number
+from .isobmff import chapter_stream_indices
 from .planner import _rate_choice
 from .progress import ProgressEstimator
 from .journal import JobJournal
@@ -307,9 +308,18 @@ def _video_options(plan, encoder, pixel, bitrate, pass_number=0, slot=0, stats="
     return opts
 
 
+def _media_streams(info):
+    # MOV/MP4 muxers generate their own chapter track from -map_chapters.
+    # Exclude only tracks explicitly referenced as chapters, not other data tracks.
+    if any(s.get("codec_type") == "data" and s.get("codec_tag_string") == "text" for s in info.streams):
+        chapters = chapter_stream_indices(info)
+        return [s for s in info.streams if s["index"] not in chapters]
+    return info.streams
+
+
 def _mapped_streams(plan):
     actions = {a["index"]: a for a in plan.audio_actions}
-    return [s for s in plan.info.streams if not (s.get("codec_type") == "audio" and actions.get(s["index"], {}).get("codec") == "drop")]
+    return [s for s in _media_streams(plan.info) if not (s.get("codec_type") == "audio" and actions.get(s["index"], {}).get("codec") == "drop")]
 
 
 def output_dimensions(plan):
@@ -328,7 +338,14 @@ def build_command(plan, destination, encoder, pixel, device, bitrate, pass_numbe
     cmd = [_tool("ffmpeg"), "-hide_banner", "-nostdin", "-y", "-loglevel", "warning", "-xerror", "-err_detect", "explode", "-progress", "pipe:1", "-nostats"]
     cmd += device_args.get("input_args", [])
     cmd += decode_options(device or {})
-    cmd += ["-noautorotate", "-copyts", "-start_at_zero", "-i", plan.info.path]
+    cmd += ["-noautorotate", "-copyts"]
+    # An AAC priming packet may have a negative timestamp while the picture,
+    # captions and chapters already start at zero. Preserve that playback clock.
+    # Analysis-only/segment commands still work in a normalized frame timeline.
+    has_preroll = finite_number(plan.info.raw.get("format", {}).get("start_time")) < 0
+    if first or not has_preroll:
+        cmd.append("-start_at_zero")
+    cmd += ["-i", plan.info.path]
     streams = [plan.info.video] if first else _mapped_streams(plan)
     for stream in streams:
         cmd += ["-map", f"0:{stream['index']}"]
@@ -360,6 +377,8 @@ def build_command(plan, destination, encoder, pixel, device, bitrate, pass_numbe
         cmd += [f"-filter:{slot}", ",".join(filters)]
     cmd += device_args.get("encoder_args", [])
     if not first:
+        if has_preroll:
+            cmd += ["-avoid_negative_ts", "disabled"]
         actions = {a["index"]: a for a in plan.audio_actions}
         for index, stream in enumerate(streams):
             disposition = "+".join(k for k, v in stream.get("disposition", {}).items() if v)
@@ -474,13 +493,25 @@ def _rotation(stream):
     return round(float(stream.get("tags", {}).get("rotate", 0)) % 360, 3)
 
 
-def verify_properties(plan, output_info):
+def verify_properties(plan, output_info, *, check_encode_origin=False):
     failures = []
+    if check_encode_origin and not plan.settings.frame_rate:
+        # Encoding shifts a positive input origin to zero and keeps negative
+        # decoder preroll. A common mux shift is invisible to relative A/V tests.
+        source_start = finite_number(plan.info.video.get("start_time"), None)
+        output_start = finite_number(output_info.video.get("start_time"), None)
+        if source_start is not None and output_start is not None:
+            origin = max(0., finite_number(plan.info.raw.get("format", {}).get("start_time")))
+            tolerance = max(.0021, float(_fraction(plan.info.video.get("time_base")) or 0),
+                            float(_fraction(output_info.video.get("time_base")) or 0))
+            if abs(source_start - origin - output_start) > tolerance:
+                failures.append("视频播放起点在编码或封装时发生偏移")
     source_streams = _mapped_streams(plan)
-    if len(source_streams) != len(output_info.streams):
+    dest_streams = _media_streams(output_info)
+    if len(source_streams) != len(dest_streams):
         failures.append("流数量改变")
     audio = {a["index"]: a for a in plan.audio_actions}
-    for source, dest in zip(source_streams, output_info.streams):
+    for source, dest in zip(source_streams, dest_streams):
         if source.get("codec_type") != dest.get("codec_type"):
             failures.append(f"流 {source['index']} 的类型改变")
             continue
@@ -543,7 +574,7 @@ def verify_properties(plan, output_info):
                 except (TypeError, ValueError, AttributeError):
                     pass
             failures.append(f"全局 {key} 元数据改变")
-    for source, dest in zip(source_streams, output_info.streams):
+    for source, dest in zip(source_streams, dest_streams):
         if source.get("codec_type") != "audio":
             continue
         try:
@@ -712,6 +743,10 @@ def run_job(plan, output_path: str, progress: Callable = lambda fraction, messag
         journal.write("开始", f"源文件：{plan.info.path}\n输出：{output}\n目标：{plan.target_bytes} 字节；模式：{plan.settings.mode}")
         if plan.settings.mode.startswith('split_'):
             journal.write("说明", "拆分仅复制全部原码流，全部分段校验后交付。")
+        elif plan.settings.mode == "orient":
+            journal.write("说明", "独立旋转与镜像，按源文件当前显示方向处理。")
+        elif plan.settings.retiming:
+            journal.write("说明", "按源文件的播放时间轴变速。单独变速优先复用原视频码流，组合任务按变速后的素材规划压缩。")
         elif plan.settings.resume_segments:
             journal.write("说明", "已启用断点续作。中断后保留已提交的视频段；恢复相同任务时验证并复用，合并校验后发布。")
         else:
@@ -760,9 +795,15 @@ def run_job(plan, output_path: str, progress: Callable = lambda fraction, messag
 
 
 def _run_job(plan, output_path: str, progress: Callable, cancel=None, device=None, telemetry=None):
+    if plan.settings.mode == "orient":
+        from .orientation_job import run_orientation_job
+        return run_orientation_job(plan, output_path, progress, cancel, telemetry)
     if plan.settings.mode.startswith('split_'):
         from .splitter import run_split
         return run_split(plan, output_path, progress, cancel, telemetry)
+    if plan.settings.retiming:
+        from .speed_job import run_speed_job
+        return run_speed_job(plan, output_path, progress, cancel, device, telemetry)
     job_started = stage_started = time.perf_counter()
     stages = {}
 
@@ -1025,12 +1066,16 @@ def _run_job(plan, output_path: str, progress: Callable, cancel=None, device=Non
         check_mode = validation_mode(plan)
         progress(.92, "正在校验媒体属性…" + ("长视频采用省时校验：完整数据包时间轴、保留轨道与解码抽检。" if check_mode == "fast" else "采用完整逐帧校验。"))
         output_info = probe(str(best), exact=False, cancel=cancel)
-        failures = verify_properties(plan, output_info)
+        failures = verify_properties(plan, output_info, check_encode_origin=True)
         if failures and plan.settings.strict:
             raise RuntimeError("默认保留规则校验未通过，未发布输出：\n" + "\n".join(failures))
         warnings.extend(failures)
-        copy_indexes = list(plan.copy_indexes) + [a["index"] for a in plan.audio_actions if a["codec"] == "copy"]
-        mapping = {s["index"]: i for i, s in enumerate(_mapped_streams(plan))}
+        mapped = _mapped_streams(plan)
+        mapping = {src["index"]: dst["index"] for src, dst in zip(mapped, _media_streams(output_info))}
+        copy_indexes = [s["index"] for s in mapped if s["index"] in plan.copy_indexes]
+        copy_indexes += [a["index"] for a in plan.audio_actions if a["codec"] == "copy"]
+        if any(i not in mapping for i in copy_indexes):
+            raise RuntimeError("成品缺失应保留的轨道，无法校验。")
         frames, packets, windows = None, None, []
         lossless_verified = None
         finish_stage("media_properties")

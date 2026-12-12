@@ -27,6 +27,14 @@ function modeFields() {
     const splitting = mode.startsWith("split_");
     const size = ["size", "split_size", "split_both"].includes(mode);
     const time = ["split_time", "split_both"].includes(mode);
+    const compress = mode === "size" || mode === "quality";
+    const speed = mode === "speed" || (compress && byId("enableSpeed").checked);
+    const orient = mode === "orient";
+    byId("orientationFields").hidden = !orient;
+    byId("speedToggle").hidden = !compress;
+    byId("speedFields").hidden = !speed;
+    byId("factor").required = speed;
+    byId("factor").disabled = !speed;
     byId("sizeField").hidden = !size;
     byId("size").disabled = !size;
     byId("size").required = size;
@@ -34,9 +42,19 @@ function modeFields() {
     byId("duration").disabled = !time;
     byId("duration").required = time;
     byId("capLabel").textContent = splitting ? "每段大小上限（MiB）" : "成品大小上限（MiB）";
-    byId("description").textContent = splitting ? "复制原轨道，在可独立播放的位置切分。两项同时设置时，先达到的上限生效。" :
-        mode === "quality" ? "电脑使用最高画质设置，原样保留音轨。" : "电脑自动分配码率，校验通过后保存低于上限的成品。";
-    byId("start").textContent = splitting ? "开始拆分" : "开始压缩";
+    const descriptions = {
+        size: "电脑自动分配码率，校验通过后保存低于上限的成品。",
+        quality: "电脑使用最高画质设置。",
+        speed: "按源文件当前播放速度计算，默认保留全部原帧并保持音高。",
+        orient: byId("orientationMethod").value === "pixels"
+            ? "以原片当前显示方向为起点。先旋转，再镜像，按新的像素尺寸导出。无损编码可能增加文件体积。"
+            : "复制 MP4、MOV 或 M4V 的原码流，按所选方向写入显示标记。播放方向取决于平台或播放器是否读取标记。",
+    };
+    byId("description").textContent = descriptions[mode] || "按关键帧拆分，复制原轨道。";
+    let action = splitting ? "开始拆分" : "开始压缩";
+    if (speed) action = compress ? "压缩并变速" : "开始变速";
+    if (orient) action = "导出旋转与镜像";
+    byId("start").textContent = action;
 }
 
 function showState(data) {
@@ -89,6 +107,8 @@ async function act(fn) {
 }
 
 byId("mode").onchange = modeFields;
+byId("enableSpeed").onchange = modeFields;
+byId("orientationMethod").onchange = modeFields;
 byId("pair").onsubmit = event => {
     event.preventDefault();
     act(async () => {
@@ -99,8 +119,18 @@ byId("pair").onsubmit = event => {
 byId("setup").onsubmit = event => {
     event.preventDefault();
     const request = {source: byId("source").value, mode: byId("mode").value};
+    if (request.mode === "orient") {
+        request.orientation_rotation = Number(byId("rotation").value);
+        request.orientation_mirror = byId("mirror").value;
+        request.orientation_method = byId("orientationMethod").value;
+    }
     if (!byId("size").disabled) request.bytes = Math.floor(Number(byId("size").value) * 1024 ** 2);
     if (!byId("duration").disabled) request.seconds = Number(byId("duration").value);
+    if (!byId("factor").disabled) {
+        request.speed_factor = byId("factor").value.trim();
+        request.speed_max_fps = byId("maxFps").value.trim();
+        request.speed_change_pitch = byId("changePitch").checked;
+    }
     byId("start").disabled = true;
     act(() => api("/api/jobs", request));
 };

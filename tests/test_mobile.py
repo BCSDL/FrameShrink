@@ -10,7 +10,7 @@ pytest.importorskip("aiohttp")
 from aiohttp import CookieJar
 from aiohttp.test_utils import TestClient, TestServer
 
-from mobile.server import app_for, listener
+from mobile.server import _settings, app_for, listener
 
 
 def test_private_listener():
@@ -37,12 +37,45 @@ def test_remote_access_and_input_validation(tmp_path):
             assert state == {"sources": [{"id": "0", "name": "共享.mkv"}], "job": None}
             for body in ({"source": str(source), "mode": "quality"}, {"source": "0", "mode": []},
                          {"source": "0", "mode": "split_time", "seconds": -1},
-                         {"source": "0", "mode": "size", "bytes": True}):
+                         {"source": "0", "mode": "size", "bytes": True},
+                         {"source": "0", "mode": "speed", "speed_factor": "1/0"},
+                         {"source": "0", "mode": "speed", "speed_factor": 0.5, "speed_max_fps": []},
+                         {"source": "0", "mode": "quality", "speed_change_pitch": False},
+                         {"source": "0", "mode": "orient", "orientation_rotation": True},
+                         {"source": "0", "mode": "orient", "orientation_mirror": []},
+                         {"source": "0", "mode": "orient", "orientation_method": "jpeg"},
+                         {"source": "0", "mode": "orient", "bytes": 111},
+                         {"source": "0", "mode": "orient", "speed_factor": "2"},
+                         {"source": "0", "mode": "size", "bytes": 111, "orientation_rotation": 90},
+                         {"source": "0", "mode": "speed", "speed_factor": "2", "speed_change_pitch": "false"},
+                         {"source": "0", "mode": "split_time", "seconds": 2, "speed_factor": 2}):
                 assert (await client.post("/api/jobs", headers=headers, json=body)).status == 400
             assert (await client.get("/files/0123456789abcdef/0")).status == 404
             assert (await client.get("/app.js")).headers["X-Content-Type-Options"] == "nosniff"
 
     asyncio.run(exercise())
+
+
+def test_remote_speed_and_compression_options():
+    plain = _settings({"mode": "size", "bytes": 12345})
+    assert not plain.retiming and plain.target_bytes == 12345
+    speed = _settings({"mode": "speed", "speed_factor": "0.5"})
+    assert speed.retiming and speed.speed_factor == "1/2"
+    assert not speed.speed_change_pitch and speed.speed_max_fps == ""
+    combined = _settings({"mode": "size", "bytes": 54321, "speed_factor": "3/2",
+                          "speed_max_fps": "60000/1001", "speed_change_pitch": True})
+    assert combined.retiming and combined.mode == "size" and combined.target_bytes == 54321
+    assert combined.speed_factor == "3/2" and combined.speed_change_pitch
+    assert combined.speed_max_fps == "60000/1001"
+
+
+def test_remote_independent_orientation_settings():
+    default = _settings({"mode": "orient"})
+    assert (default.orientation_rotation, default.orientation_mirror, default.orientation_method) == (90, "none", "pixels")
+    mirror = _settings({"mode": "orient", "orientation_rotation": 0, "orientation_mirror": "vertical",
+                        "orientation_method": "metadata"})
+    assert mirror.mode == "orient" and not mirror.retiming and not mirror.resume_segments
+    assert (mirror.orientation_rotation, mirror.orientation_mirror, mirror.orientation_method) == (0, "vertical", "metadata")
 
 
 @pytest.mark.integration

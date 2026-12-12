@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from fractions import Fraction
 import math
+import re
 
 from .media import MediaInfo, finite_number
 
@@ -38,6 +40,24 @@ class Settings:
     parallel_chunk_seconds: float = 60.
     split_seconds: float = 600.
     resume_segments: bool = False
+    speed_factor: str = "1"
+    speed_enabled: bool = False
+    speed_max_fps: str = ""
+    speed_change_pitch: bool = False
+    orientation_rotation: int = 90
+    orientation_mirror: str = "none"
+    orientation_method: str = "pixels"
+
+    @property
+    def retiming(self) -> bool:
+        if self.mode == "speed" or self.speed_enabled:
+            return True
+        if self.speed_factor == "1":
+            return False
+        try:
+            return positive_ratio(self.speed_factor, "倍速") != 1
+        except ValueError:
+            return True  # Let the retiming plan show the input error.
 
 
 @dataclass
@@ -174,10 +194,80 @@ def _structure_checks(plan: Plan) -> None:
             plan.errors.append(f"检测到尚未验证可保留的视频附加元数据：{entry.get('side_data_type')}。严格模式暂不重新编码。")
 
 
+def positive_ratio(value, label: str) -> Fraction:
+    """A decimal or integer fraction suitable for a media timebase or multiplier."""
+    text = str(value).strip()
+    if len(text) <= 96 and re.fullmatch(r"(?:[0-9]+/[0-9]+|[0-9]+(?:\.[0-9]*)?|\.[0-9]+)", text):
+        try:
+            result = Fraction(text)
+            if result > 0:
+                return result
+        except (ValueError, ZeroDivisionError):
+            pass
+    raise ValueError(f"{label}须为正数，例如 0.5、2 或 3/2。")
+
+
+def _retime_plan(info: MediaInfo, settings: Settings) -> Plan:
+    combined = settings.mode != "speed"
+    codec = info.video.get("codec_name", "")
+    suffix = info.suffix
+    if combined and settings.output_container != "source":
+        suffix = "." + settings.output_container.lstrip(".")
+    plan = Plan(info, settings, codec, 0, [], [], None, 0, [], [], 0, suffix)
+    if info.suffix not in SOURCE_SUFFIXES:
+        plan.errors.append("变速支持 MKV、MP4、MOV、M4V 和 WebM 源文件。")
+    if not info.video or not math.isfinite(info.duration) or info.duration <= 0:
+        plan.errors.append("变速需要可读的视频轨和有效播放时长。")
+    if settings.resume_segments:
+        plan.errors.append("变速任务尚不支持断点续作，请先关闭该选项。")
+    if combined:
+        if settings.mode not in {"size", "quality"}:
+            plan.errors.append("未知的变速导出模式。")
+        if settings.frame_rate:
+            plan.errors.append("压缩并变速时，请清空固定输出帧率，使用变速帧率上限。")
+        if settings.video_codec != "source":
+            plan.video_codec = settings.video_codec
+        _structure_checks(plan)
+        if settings.mode == "size":
+            if type(settings.target_bytes) is not int or not 0 < settings.target_bytes <= 2**63 - 1:
+                plan.errors.append("请输入有效的正整数目标字节数。")
+            else:
+                plan.target_bytes = settings.target_bytes
+    try:
+        speed = positive_ratio(settings.speed_factor, "倍速")
+        cap = positive_ratio(settings.speed_max_fps, "帧率上限") if settings.speed_max_fps else None
+    except ValueError as exc:
+        plan.errors.append(str(exc))
+        return plan
+    if not 1 <= finite_number(settings.resource_percent) <= 100:
+        plan.errors.append("资源占用目标必须为 1–100%。")
+    plan.notes.append(f"按文件当前时间轴变速 {speed}×，播放时长约 {info.duration:g} → {info.duration / float(speed):.6g} 秒。")
+    try:
+        rate = positive_ratio(info.video.get("avg_frame_rate"), "源平均帧率")
+    except ValueError:
+        rate = None
+    if rate:
+        plan.notes.append(f"保留全部原帧时，平均帧率约 {float(rate):.6g} → {float(rate * speed):.6g} fps。")
+    if cap:
+        plan.notes.append(f"最高 {float(cap):.6g} fps，超过上限时按时间选帧。")
+    else:
+        plan.notes.append("保留全部原帧，优先复制视频码流并调整时间戳。")
+    if info.audios:
+        plan.notes.append("音轨同步变速，音高随速度变化。" if settings.speed_change_pitch else "音轨同步变速并保持原音高。")
+    if combined:
+        plan.notes.append("先变速，再按实际成品时长和轨道大小计算压缩方案。")
+    return plan
+
+
 def build_plan(info: MediaInfo, settings: Settings) -> Plan:
+    if settings.mode == "orient":
+        from .orientation_job import build_orientation_plan
+        return build_orientation_plan(info, settings)
     if settings.mode in {"split_size", "split_time", "split_both"}:
         from .splitter import build_split_plan
         return build_split_plan(info, settings)
+    if settings.retiming:
+        return _retime_plan(info, settings)
     source_codec = info.video.get("codec_name", "")
     codec = source_codec if settings.video_codec == "source" else settings.video_codec
     suffix = info.suffix if settings.output_container == "source" else "." + settings.output_container.lstrip(".")
@@ -211,12 +301,10 @@ def build_plan(info: MediaInfo, settings: Settings) -> Plan:
     if not 0 <= settings.width <= 16384 or not 0 <= settings.height <= 16384:
         plan.errors.append("高级分辨率必须在 0–16384 之间，0 表示跟随源。")
     if settings.frame_rate:
-        from fractions import Fraction
         try:
-            if not 0 < Fraction(settings.frame_rate) <= 1000:
-                raise ValueError()
-        except (ValueError, ZeroDivisionError):
-            plan.errors.append("高级帧率无效，请输入正数或如 30000/1001 的分数。")
+            positive_ratio(settings.frame_rate, "高级帧率")
+        except ValueError as exc:
+            plan.errors.append(str(exc))
     if settings.pixel_format not in {"source", "yuv420p", "yuv420p10le", "yuv444p10le"}:
         plan.errors.append("不支持指定的高级像素格式。")
     if settings.acceleration == "parallel" and settings.frame_rate:

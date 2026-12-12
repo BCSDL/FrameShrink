@@ -27,7 +27,58 @@ def test_advanced_defaults_preserve_specifications():
     assert settings.decode_mode == "auto"
     assert settings.nvenc_split == "forced"
     assert settings.validation_mode == "auto"
+    assert settings.speed_max_fps == ""
+    assert not settings.speed_change_pitch
     dialog.close()
+
+
+def test_speed_only_compression_and_combination_have_independent_controls(monkeypatch):
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setattr(MainWindow, "_detect", lambda self: None)
+    window = MainWindow()
+    try:
+        window.show()
+        window.resume_check.setChecked(True)
+        window.settings.speed_max_fps = "60000/1001"
+        window.settings.speed_change_pitch = True
+        window.settings.frame_rate = "24"
+        window.mode.setCurrentIndex(window.mode.findData("speed"))
+        window.speed_factor.setText("1/2")
+        settings = window._current_settings()
+        assert settings.mode == "speed" and settings.speed_factor == "1/2"
+        assert settings.frame_rate == ""
+        assert settings.speed_max_fps == "60000/1001" and settings.speed_change_pitch
+        assert not settings.resume_segments
+        assert window.target_row.isHidden() and window.speed_check.isHidden()
+        assert not window.speed_row.isHidden() and not window.device_mode.isEnabled()
+        assert window.output_name.text() == "{name}_retimed"
+        dialog = AdvancedDialog(settings, window)
+        assert dialog.speed_max_fps.isEnabled() and not dialog.fps.isEnabled()
+        dialog.speed_max_fps.setText("120")
+        dialog.speed_change_pitch.setChecked(False)
+        changed = dialog.value()
+        assert changed.speed_max_fps == "120" and not changed.speed_change_pitch
+        dialog.close()
+
+        window.mode.setCurrentIndex(window.mode.findData("size"))
+        plain = window._current_settings()
+        assert plain.speed_factor == "1" and not plain.speed_enabled
+        assert not plain.speed_max_fps and not plain.speed_change_pitch
+        assert plain.resume_segments and plain.frame_rate == "24"
+        assert window.speed_row.isHidden() and window.target_row.isVisible()
+        window.speed_check.click()
+        combined = window._current_settings()
+        assert combined.mode == "size" and combined.speed_factor == "1/2" and combined.speed_enabled
+        assert not combined.frame_rate and not combined.resume_segments
+        assert combined.speed_max_fps == "60000/1001" and combined.speed_change_pitch
+        assert window.target_row.isVisible() and window.speed_row.isVisible()
+        assert window.device_mode.isEnabled() and not window.resume_check.isEnabled()
+        assert window.output_name.text() == "{name}_compressed_retimed"
+        window.mode.setCurrentIndex(window.mode.findData("split_time"))
+        assert window.speed_check.isHidden() and window.speed_row.isHidden()
+        assert window._current_settings().speed_factor == "1"
+    finally:
+        window.close()
 
 
 def test_file_analysis_and_mode_changes_use_real_ui_signals(tmp_path, monkeypatch):
@@ -60,6 +111,112 @@ def test_file_analysis_and_mode_changes_use_real_ui_signals(tmp_path, monkeypatc
         app.processEvents()
         time.sleep(.01)
     window.close()
+
+def test_orientation_controls_and_queue_are_independent(tmp_path, monkeypatch):
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setattr(MainWindow, "_detect", lambda self: None)
+    source = tmp_path / "portrait.mp4"
+    source.touch()
+    info = media()
+    info.path = str(source)
+    monkeypatch.setattr("compressor.ui.probe", lambda *args, **kwargs: info)
+    window = MainWindow()
+    try:
+        window.show()
+        window.speed_check.setChecked(True)
+        window.speed_factor.setText("1/2")
+        window.device_mode.setCurrentIndex(window.device_mode.findData("parallel"))
+        window.mode.setCurrentIndex(window.mode.findData("orient"))
+        assert window.orientation_row.isVisible()
+        assert all(widget.isHidden() for widget in (window.speed_row, window.speed_check, window.target_row,
+                                                    window.advanced_button, window.device_mode, window.resume_check))
+        assert window.output_name.text() == "{name}_oriented"
+        assert window._current_settings().orientation_method == "pixels"
+        assert window.orientation_device.isVisible() and window._current_settings().acceleration == "auto"
+        window.orientation_device.setCurrentIndex(window.orientation_device.findData("cpu"))
+        assert window._current_settings().acceleration == "cpu"
+        window.orientation_rotation.setCurrentIndex(window.orientation_rotation.findData(0))
+        window.orientation_mirror.setCurrentIndex(window.orientation_mirror.findData("horizontal"))
+        window.orientation_method.setCurrentIndex(window.orientation_method.findData("metadata"))
+        assert window.orientation_device.isHidden()
+        settings = window._current_settings()
+        assert settings.mode == "orient" and not settings.retiming and not settings.resume_segments
+        assert (settings.orientation_rotation, settings.orientation_mirror, settings.orientation_method) == (0, "horizontal", "metadata")
+        window.add_files([str(source)])
+        assert window.analysis_worker.wait(5000)
+        app.processEvents()
+        assert window.infos[str(source)] is info
+        window.mode.setCurrentIndex(window.mode.findData("size"))
+        size = window._current_settings()
+        assert size.speed_enabled and size.speed_factor == "1/2" and size.acceleration == "parallel"
+        assert size.orientation_mirror == "none"
+        assert window.orientation_row.isHidden()
+    finally:
+        window.close()
+
+    reopened = MainWindow()
+    try:
+        reopened._restore_queue()
+        assert reopened.analysis_worker.wait(5000)
+        app.processEvents()
+        assert reopened.mode.currentData() == "size" and reopened.speed_check.isChecked()
+        reopened.mode.setCurrentIndex(reopened.mode.findData("orient"))
+        settings = reopened._current_settings()
+        assert settings.orientation_rotation == 0 and settings.orientation_mirror == "horizontal"
+        assert settings.orientation_method == "metadata" and not settings.retiming
+    finally:
+        reopened.close()
+
+
+def test_speed_queue_preview_and_drafts_round_trip(tmp_path, monkeypatch):
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setattr(MainWindow, "_detect", lambda self: None)
+    source = tmp_path / "hfr.mkv"
+    source.write_bytes(b"fixture")
+    info = media(duration=1)
+    info.path = str(source)
+    info.video["avg_frame_rate"] = "240/1"
+    monkeypatch.setattr("compressor.ui.probe", lambda *a, **kw: info)
+
+    def analyze(window):
+        deadline = time.monotonic() + 5
+        while window.analysis_active and time.monotonic() < deadline:
+            app.processEvents()
+            time.sleep(.01)
+        assert str(source) in window.infos
+
+    window = MainWindow()
+    try:
+        window.add_files([str(source)])
+        analyze(window)
+        window.settings.frame_rate = "24"
+        window.settings.speed_max_fps = "120"
+        window.settings.speed_change_pitch = True
+        window.resume_check.setChecked(True)
+        window.speed_check.setChecked(True)
+        window.speed_factor.setText("1/2")
+        preview = window.preview.toPlainText()
+        assert "240 → 120 fps" in preview and "1 → 2 秒" in preview
+        assert "音高随速度变化" in preview
+        window.speed_factor.setText("0")
+        assert "须为正数" in window.preview.toPlainText()
+        window.speed_factor.setText("1/2")
+    finally:
+        window.close()
+    restored = MainWindow()
+    try:
+        restored._restore_queue()
+        analyze(restored)
+        settings = restored._current_settings()
+        assert settings.speed_enabled and settings.speed_factor == "1/2"
+        assert settings.speed_max_fps == "120" and settings.speed_change_pitch
+        assert not settings.resume_segments and settings.frame_rate == ""
+        restored.speed_check.setChecked(False)
+        settings = restored._current_settings()
+        assert settings.resume_segments and settings.frame_rate == "24"
+        assert not settings.retiming and not settings.speed_max_fps
+    finally:
+        restored.close()
 
 
 def test_queue_resize_headers_fit_and_controls_stay_inside(monkeypatch):
@@ -152,7 +309,7 @@ def test_split_modes_show_only_relevant_limits_and_preserve_manual_name(monkeypa
     window.close()
 
 
-def test_split_controls_fit_minimum_window_with_application_font(monkeypatch):
+def test_split_and_orientation_controls_fit_minimum_window_with_application_font(monkeypatch):
     from PySide6.QtGui import QFont
     app = QApplication.instance() or QApplication([])
     original_font = app.font()
@@ -163,7 +320,7 @@ def test_split_controls_fit_minimum_window_with_application_font(monkeypatch):
         window.show()
         for width in (1020, 1270, 1600):
             window.resize(width, 780)
-            for mode in ('split_size', 'split_time', 'split_both'):
+            for mode in ('split_size', 'split_time', 'split_both', 'orient'):
                 window.mode.setCurrentIndex(window.mode.findData(mode))
                 app.processEvents()
                 assert window.options_scroll.horizontalScrollBar().maximum() == 0

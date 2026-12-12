@@ -124,7 +124,7 @@ class EncodeWorker(QThread):
         key, device = plan.info.path, None
         try:
             self.cancel.wait_if_paused()
-            if self.devices and not plan.settings.mode.startswith('split_'):
+            if self.devices and plan.settings.mode in ("size", "quality"):
                 def supported(d):
                     encoder = engine.SOFTWARE[plan.video_codec] if d["kind"] == "cpu" else f"{plan.video_codec}_{d['kind']}"
                     assigned = self.assigned_devices.get(key)
@@ -258,6 +258,26 @@ class AdvancedDialog(QDialog):
         if not self.device_boxes:
             form.addRow(label("硬件检测尚未完成，请稍后再打开此页。", "muted"))
         tabs.addTab(page, "参与设备")
+        changing_speed = settings.retiming
+        self.fps.setEnabled(not changing_speed)
+        if changing_speed:
+            self.fps.setToolTip("变速任务使用「变速」页中的帧率上限。")
+        page = QWidget()
+        form = QFormLayout(page)
+        self.speed_max_fps = QLineEdit(settings.speed_max_fps)
+        self.speed_max_fps.setPlaceholderText("留空保留全部帧，例如 60 或 60000/1001")
+        self.speed_change_pitch = QCheckBox("允许音高随倍速变化")
+        self.speed_change_pitch.setChecked(settings.speed_change_pitch)
+        form.addRow("输出帧率上限 (fps)", self.speed_max_fps)
+        form.addRow(self.speed_change_pitch)
+        form.addRow(label("上限仅在变速后的帧率超过设定值时生效，届时需舍去部分帧。默认同步调整各音轨的播放速度并保持音高。", "muted"))
+        speed_tab = tabs.addTab(page, "变速")
+        tabs.setTabEnabled(speed_tab, changing_speed)
+        if changing_speed:
+            tabs.setCurrentIndex(speed_tab)
+        if settings.mode == "speed":
+            for tab in range(speed_tab):
+                tabs.setTabEnabled(tab, False)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         buttons.button(QDialogButtonBox.StandardButton.Ok).setText("应用")
         buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("取消")
@@ -274,13 +294,14 @@ class AdvancedDialog(QDialog):
                        validation_mode=self.validation.currentData(),
                        audio_policy=self.audio.currentData(), width=self.width.value(), height=self.height.value(),
                        frame_rate=self.fps.text().strip(), pixel_format=self.pixel.currentData(),
+                       speed_max_fps=self.speed_max_fps.text().strip(), speed_change_pitch=self.speed_change_pitch.isChecked(),
                        fit_strategy=self.fit.currentData(), max_attempts=self.attempts.value(), size_tolerance=self.tolerance.value() / 100,
                        selected_devices=[key for key, box in self.device_boxes if box.isChecked()] or (["none"] if self.device_boxes else self.settings.selected_devices))
 
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle(f"帧度 FrameShrink {__version__} · 视频压缩工作台")
+        self.setWindowTitle(f"帧度 FrameShrink {__version__} · 视频处理工作台")
         self.resize(1270, 930)
         self.setMinimumSize(1020, 780)
         self.setStyleSheet(STYLE)
@@ -399,7 +420,8 @@ class MainWindow(QMainWindow):
         right_layout.setContentsMargins(0, 0, 0, 0)
         right_layout.setSpacing(16)
         card, body = self._card("03   处理目标")
-        self.mode = combo([("指定大小 · 尽量接近且不超限", "size"), ("最高画质 · 无大小上限", "quality"),
+        self.mode = combo([("视频压缩 · 指定大小", "size"), ("视频压缩 · 最高画质", "quality"),
+                           ("仅变速 · 保留原帧", "speed"), ("旋转与镜像", "orient"),
                            ("视频拆分 · 每段大小上限", "split_size"), ("视频拆分 · 每段时长上限", "split_time"),
                            ("视频拆分 · 大小／时长先到即拆", "split_both")])
         self.mode.currentIndexChanged.connect(self._changed)
@@ -420,6 +442,32 @@ class MainWindow(QMainWindow):
         line.addWidget(self.target, 1)
         line.addWidget(self.units)
         body.addWidget(self.target_row)
+        self.speed_check = QCheckBox("同时变速")
+        self.speed_check.toggled.connect(self._changed)
+        body.addWidget(self.speed_check)
+        self.speed_row = QWidget()
+        rate_layout = QHBoxLayout(self.speed_row)
+        rate_layout.setContentsMargins(0, 0, 0, 0)
+        rate_layout.addWidget(label("播放倍速"))
+        self.speed_factor = QLineEdit("1")
+        self.speed_factor.setPlaceholderText("例如 0.5、1.5 或 3/2")
+        self.speed_factor.setToolTip("相对于源文件当前的播放速度。输入大于零的倍数，小于 1 即为慢放。")
+        self.speed_factor.textChanged.connect(self._changed)
+        rate_layout.addWidget(self.speed_factor, 1)
+        rate_layout.addWidget(label("×"))
+        body.addWidget(self.speed_row)
+        self.orientation_row = QWidget()
+        orientation_form = QFormLayout(self.orientation_row)
+        orientation_form.setContentsMargins(0, 0, 0, 0)
+        self.orientation_rotation = combo([("顺时针 90°", 90), ("逆时针 90°", 270),
+                                           ("180°", 180), ("不旋转", 0)])
+        self.orientation_mirror = combo([("不镜像", "none"), ("左右镜像", "horizontal"), ("上下镜像", "vertical")])
+        self.orientation_method = combo([("变换画面像素", "pixels"), ("只改显示标记", "metadata")])
+        for caption, control in (("旋转", self.orientation_rotation), ("旋转后镜像", self.orientation_mirror),
+                                 ("输出方式", self.orientation_method)):
+            orientation_form.addRow(caption, control)
+            control.currentIndexChanged.connect(self._changed)
+        body.addWidget(self.orientation_row)
         self.split_time_row = QWidget()
         time_layout = QVBoxLayout(self.split_time_row)
         time_layout.setContentsMargins(0, 0, 0, 0)
@@ -456,6 +504,10 @@ class MainWindow(QMainWindow):
         self.device_mode = combo([("自动 · 优先 GPU 硬解硬编", "auto"), ("CPU · 软件编码", "cpu"), ("指定硬件设备", "gpu"), ("混合队列 · 多显卡／可选 CPU", "mixed"), ("单视频并行 · 多显卡／可选 CPU", "parallel")])
         self.device_mode.currentIndexChanged.connect(self._changed)
         body.addWidget(self.device_mode)
+        self.orientation_device = combo([("自动 · 优先可用的无损硬编", "auto"), ("CPU · 无损软件编码", "cpu")])
+        self.orientation_device.setAccessibleName("画面变换编码设备")
+        self.orientation_device.currentIndexChanged.connect(self._changed)
+        body.addWidget(self.orientation_device)
         self.device_select = QComboBox()
         self.device_select.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.device_select.setMinimumContentsLength(12)
@@ -602,7 +654,7 @@ class MainWindow(QMainWindow):
         if self.analysis_active:
             return
         if not self.analysis_pending:
-            self.status.setText("分析完成，可预览方案并开始压缩。")
+            self.status.setText("分析完成，可预览方案并开始处理。")
             self.cancel_button.setEnabled(False)
             self.pause_button.setEnabled(False)
             self.pause_button.setText("暂停")
@@ -655,22 +707,52 @@ class MainWindow(QMainWindow):
     def _current_settings(self):
         value = copy.deepcopy(self.settings)
         value.mode = self.mode.currentData()
+        if value.mode == "orient":
+            value.orientation_rotation = self.orientation_rotation.currentData()
+            value.orientation_mirror = self.orientation_mirror.currentData()
+            value.orientation_method = self.orientation_method.currentData()
+        else:
+            value.orientation_rotation = Settings.orientation_rotation
+            value.orientation_mirror = Settings.orientation_mirror
+            value.orientation_method = Settings.orientation_method
         value.target_bytes = int(round(self.target.value() * self.units.currentData()))
         value.split_seconds = self.split_time.value() * self.split_time_units.currentData()
-        value.process_audio = self.audio_check.isChecked()
-        value.resume_segments = self.resume_check.isChecked() and not value.mode.startswith("split_")
+        compression = value.mode in ("size", "quality")
+        value.speed_enabled = compression and self.speed_check.isChecked()
+        changing_speed = value.mode == "speed" or value.speed_enabled
+        value.speed_factor = self.speed_factor.text().strip() if changing_speed else "1"
+        if changing_speed:
+            value.frame_rate = ""
+        else:
+            value.speed_max_fps = ""
+            value.speed_change_pitch = False
+        value.process_audio = value.mode == "quality" and self.audio_check.isChecked()
+        value.resume_segments = self.resume_check.isChecked() and compression and not changing_speed
         value.resource_percent = self.budget.value()
         value.workers = self.workers.value()
         value.acceleration = self.device_mode.currentData()
+        if value.mode == "orient":
+            value.acceleration = self.orientation_device.currentData() if value.orientation_method == "pixels" else "auto"
         value.encoder = "cpu" if value.acceleration == "cpu" else "auto"
         return value
 
     def _changed(self, *_):
         if not hasattr(self, "mode_note"):
             return
-        quality = self.mode.currentData() == "quality"
-        splitting = self.mode.currentData().startswith('split_')
-        size_visible = not quality and self.mode.currentData() != 'split_time'
+        task_mode = self.mode.currentData()
+        quality = task_mode == "quality"
+        splitting = task_mode.startswith('split_')
+        orienting = task_mode == "orient"
+        self.orientation_row.setVisible(orienting)
+        self.orientation_row.setEnabled(orienting and not self.busy)
+        compression = task_mode in ("size", "quality")
+        speed_only = task_mode == "speed"
+        changing_speed = speed_only or (compression and self.speed_check.isChecked())
+        self.speed_check.setVisible(compression)
+        self.speed_check.setEnabled(compression and not self.busy)
+        self.speed_row.setVisible(changing_speed)
+        self.speed_factor.setEnabled(changing_speed and not self.busy)
+        size_visible = task_mode in ("size", "split_size", "split_both")
         self.target_row.setVisible(size_visible)
         self.target.setEnabled(size_visible and not self.busy)
         self.units.setEnabled(size_visible and not self.busy)
@@ -678,33 +760,64 @@ class MainWindow(QMainWindow):
         self.split_time_row.setVisible(self.mode.currentData() in ('split_time', 'split_both'))
         self.split_time.setEnabled(not self.busy)
         self.split_time_units.setEnabled(not self.busy)
-        self.audio_check.setVisible(not splitting)
-        self.resume_check.setVisible(not splitting)
-        self.resume_check.setEnabled(not splitting and not self.busy)
-        self.advanced_button.setEnabled(not splitting and not self.busy)
-        self.device_mode.setEnabled(not splitting and not self.busy)
+        self.audio_check.setVisible(quality)
+        self.audio_check.setText("变速后按最高画质模式的规则压缩音频" if changing_speed else "最高画质模式下也自动处理音频")
+        self.resume_check.setVisible(compression)
+        self.resume_check.setEnabled(compression and not changing_speed and not self.busy)
+        self.resume_check.setToolTip("组合导出需要重新生成变速时间轴，目前仅独立压缩支持断点续作。" if changing_speed else
+                                    "按关键帧保存已完成的视频段。重启后恢复队列即可继续。")
+        self.advanced_button.setVisible(not orienting)
+        self.advanced_button.setEnabled(not orienting and not splitting and not self.busy)
+        self.device_mode.setVisible(not orienting)
+        self.device_select.setVisible(not orienting)
+        pixel_transform = orienting and self.orientation_method.currentData() == "pixels"
+        self.orientation_device.setVisible(pixel_transform)
+        self.orientation_device.setEnabled(pixel_transform and not self.busy)
+        self.device_mode.setEnabled(compression and not self.busy)
         self.workers.setEnabled(not splitting and not self.busy)
-        self.start_button.setText('开始拆分  →' if splitting else '开始压缩  →')
-        if self.output_name.text() in ('{name}_compressed', '{name}_split'):
-            self.output_name.setText('{name}_split' if splitting else '{name}_compressed')
+        if orienting:
+            title, suffix = "导出旋转与镜像", "_oriented"
+        elif splitting:
+            title, suffix = "开始拆分", "_split"
+        elif speed_only:
+            title, suffix = "开始变速", "_retimed"
+        elif changing_speed:
+            title, suffix = "压缩并变速", "_compressed_retimed"
+        else:
+            title, suffix = "开始压缩", "_compressed"
+        self.start_button.setText(title + '  →')
+        if self.output_name.text() in ('{name}_compressed', '{name}_split', '{name}_retimed', '{name}_compressed_retimed', '{name}_oriented'):
+            self.output_name.setText('{name}' + suffix)
         self.audio_check.setEnabled(quality and not self.busy)
         unit_bytes = self.units.currentData()
         unit_name = self.units.currentText().split(" · ")[0]
         strategy = "首次低于目标即校验交付" if self.settings.fit_strategy == "first_below" else "继续逼近目标，可交付已有候选"
         self.mode_note.setText("最高画质默认无损编码，文件可能变大。音频默认原样复制。" if quality else f"{strategy}。1 {unit_name} = {unit_bytes:,} 字节。")
+        if orienting:
+            self.mode_note.setText("以原片当前显示方向为起点，先旋转，再对旋转后的画面镜像。")
+        elif speed_only:
+            self.mode_note.setText("倍速按源文件当前播放时间计算。默认保留全部视频帧，音轨、字幕和章节同步变速。")
+        elif quality and changing_speed:
+            self.mode_note.setText("默认保留全部原帧。变速后按最高画质设置编码，文件可能变大。")
         if splitting:
             self.mode_note.setText(f'原码流复制，保留全部音轨／字幕／附件，不重新压缩。切点靠近关键帧，实测不得超过上限。1 {unit_name} = {unit_bytes:,} 字节。')
         mode = self.device_mode.currentData()
         if mode != self.previous_device_mode and mode in ("parallel", "mixed"):
             self.workers.setValue(max(2, min(4, len([d for d in self.capabilities.get("devices", []) if d.get("usable")]))))
         self.previous_device_mode = mode
-        self.device_select.setEnabled(mode == "gpu" and not self.busy and not splitting)
+        self.device_select.setEnabled(mode == "gpu" and not self.busy and compression)
         self.budget_label.setText(f"运行时间预算  {self.budget.value()}%" + (" · 尽量全速" if self.budget.value() == 100 else " · 近似节流"))
         if self.busy and self.encoding_worker:
             self.encoding_worker.cancel.set_percent(self.budget.value())
         self.device_note.setText({"auto": "优先兼容显卡硬解硬编，日志显示实际通路和回退原因。", "cpu": "明确选择 CPU 软件编码。", "gpu": "所选显卡优先自行硬解硬编；不兼容时说明原因。", "mixed": "默认只用显卡处理多个任务，CPU 编码须在高级设置明确勾选。", "parallel": "复用初次分析索引，各显卡从两端领取分段；完成后继续领取，快卡处理更多。短片未必更快。"}.get(mode, ""))
         if splitting:
             self.device_note.setText('拆分以磁盘读写和封装为主，不调用硬件编码器；暂停和运行时间预算仍可使用。')
+        elif orienting:
+            self.device_note.setText("将方向写入每一帧，按新像素尺寸导出，适合上传平台。无损编码可能增加文件体积。"
+                                     if self.orientation_method.currentData() == "pixels" else
+                                     "MP4、MOV、M4V 可只写显示标记并复制原码流。播放方向取决于播放器或平台是否读取标记。")
+        elif speed_only:
+            self.device_note.setText("仅变速时优先复制视频码流，音轨按变速设置处理。")
         self._preview()
 
     def _preview(self, *_):
@@ -736,6 +849,13 @@ class MainWindow(QMainWindow):
             self.preview.setPlainText('\n'.join(lines))
             self.media_detail.setPlainText(json.dumps(info.raw, ensure_ascii=False, indent=2))
             return
+        if settings.mode in ("speed", "orient") or settings.speed_enabled:
+            if settings.mode == "size":
+                lines.append(f"最终大小上限：{settings.target_bytes:,} 字节")
+            lines += ["", *["• " + note for note in plan.notes], *["✕ " + error for error in plan.errors]]
+            self.preview.setPlainText("\n".join(lines))
+            self.media_detail.setPlainText(json.dumps(info.raw, ensure_ascii=False, indent=2))
+            return
         if settings.acceleration != 'cpu' and plan.video_codec in ('hevc', 'av1'):
             policy = ('无损模式不分帧' if settings.mode == 'quality' and settings.quality == 0 else
                       {'forced': '强制多引擎分帧（优先吞吐量，有画质代价）', 'auto': '驱动自动', 'disabled': '禁用分帧'}[settings.nvenc_split])
@@ -757,7 +877,10 @@ class MainWindow(QMainWindow):
         self.media_detail.setPlainText(json.dumps(info.raw, ensure_ascii=False, indent=2))
 
     def _advanced(self):
-        dialog = AdvancedDialog(self.settings, self)
+        effective = self._current_settings()
+        settings = replace(self.settings, mode=effective.mode, speed_enabled=effective.speed_enabled,
+                           speed_factor=effective.speed_factor)
+        dialog = AdvancedDialog(settings, self)
         if dialog.exec() == QDialog.DialogCode.Accepted:
             self.settings = dialog.value()
             self._changed()
@@ -796,7 +919,8 @@ class MainWindow(QMainWindow):
             return
         settings = self._current_settings()
         splitting = settings.mode.startswith('split_')
-        if not splitting and settings.acceleration != "cpu" and not self.capabilities:
+        compression = settings.mode in ("size", "quality")
+        if compression and settings.acceleration != "cpu" and not self.capabilities:
             QMessageBox.information(self, "硬件检测进行中", "请等待硬件能力实测完成。")
             return
         folder, jobs, reserved = Path(self.output.text()).expanduser(), [], set()
@@ -830,13 +954,13 @@ class MainWindow(QMainWindow):
                                                      base=base, path=str(candidate.resolve()))
             jobs.append((plan, str(candidate)))
         devices = []
-        if not splitting and settings.acceleration == "gpu":
+        if compression and settings.acceleration == "gpu":
             chosen = self.device_select.currentData()
             if not chosen:
                 QMessageBox.warning(self, "没有可用设备", "未发现通过实测的硬件编码设备。")
                 return
             devices = [chosen]
-        elif not splitting and settings.acceleration == "mixed":
+        elif compression and settings.acceleration == "mixed":
             devices = [d for d in self.capabilities.get("devices", []) if d.get("usable") and
                        ((d['kind'] != 'cpu') if not settings.selected_devices else f"{d['kind']}:{d['index']}" in settings.selected_devices)]
             if not devices:
@@ -859,7 +983,8 @@ class MainWindow(QMainWindow):
             self.results.pop(path, None)
         self._save_queue()
         self._set_busy(True)
-        worker = EncodeWorker(jobs, devices, settings.workers if not splitting and settings.acceleration != "parallel" else 1, self)
+        workers = 1 if splitting or (compression and settings.acceleration == "parallel") else settings.workers
+        worker = EncodeWorker(jobs, devices, workers, self)
         worker.assigned_devices = assigned_devices
         worker.update.connect(self._job_progress)
         worker.metrics.connect(self._job_metrics)
@@ -868,9 +993,14 @@ class MainWindow(QMainWindow):
         worker.finished.connect(self._batch_done)
         self.encoding_worker = worker
         self.background.append(worker)
+        waiting = "等待拆分" if splitting else "等待编码"
+        if settings.retiming:
+            waiting = "等待变速"
+        elif settings.mode == "orient":
+            waiting = "等待处理方向"
         for path in self.paths:
             self.job_metrics.pop(path, None)
-            self._table_update(path, 0, "等待拆分" if splitting else "等待编码")
+            self._table_update(path, 0, waiting)
             row = self.paths.index(path)
             self.table.item(row, 4).setText("—")
             self.table.item(row, 5).setText("等待")
@@ -906,7 +1036,7 @@ class MainWindow(QMainWindow):
                 self.paused_rows = {}
                 for row in range(self.table.rowCount()):
                     state = self.table.item(row, 2).text()
-                    if state in ("编码中", "拆分中", "拟合判断", "校验／保存", "准备中", "分析中"):
+                    if state in ("编码中", "拆分中", "变速中", "变换中", "拟合判断", "校验／保存", "准备中", "分析中"):
                         self.paused_rows[row] = (state, self.table.item(row, 5).text())
                         self.table.item(row, 2).setText("已暂停")
                         self.table.item(row, 5).setText("已暂停")
@@ -943,7 +1073,15 @@ class MainWindow(QMainWindow):
         pending = [p for p in self.paths if p not in self.results]
         device = self.device_select.currentData()
         selection = [device["kind"], device["index"], device["name"]] if device else self.restore_device
-        snapshot = {"version": 2, "paths": pending, "settings": asdict(self._current_settings()),
+        snapshot = {"version": 3, "paths": pending, "settings": asdict(self._current_settings()),
+                    "orientation_draft": {"rotation": self.orientation_rotation.currentData(),
+                                          "mirror": self.orientation_mirror.currentData(), "method": self.orientation_method.currentData(),
+                                          "device": self.orientation_device.currentData()},
+                    "speed_draft": {"factor": self.speed_factor.text(), "checked": self.speed_check.isChecked(),
+                                    "max_fps": self.settings.speed_max_fps, "change_pitch": self.settings.speed_change_pitch},
+                    "compression_draft": {"resume_segments": self.resume_check.isChecked(),
+                                          "process_audio": self.audio_check.isChecked(), "frame_rate": self.settings.frame_rate,
+                                          "device": self.device_mode.currentData()},
                     "destinations": {p: self.resume_destinations[p] for p in pending if p in self.resume_destinations},
                     "selected_device": selection, "target_unit": self.units.currentData(), "split_unit": self.split_time_units.currentData(),
                     "output": self.output.text(), "output_name": self.output_name.text()}
@@ -955,15 +1093,29 @@ class MainWindow(QMainWindow):
             snapshot = json.loads(self.saved_queue)
             valid = {f.name for f in fields(Settings)}
             self.settings = Settings(**{k: v for k, v in snapshot["settings"].items() if k in valid})
+            orientation = snapshot.get("orientation_draft", {})
+            for key, widget in (("rotation", self.orientation_rotation), ("mirror", self.orientation_mirror),
+                                ("method", self.orientation_method)):
+                value = orientation.get(key, getattr(self.settings, "orientation_" + key))
+                widget.setCurrentIndex(max(0, widget.findData(value)))
+            self.orientation_device.setCurrentIndex(max(0, self.orientation_device.findData(orientation.get("device", "auto"))))
+            draft = snapshot.get("speed_draft", {})
+            self.settings.speed_max_fps = draft.get("max_fps", self.settings.speed_max_fps)
+            self.settings.speed_change_pitch = draft.get("change_pitch", self.settings.speed_change_pitch)
+            self.speed_factor.setText(draft.get("factor", str(self.settings.speed_factor)))
+            self.speed_check.setChecked(draft.get("checked", self.settings.speed_enabled))
+            compression_draft = snapshot.get("compression_draft", {})
+            self.settings.frame_rate = compression_draft.get("frame_rate", self.settings.frame_rate)
             self.resume_destinations = snapshot.get("destinations", {})
             self.restore_device = snapshot.get("selected_device")
             self._select_restored_device()
-            for widget, value in ((self.mode, self.settings.mode), (self.device_mode, self.settings.acceleration)):
+            for widget, value in ((self.mode, self.settings.mode),
+                                  (self.device_mode, compression_draft.get("device", self.settings.acceleration))):
                 widget.setCurrentIndex(max(0, widget.findData(value)))
             self.units.setCurrentIndex(max(0, self.units.findData(snapshot.get("target_unit", 1024**2))))
             self.target.setValue(self.settings.target_bytes / self.units.currentData())
-            self.audio_check.setChecked(self.settings.process_audio)
-            self.resume_check.setChecked(self.settings.resume_segments)
+            self.audio_check.setChecked(compression_draft.get("process_audio", self.settings.process_audio))
+            self.resume_check.setChecked(compression_draft.get("resume_segments", self.settings.resume_segments))
             self.budget.setValue(self.settings.resource_percent)
             self.workers.setValue(self.settings.workers)
             self.split_time_units.setCurrentIndex(max(0, self.split_time_units.findData(snapshot.get("split_unit", 1))))
@@ -992,6 +1144,10 @@ class MainWindow(QMainWindow):
         state = "校验／保存" if .92 <= value < 1 else "拟合判断" if "实测" in message else "准备中" if value == 0 else "编码中"
         if '拆分' in message and 0 < value < .92:
             state = '拆分中'
+        elif '变速' in message and 0 < value < .92:
+            state = '变速中'
+        elif self.mode.currentData() == "orient" and 0 < value < .92:
+            state = '变换中'
         self._table_update(path, value, state)
         self.status.setText(Path(path).name + " · " + message)
         if path in self.paths and .9 <= value < 1:
@@ -1025,8 +1181,12 @@ class MainWindow(QMainWindow):
         if result.get('validation_mode') == 'split_copy':
             self._table_update(path, 1, '完成 · 原码流拆分')
             self.table.item(self.paths.index(path), 4).setText(f'{len(result["parts"])} 段')
+        elif result.get('validation_mode') == 'retime' and not result.get("warnings"):
+            self._table_update(path, 1, '完成 · 变速已校验')
+        elif result.get('validation_mode') == 'orient':
+            self._table_update(path, 1, '完成 · 方向已校验')
         row = self.paths.index(path)
-        if result.get("validation_mode") == "fast" and result.get("packets_verified") is not None:
+        if result.get("validation_mode") in {"fast", "retime", "orient"} and result.get("packets_verified") is not None:
             self.table.item(row, 4).setText(f"{result['packets_verified']:,} 包")
             self.table.item(row, 4).setToolTip("已校验的主视频数据包数量；不是全片已解码帧数。")
         elif result.get("frames_verified") is not None:

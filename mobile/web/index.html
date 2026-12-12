@@ -20,12 +20,30 @@
       <label for="source">电脑共享的视频</label><select id="source" required></select>
       <label for="mode">处理方式</label>
       <select id="mode">
-        <option value="size">压缩到指定大小</option><option value="quality">最高画质</option>
+        <option value="size">压缩到指定大小</option><option value="quality">最高画质</option><option value="speed">仅变速</option>
+        <option value="orient">旋转与镜像</option>
         <option value="split_size">按大小拆分</option><option value="split_time">按时长拆分</option>
         <option value="split_both">按大小和时长拆分</option>
       </select>
       <div id="sizeField"><label id="capLabel" for="size">成品大小上限（MiB）</label><input id="size" type="number" min="0.000001" step="any" value="100"></div>
       <div id="timeField" hidden><label for="duration">每段时长上限（秒）</label><input id="duration" type="number" min="0.001" step="any" value="600"></div>
+      <label id="speedToggle"><input id="enableSpeed" type="checkbox"> 同时变速</label>
+      <div id="speedFields" hidden>
+        <label for="factor">播放倍速</label><input id="factor" value="1" placeholder="例如 0.5、2 或 3/2" spellcheck="false">
+        <details><summary>高级设置</summary>
+          <label for="maxFps">输出帧率上限（fps）</label><input id="maxFps" placeholder="留空保留全部帧" spellcheck="false">
+          <label><input id="changePitch" type="checkbox"> 允许音高随倍速变化</label>
+        </details>
+      </div>
+      <div id="orientationFields" hidden>
+        <label for="rotation">旋转</label>
+        <select id="rotation"><option value="90">顺时针 90°</option><option value="270">逆时针 90°</option>
+          <option value="180">180°</option><option value="0">不旋转</option></select>
+        <label for="mirror">旋转后镜像</label><select id="mirror"><option value="none">不镜像</option>
+          <option value="horizontal">左右镜像</option><option value="vertical">上下镜像</option></select>
+        <label for="orientationMethod">输出方式</label><select id="orientationMethod">
+          <option value="pixels">变换画面像素</option><option value="metadata">只改显示标记</option></select>
+      </div>
       <p id="description"></p>
       <button id="start">开始压缩</button>
     </form>

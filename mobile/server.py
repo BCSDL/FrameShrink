@@ -18,12 +18,12 @@ from aiohttp import web
 from compressor.control import TaskControl
 from compressor.engine import run_job
 from compressor.media import probe
-from compressor.planner import Settings, build_plan
+from compressor.planner import Settings, build_plan, positive_ratio
 from compressor.progress import format_eta
 
 
 ASSETS = Path(__file__).with_name("web")
-MODES = {"size", "quality", "split_size", "split_time", "split_both"}
+MODES = {"size", "quality", "speed", "orient", "split_size", "split_time", "split_both"}
 COOKIE = "frameshrink_session"
 
 
@@ -84,6 +84,21 @@ def _settings(body):
     if not isinstance(mode, str) or mode not in MODES:
         raise web.HTTPBadRequest(text="未知的任务模式。")
     settings = Settings(mode=mode)
+    if mode == "orient":
+        rotation = body.get("orientation_rotation", settings.orientation_rotation)
+        mirror = body.get("orientation_mirror", settings.orientation_mirror)
+        method = body.get("orientation_method", settings.orientation_method)
+        if type(rotation) is not int or rotation not in (0, 90, 180, 270):
+            raise web.HTTPBadRequest(text="请选择 0°、90°、180° 或 270°。")
+        if mirror not in ("none", "horizontal", "vertical") or method not in ("pixels", "metadata"):
+            raise web.HTTPBadRequest(text="镜像方向或输出方式无效。")
+        if "bytes" in body or "seconds" in body or any(k.startswith("speed_") for k in body):
+            raise web.HTTPBadRequest(text="请分别执行旋转与镜像、压缩、拆分或变速。")
+        settings.orientation_rotation = rotation
+        settings.orientation_mirror = mirror
+        settings.orientation_method = method
+    elif any(k.startswith("orientation_") for k in body):
+        raise web.HTTPBadRequest(text="请选择独立的旋转与镜像模式。")
     if mode in {"size", "split_size", "split_both"}:
         cap = body.get("bytes")
         if type(cap) is not int or not 0 < cap <= 2**53 - 1:
@@ -94,6 +109,25 @@ def _settings(body):
         if type(seconds) not in (float, int) or not 0 < seconds <= 2**53 - 1 or not math.isfinite(seconds):
             raise web.HTTPBadRequest(text="时长必须是有效的正秒数。")
         settings.split_seconds = seconds
+    if mode == "speed" or "speed_factor" in body:
+        if mode not in {"speed", "size", "quality"}:
+            raise web.HTTPBadRequest(text="拆分和变速需要分别执行。")
+        try:
+            factor = positive_ratio(body.get("speed_factor"), "倍速")
+            cap = body.get("speed_max_fps", "")
+            if cap != "":
+                cap = str(positive_ratio(cap, "帧率上限"))
+        except ValueError as exc:
+            raise web.HTTPBadRequest(text=str(exc)) from exc
+        pitch = body.get("speed_change_pitch", False)
+        if type(pitch) is not bool:
+            raise web.HTTPBadRequest(text="音高选项必须为布尔值。")
+        settings.speed_enabled = mode != "speed"
+        settings.speed_factor = str(factor)
+        settings.speed_max_fps = cap
+        settings.speed_change_pitch = pitch
+    elif "speed_max_fps" in body or "speed_change_pitch" in body:
+        raise web.HTTPBadRequest(text="请先设置变速倍数。")
     return settings
 
 

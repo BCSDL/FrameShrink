@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "frameshrink"
 dynamic = ["version", "dependencies", "optional-dependencies"]
 requires-python = ">=3.10"
-description = "本地视频压缩与原码流拆分"
+description = "本地视频压缩、变速、旋转镜像与原码流拆分"
 license = "MIT"
 license-files = ["LICENSE"]
 

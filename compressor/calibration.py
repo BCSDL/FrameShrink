@@ -113,7 +113,8 @@ def _sample(plan, encoder, pixel, device, offset, seconds, work, cancel, progres
     # Reset only the sample's timestamp origin. Retaining absolute timestamps
     # after -ss can produce very large container edit lists on some muxers.
     cmd.remove("-copyts")
-    cmd.remove("-start_at_zero")
+    if "-start_at_zero" in cmd:
+        cmd.remove("-start_at_zero")
     pos = cmd.index("-i")
     cmd[pos:pos] = ["-ss", f"{offset:.9f}", "-t", f"{seconds:.6f}"]
     cmd[cmd.index("-map_chapters") + 1] = "-1"

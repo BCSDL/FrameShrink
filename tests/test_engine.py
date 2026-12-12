@@ -93,6 +93,19 @@ def test_validation_rejects_colour_depth_channel_and_size_changes():
     assert any("channels" in f for f in failures)
 
 
+@pytest.mark.parametrize("format_start,video_start,expected", [(-.021, 0, 0), (7., 7.25, .25)])
+def test_encode_validation_checks_absolute_picture_origin(format_start, video_start, expected):
+    info = media(())
+    info.raw["format"] = {"start_time": str(format_start)}
+    info.video["start_time"] = str(video_start)
+    output = copy.deepcopy(info)
+    output.video["start_time"] = str(expected)
+    plan = build_plan(info, Settings())
+    assert not verify_properties(plan, output, check_encode_origin=True)
+    output.video["start_time"] = str(expected + .014)
+    assert any("播放起点" in f for f in verify_properties(plan, output, check_encode_origin=True))
+
+
 def test_hdr_rational_conversion():
     info = media(())
     info.raw["video_frame_side_data"] = [

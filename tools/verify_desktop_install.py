@@ -1,4 +1,4 @@
-"""Run compression and split jobs through an installed GUI, outside the checkout."""
+"""Exercise the four desktop operations through the installed GUI, outside the checkout."""
 import argparse
 import json
 import os
@@ -21,30 +21,44 @@ def main():
                         "-c:a", "aac", str(fixture)], check=True)
         env = dict(os.environ, QT_QPA_PLATFORM="offscreen", FRAMESHRINK_QA_HOME=str(cwd / "settings"),
                    LOCALAPPDATA=str(cwd / "state"), XDG_STATE_HOME=str(cwd / "state"))
-        for split in (False, True):
-            task = cwd / ("split" if split else "quality")
+        jobs = {
+            "quality": [],
+            "split": ["--bundle-split"],
+            "speed": ["--bundle-speed", "0.5"],
+            "orient": ["--bundle-orient", "90", "--bundle-mirror", "horizontal"],
+        }
+        for name, options in jobs.items():
+            task = cwd / name
             task.mkdir()
-            command = [str(executable), "--bundle-self-test"]
-            if split:
-                command.append("--bundle-split")
-            subprocess.run([*command, str(fixture)], cwd=task, env=env, timeout=240, check=True)
+            subprocess.run([str(executable), "--bundle-self-test", *options, str(fixture)],
+                           cwd=task, env=env, timeout=240, check=True)
             reports = list((task / "test-output" / "bundle-check").rglob("*.report.json"))
             if len(reports) != 1:
                 state = task / "test-output" / "bundle-state.json"
                 raise RuntimeError(f"Missing finished GUI report: {state.read_text('utf-8') if state.exists() else 'no GUI state'}")
             result = json.loads(reports[0].read_text(encoding="utf-8"))
             checks = result["checks"]
-            if split:
+            if name == "split":
                 assert len(result["parts"]) >= 3
                 assert all(Path(p["path"]).stat().st_size == p["bytes"] < result["settings"]["target_bytes"]
                            and p["duration_seconds"] <= 2.5 for p in result["parts"])
                 assert checks["packet_payloads_and_timestamps"]
+            elif name == "speed":
+                speed = result["retime"]
+                assert speed["speed"] == "1/2" and speed["video_copy"] and speed["audio_mode"] == "preserve_pitch"
+                assert checks["packet_counts_verified"]["0"] == 192
+                assert abs(speed["output_duration"] - 2 * speed["source_duration"]) < 0.1
+            elif name == "orient":
+                orient = result["orientation"]
+                assert orient["rotation"] == 90 and orient["mirror"] == "horizontal"
+                assert orient["encoded_dimensions"] == [90, 160] and orient["frames_verified"] == 192
+                assert checks["transformed_pixels"] and checks["timestamps"] and checks["copied_packets"]["1"] > 0
             else:
                 assert checks["lossless_pixels"] and checks["copied_audio_packets"]
                 assert result["frames_verified"] == 192
                 assert result["timings"]["stage_wall_seconds"]["encode_and_mux"] > 0
             assert "[成功]" in Path(result["log_path"]).read_text(encoding="utf-8")
-            print("Installed desktop verified:", "stream-copy split" if split else "lossless compression", flush=True)
+            print("Installed desktop verified:", name, flush=True)
 
 
 if __name__ == "__main__":

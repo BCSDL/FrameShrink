@@ -356,15 +356,19 @@ def encode_attempt(plan, destination, bitrate, work, configuration, cancel, prog
     manifest.write_text("ffconcat version 1.0\n" + "".join(
         f"file '{manifest_name(path)}'\ninpoint {segment['time'] - source_start:.9f}\nduration {segment['duration']:.9f}\n"
         for path, segment in zip(paths, segments)), encoding="utf-8")
-    offset = configuration["first_time"] - source_start
+    origin = max(0., source_start)
+    offset = configuration["first_time"] - origin
+    source_timing = ["-copyts", "-start_at_zero"] if source_start >= 0 else ["-copyts"]
     command = [e._tool("ffmpeg"), "-hide_banner", "-nostdin", "-y", "-v", "warning", "-progress", "pipe:1", "-nostats",
-               "-copyts", "-start_at_zero", "-noautorotate", "-i", plan.info.path,
+               *source_timing, "-noautorotate", "-i", plan.info.path,
                "-itsoffset", str(offset), "-f", "concat", "-safe", "0", "-i", str(manifest)]
     streams = e._mapped_streams(plan)
     actions = {action["index"]: action for action in plan.audio_actions}
     for stream in streams:
         command += ["-map", "1:0" if stream["index"] == plan.info.video["index"] else f"0:{stream['index']}"]
     command += ["-c", "copy", "-map_metadata", "0", "-map_chapters", "0"]
+    if source_start < 0:
+        command += ["-avoid_negative_ts", "disabled"]
     for i, stream in enumerate(streams):
         command += [f"-map_metadata:s:{i}", f"0:s:{stream['index']}",
                     f"-disposition:{i}", "+".join(k for k, v in stream.get("disposition", {}).items() if v) or "0"]

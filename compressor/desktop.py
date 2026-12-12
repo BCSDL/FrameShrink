@@ -62,6 +62,21 @@ def main():
             window.mode.setCurrentIndex(window.mode.findData("size"))
             window.units.setCurrentIndex(window.units.findData(1024**2))
             window.target.setValue(float(task_args[task_args.index("--bundle-size") + 1]))
+        if "--bundle-speed" in task_args:
+            if "--bundle-size" in task_args:
+                window.speed_check.setChecked(True)
+            else:
+                window.mode.setCurrentIndex(window.mode.findData("speed"))
+            window.speed_factor.setText(task_args[task_args.index("--bundle-speed") + 1])
+        if "--bundle-orient" in task_args:
+            window.mode.setCurrentIndex(window.mode.findData("orient"))
+            window.orientation_device.setCurrentIndex(window.orientation_device.findData("auto" if gpu_check else "cpu"))
+            angle = int(task_args[task_args.index("--bundle-orient") + 1])
+            window.orientation_rotation.setCurrentIndex(window.orientation_rotation.findData(angle))
+            for option, widget in (("--bundle-mirror", window.orientation_mirror),
+                                   ("--bundle-orient-method", window.orientation_method)):
+                if option in task_args:
+                    widget.setCurrentIndex(widget.findData(task_args[task_args.index(option) + 1]))
         if "--bundle-resume-seconds" in task_args:
             window.settings.parallel_chunk_seconds = int(task_args[task_args.index("--bundle-resume-seconds") + 1])
             window.resume_check.setChecked(True)

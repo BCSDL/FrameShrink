@@ -238,6 +238,12 @@ def recover_publication(plan, output, cancel=None, progress=None):
                 or Path(report["output"]).resolve() != output):
             return None
         settings, recorded = dataclasses.asdict(plan.settings), dict(report["settings"])
+        # Earlier compression reports predate the optional processing controls.
+        for key in ("orientation_rotation", "orientation_mirror", "orientation_method"):
+            settings.pop(key, None)
+            recorded.pop(key, None)
+        for key, default in (("speed_enabled", False), ("speed_factor", "1"), ("speed_max_fps", ""), ("speed_change_pitch", False)):
+            recorded.setdefault(key, default)
         settings.pop("resource_percent", None)
         recorded.pop("resource_percent", None)
         if settings != recorded or plan.target_bytes != report.get("target_bytes"):
@@ -349,7 +355,10 @@ class Checkpoint:
         settings = dataclasses.asdict(self.plan.settings)
         # Scheduling and validation controls may change between invocations
         # without changing a video's encoded packets.
-        for key in ("resource_percent", "validation_mode"):
+        # The speed pipeline has its own staging and never creates these checkpoints.
+        # Exclude its unused controls so an old compression cache keeps its identity.
+        for key in ("resource_percent", "validation_mode", "speed_enabled", "speed_factor", "speed_max_fps",
+                    "speed_change_pitch", "orientation_rotation", "orientation_mirror", "orientation_method"):
             settings.pop(key, None)
         # Bump schema whenever segment encoding, boundaries or receipt semantics change.
         data = {"schema": 1, "source": os.path.normcase(str(source)), "size": before.st_size,
