@@ -54,12 +54,11 @@ extension Exporter {
                 try lane.insertTimeRange(range, of: track, at: .zero)
                 lane.scaleTimeRange(CMTimeRange(start: .zero, duration: range.duration),
                                     toDuration: try scaledTime(range.duration, rate: rate))
-                guard let encoder = AVAssetExportSession(asset: audio, presetName: AVAssetExportPresetAppleM4A) else {
-                    throw mediaError("此设备无法导出变速音轨")
-                }
-                encoder.audioTimePitchAlgorithm = changePitch ? .varispeed : .spectral
+                guard let sourceFormat = CMAudioFormatDescriptionGetStreamBasicDescription(formats[0])?.pointee,
+                      (1...2).contains(sourceFormat.mChannelsPerFrame) else { throw mediaError("本机 AAC 变速支持单声道或立体声") }
                 let audioURL = output.deletingLastPathComponent().appendingPathComponent("audio-" + String(index) + ".m4a")
-                try await runSession(encoder, to: audioURL, type: .m4a)
+                try await renderAudio(audio, lane: lane, sourceFormat: sourceFormat,
+                                      changePitch: changePitch, to: audioURL)
                 let rendered = AVURLAsset(url: audioURL)
                 guard let first = try await rendered.loadTracks(withMediaType: .audio).first else { throw mediaError("变速音轨为空") }
                 let renderedRange = try await first.load(.timeRange)
@@ -109,6 +108,45 @@ extension Exporter {
                 throw mediaError("章节起止时间未对齐")
             }
         }
+    }
+
+    private func renderAudio(_ composition: AVComposition, lane: AVAssetTrack,
+                             sourceFormat: AudioStreamBasicDescription, changePitch: Bool, to url: URL) async throws {
+        let channels = Int(sourceFormat.mChannelsPerFrame), sampleRate = sourceFormat.mSampleRate
+        let reader = try AVAssetReader(asset: composition)
+        let mix = AVAssetReaderAudioMixOutput(audioTracks: [lane], audioSettings: [
+            AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: sampleRate,
+            AVNumberOfChannelsKey: channels, AVLinearPCMBitDepthKey: 16,
+            AVLinearPCMIsFloatKey: false, AVLinearPCMIsBigEndianKey: false, AVLinearPCMIsNonInterleaved: false
+        ])
+        mix.audioTimePitchAlgorithm = changePitch ? .varispeed : .spectral
+        guard reader.canAdd(mix) else { throw mediaError("无法按原始采样率与声道渲染音轨") }
+        reader.add(mix)
+        let writer = try AVAssetWriter(outputURL:url,fileType:.m4a)
+        let settings: [String: Any] = [AVFormatIDKey:kAudioFormatMPEG4AAC, AVSampleRateKey:sampleRate,
+                                       AVNumberOfChannelsKey:channels, AVEncoderBitRateKey: min(128_000*channels,Int(sampleRate)*channels*3)]
+        guard writer.canApply(outputSettings:settings,forMediaType:.audio) else { throw mediaError("系统不支持原音轨的 AAC 参数") }
+        let sound = AVAssetWriterInput(mediaType:.audio,outputSettings:settings)
+        guard writer.canAdd(sound) else { throw mediaError("系统无法写入变速音轨") }
+        writer.add(sound)
+        defer {
+            if writer.status == .writing { writer.cancelWriting() }
+            if reader.status == .reading { reader.cancelReading() }
+        }
+        guard reader.startReading(), writer.startWriting() else { throw reader.error ?? writer.error ?? mediaError("无法启动音频处理") }
+        writer.startSession(atSourceTime:.zero)
+        while true {
+            try checkCancellation()
+            guard writer.status == .writing else { throw writer.error ?? mediaError("音轨写入中断") }
+            if !sound.isReadyForMoreMediaData { try await Task.sleep(nanoseconds:2_000_000); continue }
+            guard let sample = mix.copyNextSampleBuffer() else { break }
+            if sample.numSamples > 0 && !sound.append(sample) { throw writer.error ?? mediaError("AAC 编码失败") }
+            await Task.yield()
+        }
+        guard reader.status == .completed else { throw reader.error ?? mediaError("音频数据读取中断") }
+        sound.markAsFinished()
+        await writer.finishWriting()
+        guard writer.status == .completed else { throw writer.error ?? mediaError("AAC 音轨未完整导出") }
     }
 
     private func verifySamples(_ source: AVAsset, _ before: AVAssetTrack, _ result: AVAsset, _ after: AVAssetTrack, rate: Double) async throws {
