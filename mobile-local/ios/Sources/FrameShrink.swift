@@ -82,10 +82,17 @@ final class Exporter: ObservableObject {
             let ext = source.pathExtension.lowercased()
             let sameFormat = dir.appendingPathComponent("FrameShrink").appendingPathExtension(ext)
             var output = sameFormat, input = source, compress = true
+            func outputSize(_ url: URL) throws -> Int {
+                let n = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+                guard n > 0 else { throw ExportError.message("未能生成完整文件") }
+                return n
+            }
+            var expectedBytes: Int?
             switch edit {
             case .none: break
             case .orientation(let degrees, let mirror):
                 compress = false
+                expectedBytes = raw.fileSize
                 guard ["mp4","mov","m4v"].contains(ext) else { throw ExportError.message("方向标记支持 MP4、MOV 和 M4V") }
                 let tracks = try await AVURLAsset(url: source).loadTracks(withMediaType: .video)
                 guard tracks.count == 1 else { throw ExportError.message("方向操作需要恰好一条视频轨") }
@@ -104,9 +111,9 @@ final class Exporter: ObservableObject {
             }
             if compress {
                 guard cap > 1 else { throw ExportError.message("大小上限太小") }
-                let size = try input.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
-                guard size > 0 else { throw ExportError.message("未能生成完整输入") }
+                let size = try outputSize(input)
                 if Int64(size) < cap {
+                    expectedBytes = size
                     if input == source {
                         status = "正在复制原片"
                         try await Task.detached { try FileManager.default.copyItem(at: source, to: sameFormat) }.value
@@ -118,8 +125,8 @@ final class Exporter: ObservableObject {
                 }
             }
             try checkCancellation()
-            let actual = try output.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
-            guard actual > 0, !compress || Int64(actual) < cap else {
+            let actual = try outputSize(output)
+            guard expectedBytes.map({ $0 == actual }) ?? true, !compress || Int64(actual) < cap else {
                 throw ExportError.message("成品大小校验失败，请提高上限")
             }
             status = "成品共 " + String(actual) + " 字节"

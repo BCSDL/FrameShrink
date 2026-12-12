@@ -18,6 +18,7 @@ final class EditTests: XCTestCase {
         XCTAssertTrue(reader.startReading())
         var frames: [(Double,Data)] = []
         while let sample = out.copyNextSampleBuffer() {
+            if sample.numSamples == 0 { continue }
             let bytes = try XCTUnwrap(sample.dataBuffer)
             var data = Data(count: CMBlockBufferGetDataLength(bytes))
             let n = data.count
@@ -49,6 +50,7 @@ final class EditTests: XCTestCase {
         XCTAssertTrue(reader.startReading())
         var counts = 0, crossings = 0, last = Int16(0), sampleRate = 0.0
         while let sample = out.copyNextSampleBuffer() {
+            if sample.numSamples == 0 { continue }
             let desc = try XCTUnwrap(sample.formatDescription)
             let asbd = try XCTUnwrap(CMAudioFormatDescriptionGetStreamBasicDescription(desc))
             sampleRate = asbd.pointee.mSampleRate
@@ -123,6 +125,23 @@ final class EditTests: XCTestCase {
         XCTAssertLessThan(Int64(size),cap)
         let duration = try await AVURLAsset(url: out).load(.duration).seconds
         XCTAssertEqual(duration,3,accuracy: 0.12)
+    }
+
+    func testChapterTimesAndTitles() async throws {
+        let source = try fixture("chapters")
+        let model = Exporter()
+        defer { model.discard() }
+        await model.process(source, cap: 0, allowConversion: false, edit: .speed(0.5, changePitch: false, compress: false))
+        let out = try XCTUnwrap(model.product?.url, model.status)
+        let groups = try await AVURLAsset(url: out).loadChapterMetadataGroups(bestMatchingPreferredLanguages: ["en"])
+        XCTAssertEqual(groups.count, 2)
+        for (index, group) in groups.enumerated() {
+            XCTAssertEqual(group.timeRange.start.seconds, Double(index)*2, accuracy: 0.005)
+            XCTAssertEqual(group.timeRange.duration.seconds, 2, accuracy: 0.005)
+            let titles = AVMetadataItem.metadataItems(from: group.items, filteredByIdentifier: .commonIdentifierTitle)
+            let value = try await titles.first?.load(.stringValue)
+            XCTAssertEqual(value,index == 0 ? "First" : "Second")
+        }
     }
 
     func testCaptionsMoveWithVideo() async throws {

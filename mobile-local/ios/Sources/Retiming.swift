@@ -67,6 +67,9 @@ private final class TrackPipe {
             finished = true
             return
         }
+        // Readers also emit zero-sample control buffers (including end-of-track).
+        // Track start/end are supplied explicitly when writing the new timeline.
+        if sample.numSamples == 0 { return }
         if isCaption {
             // Plain QuickTime text samples contain a two-byte length and the text.
             // Additional modifiers may carry independent animation/karaoke clocks.
@@ -74,9 +77,18 @@ private final class TrackPipe {
             let bytes = CMBlockBufferGetDataLength(block)
             if bytes > 0 {
                 var prefix = [UInt8](repeating: 0, count: 2)
-                guard bytes >= 2, CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: 2, destination: &prefix) == noErr,
-                      bytes == 2 + Int(prefix[0])*256 + Int(prefix[1]) else {
-                    throw mediaError("该字幕含样式、内置时码或非文本数据，无法验证变速后的对齐")
+                guard bytes >= 2, CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: 2, destination: &prefix) == noErr else {
+                    throw mediaError("字幕样本头无效")
+                }
+                let textEnd = 2 + Int(prefix[0])*256 + Int(prefix[1])
+                if textEnd != bytes {
+                    // QuickTime chapter names may end with an encoding hint box.
+                    var hint = [UInt8](repeating: 0, count: 8)
+                    guard textEnd + 12 == bytes,
+                          CMBlockBufferCopyDataBytes(block, atOffset: textEnd, dataLength: 8, destination: &hint) == noErr,
+                          hint == [0,0,0,12,0x65,0x6e,0x63,0x64] else {
+                        throw mediaError("该字幕含样式、内置时码或非文本数据，无法验证变速后的对齐")
+                    }
                 }
             }
         }
@@ -238,13 +250,31 @@ extension Exporter {
         }
         let a = try feed(original, before), b = try feed(candidate, after)
         defer { original.cancelReading(); candidate.cancelReading() }
+        func next(_ feed: AVAssetReaderTrackOutput) -> CMSampleBuffer? {
+            while let sample = feed.copyNextSampleBuffer() {
+                if sample.numSamples > 0 { return sample }
+            }
+            return nil
+        }
+        var ordinal = 0
         while true {
             try checkCancellation()
-            let x = a.copyNextSampleBuffer(), y = b.copyNextSampleBuffer()
+            let x = next(a), y = next(b)
             if x == nil && y == nil { break }
-            guard let x, let y, x.numSamples == y.numSamples,
-                  abs(x.presentationTimeStamp.seconds/rate - y.presentationTimeStamp.seconds) <= 0.00001,
-                  let left = x.dataBuffer, let right = y.dataBuffer else { throw mediaError("视频或字幕样本数量、时间戳或内容不符") }
+            ordinal += 1
+            guard let x, let y, x.numSamples == y.numSamples else { throw mediaError("第 " + String(ordinal) + " 个样本数量不符") }
+            let expected = x.presentationTimeStamp.seconds/rate
+            guard abs(expected - y.presentationTimeStamp.seconds) <= 0.00001 else {
+                throw mediaError("样本 " + String(ordinal) + " 时间预期 " + String(expected) + "，实测 " + String(y.presentationTimeStamp.seconds))
+            }
+            guard let left = x.dataBuffer, let right = y.dataBuffer else {
+                throw mediaError("第 " + String(ordinal) + " 个有效媒体样本缺少数据")
+            }
+            if before.mediaType == .text || before.mediaType == .subtitle {
+                guard x.duration.isNumeric, y.duration.isNumeric, abs(x.duration.seconds/rate - y.duration.seconds) <= 0.001 else {
+                    throw mediaError("字幕或章节样本的结束时间未对齐")
+                }
+            }
             let n = CMBlockBufferGetDataLength(left)
             guard n == CMBlockBufferGetDataLength(right) else { throw mediaError("复制轨道的数据包长度改变") }
             if n > 0 {
