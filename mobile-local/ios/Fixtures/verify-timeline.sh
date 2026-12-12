@@ -3,7 +3,7 @@ set -eu
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 swiftc Sources/MovieTimeline.swift Fixtures/CheckTimeline.swift -o "$work/clock"
-ffmpeg -v error -i Fixtures/chapters.mp4 -vn -af atempo=0.5 -c:a aac "$work/audio.m4a"
+ffmpeg -v error -i Fixtures/chapters.mp4 -map 0:a:0 -map_chapters -1 -af atempo=0.5 -c:a aac "$work/audio.m4a"
 "$work/clock" Fixtures/chapters.mp4 "$work/slow.mp4" 0.5 2 "$work/audio.m4a"
 python3 - "$work/slow.mp4" <<'PY'
 import json, subprocess, sys
