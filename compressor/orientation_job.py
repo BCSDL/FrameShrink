@@ -80,6 +80,8 @@ def run_orientation_job(plan, output_path, progress, cancel, telemetry):
                   "validation_mode": "orient", "orientation": details, "checks": details["checks"],
                   "frames_verified": result["frames_verified"], "packets_verified": result["packets_verified"],
                   "notes": plan.notes, "log_path": getattr(progress, "log_path", None)}
+        if getattr(cancel, "watch_item", None):
+            report["watch_item"] = cancel.watch_item
         report["publication"] = publish_verified(candidate, output, cancel)
         published = output.stat()
         try:

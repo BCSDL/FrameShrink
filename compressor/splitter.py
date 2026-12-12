@@ -386,6 +386,8 @@ def run_split(plan, output_path, progress, cancel, telemetry=None):
                   'packet_counts': expected_counts, 'notes': plan.notes}
         report['regenerated_chapter_track_indices'] = sorted(chapter_indices)
         staged_report = work / 'split.report.json'
+        if getattr(cancel, "watch_item", None):
+            report["watch_item"] = cancel.watch_item
         staged_report.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')
         published, created = [], False
         try:

@@ -22,6 +22,8 @@ from .media import probe
 from .planner import Settings, build_plan
 from .progress import format_eta
 from .control import TaskControl
+from .watch_panel import WatchPanel
+from .watch_runner import MIN_BUDGET, output_candidate
 
 STYLE = """
 QWidget { background:#11161f; color:#dce6f0; font-size:13px; }
@@ -320,6 +322,8 @@ class MainWindow(QMainWindow):
         self.busy = False
         self.previous_device_mode = "auto"
         self._construct()
+        self.watch_panel = WatchPanel(self)
+        self.watch_button.clicked.connect(self.watch_panel.open)
         self._detect()
         self.control_timer = QTimer(self)
         self.control_timer.timeout.connect(self._refresh_controls)
@@ -369,6 +373,8 @@ class MainWindow(QMainWindow):
         self.remove_button.clicked.connect(self._remove)
         actions.addWidget(self.add_button)
         actions.addWidget(self.remove_button)
+        self.watch_button = QPushButton("监视文件夹")
+        actions.addWidget(self.watch_button)
         self.restore_button = QPushButton("恢复上次队列")
         self.restore_button.setVisible(bool(self.saved_queue))
         self.restore_button.setToolTip("恢复未完成的文件、设备和输出设置。启用断点续作的任务会检查并复用已保存的视频段。")
@@ -523,7 +529,7 @@ class MainWindow(QMainWindow):
         self.budget_label = label("", "accent")
         body.addWidget(self.budget_label)
         self.budget = QSlider(Qt.Orientation.Horizontal)
-        self.budget.setRange(10, 100)
+        self.budget.setRange(MIN_BUDGET, 100)
         self.budget.setValue(100)
         self.budget.valueChanged.connect(self._changed)
         body.addWidget(self.budget)
@@ -653,6 +659,7 @@ class MainWindow(QMainWindow):
     def _analyze_next(self):
         if self.analysis_active:
             return
+        self.watch_panel.manual()
         if not self.analysis_pending:
             self.status.setText("分析完成，可预览方案并开始处理。")
             self.cancel_button.setEnabled(False)
@@ -929,11 +936,12 @@ class MainWindow(QMainWindow):
             if plan.errors:
                 QMessageBox.warning(self, "方案无法执行", Path(path).name + "\n\n" + "\n".join(plan.errors))
                 return
-            name = self.output_name.text().strip().replace("{name}", Path(path).stem)
-            if not name or any(c in name for c in '\\/:*?"<>|') or name in (".", "..") or name.endswith((".", " ")):
-                QMessageBox.warning(self, "文件名无效", "文件名不能包含路径或特殊字符。")
+            try:
+                candidate = output_candidate(path, folder, self.output_name.text(), plan.output_suffix)
+            except ValueError as error:
+                QMessageBox.warning(self, "文件名无效", str(error))
                 return
-            candidate, index = folder / (name + plan.output_suffix), 2
+            name, index = candidate.stem, 2
             base = str(candidate.resolve())
             previous = self.resume_destinations.get(path, {})
             if settings.resume_segments and previous.get("base") == base:
@@ -1008,6 +1016,7 @@ class MainWindow(QMainWindow):
 
     def _set_busy(self, value):
         self.busy = value
+        self.watch_panel.manual()
         for widget in (self.add_button, self.remove_button, self.start_button, self.advanced_button, self.mode,
                        self.device_mode, self.workers, self.output, self.output_name, self.restore_button):
             widget.setEnabled(not value)
@@ -1234,8 +1243,9 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event):
         self._save_queue()
+        watch_running = self.watch_panel.shutdown()
         running = [worker for worker in self.background if worker.isRunning()]
-        if running:
+        if running or watch_running:
             for worker in running:
                 worker.cancel.set()
             self.analysis_pending.clear()

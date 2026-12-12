@@ -73,6 +73,8 @@ def run_speed_job(plan, output_path, progress, cancel, device, telemetry):
         report.update(source=str(source), output=str(output), bytes=size, settings=asdict(settings),
                       retime=details, log_path=getattr(progress, "log_path", None))
         report["timings"].update(retime_seconds=elapsed, source_probe_seconds=plan.info.raw.get("probe_wall_seconds"))
+        if getattr(cancel, "watch_item", None):
+            report["watch_item"] = cancel.watch_item
         report["publication"] = publish_verified(candidate, output, cancel)
         try:
             report["timings"]["job_to_publication_seconds"] = time.perf_counter() - start

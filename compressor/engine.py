@@ -1137,6 +1137,8 @@ def _run_job(plan, output_path: str, progress: Callable, cancel=None, device=Non
         if checkpoint:
             report["recovered_warnings"] = failures
         report['log_path'] = getattr(progress, 'log_path', None)
+        if getattr(cancel, "watch_item", None):
+            report["watch_item"] = cancel.watch_item
         report_path = output.with_name(output.name + ".report.json")
         if report_path.exists():
             raise RuntimeError("校验报告文件已存在，请选择新的输出名称。")
@@ -1180,6 +1182,8 @@ def _run_job(plan, output_path: str, progress: Callable, cancel=None, device=Non
 def publish_verified(candidate, output, cancel=None):
     """Publish on the same volume without a full copy or replacing user files."""
     _check_cancel(cancel)
+    if hasattr(cancel, "check_source"):
+        cancel.check_source()
     try:
         os.link(candidate, output)
         return 'hardlink'
@@ -1210,6 +1214,8 @@ def publish_verified(candidate, output, cancel=None):
             dest.flush()
             os.fsync(dest.fileno())
         _check_cancel(cancel)
+        if hasattr(cancel, "check_source"):
+            cancel.check_source()
         publish_exclusive_file(temporary_path, output)
         return 'copy'
     finally:
