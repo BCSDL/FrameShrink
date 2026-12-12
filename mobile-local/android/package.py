@@ -21,7 +21,7 @@ def main():
         parser.error("Install Node/npm and Gradle 9.1 or pass --gradle /path/to/gradle.")
     subprocess.run([npm, "ci", "--ignore-scripts"], cwd=here.parent, check=True)
     subprocess.run([npm, "run", "build"], cwd=here.parent, check=True)
-    variant = "release" if args.release else "debug"
+    variant = "release" if args.release else ("local" if args.download_engine else "debug")
     flavor = "download" if args.download_engine else "bundled"
     subprocess.run([gradle, "--console=plain", "assemble" + flavor.capitalize() + variant.capitalize()], cwd=here, check=True)
     artifacts = here / "build/outputs/apk" / flavor / variant
@@ -32,7 +32,8 @@ def main():
     dest = root / "dist" / version / "Android"
     dest.mkdir(parents=True, exist_ok=True)
     edition = "editor-" if args.download_engine else ""
-    name = f"FrameShrink-{version}-android-{edition}{'unsigned' if args.release else 'debug'}.apk"
+    label = "unsigned" if args.release else variant
+    name = f"FrameShrink-{version}-android-{edition}{label}.apk"
     result = dest / name
     shutil.copyfile(apk, result)
     with result.open("rb") as data:

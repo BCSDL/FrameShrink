@@ -20,6 +20,13 @@ android {
         bundled { dimension 'engine' }
         download { dimension 'engine' }
     }
+    buildTypes {
+        local {
+            initWith release
+            signingConfig signingConfigs.debug
+            matchingFallbacks = ['release']
+        }
+    }
     sourceSets.bundled.assets.srcDirs = [webRoot]
     sourceSets.download.assets.srcDirs = [layout.buildDirectory.dir('downloadAssets').get().asFile]
     sourceSets.main.res.srcDirs += [layout.buildDirectory.dir('frameShrinkIcon').get().asFile]

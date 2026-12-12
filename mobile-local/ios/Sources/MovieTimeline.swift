@@ -1,6 +1,8 @@
 import Foundation
 
-private func badIndex() -> ExportError { .message("无法安全修改此 MP4/MOV 的时间或样本索引") }
+private func badIndex(_ operation: String = #function, line: Int = #line) -> ExportError {
+    .message("无法安全修改 MP4/MOV 索引（" + operation + " · " + String(line) + "）")
+}
 
 private extension Data {
     func word(_ pos: Int, _ width: Int = 4) throws -> UInt64 {
@@ -29,7 +31,7 @@ private final class Atom {
     var kind: String
     var data: Data
     var children: [Atom]?
-    static let containers = ["moov","trak","mdia","minf","stbl","edts","udta"]
+    static let containers = ["moov","trak","mdia","minf","dinf","stbl","edts","udta"]
     init(_ kind: String, _ data: Data) throws {
         self.kind = kind
         self.data = data
