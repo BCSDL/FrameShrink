@@ -115,6 +115,18 @@ def test_publish_is_exclusive_and_does_not_copy(tmp_path, monkeypatch):
     assert output.read_bytes() == b'validated file'
 
 
+def test_local_rate_repair_only_changes_heaviest_segments():
+    from compressor.parallel import small_overshoot_repair
+
+    command = {"segment_bytes": {0: 15000, 1: 18000, 2: 19500, 3: 10500, 4: 16300, 5: 19000},
+               "segment_bitrates": dict.fromkeys(range(6), 100000), "segments": [{"duration": 1}] * 6}
+    change = small_overshoot_repair(command, 101000, 100000, 100000)
+    assert change["previous_bitrate"] == 100000
+    assert set(change["rates"]) == {2}
+    assert 88000 <= change["rates"][2] < 100000
+    assert small_overshoot_repair(command, 105000, 100000, 100000) is None
+
+
 def test_publish_cancel_before_start_keeps_candidate_and_no_output(tmp_path):
     candidate, output = tmp_path / 'candidate.mkv', tmp_path / 'output.mkv'
     candidate.write_bytes(b'validated file')

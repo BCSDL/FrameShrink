@@ -184,7 +184,9 @@ def test_queue_recovery_reanalyzes_and_preserves_settings(tmp_path, monkeypatch)
     monkeypatch.setattr("compressor.ui.probe", lambda *a, **k: info)
     window = MainWindow()
     window.budget.setValue(25)
-    window.target.setValue(123)
+    window.units.setCurrentIndex(window.units.findData(1000**2))
+    window.target.setValue(123.123)
+    window.resume_check.setChecked(True)
     window.settings.fit_strategy = "close"
     window.add_files([str(source)])
     deadline = time.monotonic() + 5
@@ -201,7 +203,11 @@ def test_queue_recovery_reanalyzes_and_preserves_settings(tmp_path, monkeypatch)
         time.sleep(.01)
     assert recovered.paths == [str(source)]
     assert str(source) in recovered.infos
-    assert recovered._current_settings().target_bytes == 123 * 1024**2
+    assert recovered._current_settings().target_bytes == 123_123_000
+    assert recovered._current_settings().resume_segments
+    recovered.mode.setCurrentIndex(recovered.mode.findData("split_time"))
+    assert not recovered._current_settings().resume_segments
+    recovered.mode.setCurrentIndex(recovered.mode.findData("size"))
     assert recovered._current_settings().resource_percent == 25
     assert recovered._current_settings().fit_strategy == "close"
     assert not recovered.busy

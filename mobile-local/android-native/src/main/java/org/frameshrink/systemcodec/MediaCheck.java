@@ -85,10 +85,15 @@ final class MediaCheck {
     void verify(MediaCheck other) throws IOException {
         boolean exact = width == other.width && height == other.height && rotation == other.rotation;
         boolean rotated = width == other.height && height == other.width && (rotation - other.rotation + 360) % 180 == 90;
-        if ((!exact && !rotated) || videoCount != other.videoCount || Math.abs(durationUs - other.durationUs) > 50000 ||
-                audio != other.audio || audioCount != other.audioCount || channels != other.channels ||
-                sampleRate != other.sampleRate || !Arrays.equals(audioHash, other.audioHash) ||
-                Math.abs(firstAudioUs - other.firstAudioUs) > 25000 || !Arrays.equals(timingHash, other.timingHash))
-            throw new IOException("输出的尺寸、时长、帧数或原音轨校验失败，请改用桌面版。");
+        if (!exact && !rotated) throw new IOException("输出尺寸或旋转方向改变。");
+        if (videoCount != other.videoCount)
+            throw new IOException("视频帧数改变：" + videoCount + " → " + other.videoCount + "。");
+        if (Math.abs(durationUs - other.durationUs) > 50000)
+            throw new IOException("视频时长改变：" + durationUs + " → " + other.durationUs + " 微秒。");
+        if (audio != other.audio || audioCount != other.audioCount || channels != other.channels || sampleRate != other.sampleRate)
+            throw new IOException("音轨规格或音频包数改变：" + audioCount + " → " + other.audioCount + " 个包。");
+        if (!Arrays.equals(audioHash, other.audioHash)) throw new IOException("原音轨包大小或内容改变。");
+        if (Math.abs(firstAudioUs - other.firstAudioUs) > 25000 || !Arrays.equals(timingHash, other.timingHash))
+            throw new IOException("音频包时间戳改变。");
     }
 }

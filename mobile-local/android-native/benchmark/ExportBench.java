@@ -1,0 +1,187 @@
+package org.frameshrink.systemcodec.bench;
+
+import android.app.Activity;
+import android.app.Instrumentation;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.net.Uri;
+import android.os.BatteryManager;
+import android.os.Bundle;
+import android.os.PowerManager;
+import android.os.SystemClock;
+import android.util.Log;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.*;
+import org.json.JSONObject;
+import java.io.*;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
+
+/** Instrument a same-signed local release. No network, root, app-internal runner or mocked codec. */
+public final class ExportBench extends Instrumentation {
+    private static final String APP="org.frameshrink.systemcodec";
+    private Bundle args;
+    private Activity app;
+    private BatteryManager bm;
+    private PowerManager pm;
+    private PowerManager.WakeLock wake;
+    private PrintWriter data;
+    private String session;
+    private long runStart;
+    private volatile boolean unplugged;
+    private Uri uri(String file) { return Uri.parse("content://org.frameshrink.systemcodec.bench.fixture/"+session+"/"+file); }
+    @Override public void onCreate(Bundle b) { super.onCreate(b); args=b; start(); }
+    private static long now() { return SystemClock.elapsedRealtime(); }
+    private JSONObject battery() throws Exception {
+        Intent i = getTargetContext().registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+        JSONObject s = new JSONObject().put("mono_ms", now()).put("wall_ms",System.currentTimeMillis());
+        s.put("current_ua", bm.getLongProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW));
+        s.put("avg_ua", bm.getLongProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_AVERAGE));
+        s.put("charge_uah", bm.getLongProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER));
+        s.put("energy_nwh", bm.getLongProperty(BatteryManager.BATTERY_PROPERTY_ENERGY_COUNTER));
+        s.put("voltage_mv", i.getIntExtra(BatteryManager.EXTRA_VOLTAGE,-1));
+        s.put("temp_dc", i.getIntExtra(BatteryManager.EXTRA_TEMPERATURE,-1));
+        s.put("level", i.getIntExtra(BatteryManager.EXTRA_LEVEL,-1));
+        s.put("plugged", i.getIntExtra(BatteryManager.EXTRA_PLUGGED,-1));
+        s.put("screen_on", pm.isInteractive());
+        return s;
+    }
+    private void event(String kind, JSONObject s) throws Exception {
+        s.put("event",kind);
+        data.println(s); data.flush();
+        if (data.checkError()) throw new IOException("Cannot persist benchmark telemetry");
+    }
+    private static List<View> flatten(View root) {
+        List<View> out=new ArrayList<>(); out.add(root);
+        if (root instanceof ViewGroup) {
+            ViewGroup g=(ViewGroup)root;
+            for (int i=0;i<g.getChildCount();i++) out.addAll(flatten(g.getChildAt(i)));
+        }
+        return out;
+    }
+    private <T extends View> T find(Class<T> type, String label){
+        for(View v: flatten(app.getWindow().getDecorView())) {
+            if(type.isInstance(v) && (label == null || (v instanceof TextView && ((TextView)v).getText().toString().contains(label)))) return type.cast(v);
+        }
+        return null;
+    }
+    private void activityResult(int code,String file){
+        // Same public Instrumentation API used by framework UI tests. Production handlers
+        // accept the benchmark provider exactly as they accept a user-selected SAF URI.
+        try {
+            java.lang.reflect.Method result=app.getClass().getDeclaredMethod("onActivityResult",int.class,int.class,Intent.class);
+            result.setAccessible(true);
+            result.invoke(app, code,Activity.RESULT_OK,new Intent().setData(uri(file)));
+        } catch(ReflectiveOperationException e){throw new IllegalStateException(e);}
+    }
+    private void selectActivity(boolean cpu) {
+        if(app!=null) {
+            runOnMainSync(()->app.finish());
+            waitForIdleSync();
+        }
+        Intent i=new Intent().setClassName(APP,APP+".MainActivity").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        i.putExtra("frameshrink_cpu_reference",cpu);
+        app=startActivitySync(i);
+        runOnMainSync(()->{ activityResult(1,"source.mp4"); find(EditText.class,null).setText(args.getString("cap","55")); });
+    }
+    private String status() {
+        AtomicReference<String> text=new AtomicReference<>("");
+        runOnMainSync(()->{
+            for(View v:flatten(app.getWindow().getDecorView())) if(v instanceof TextView) {
+                String t=((TextView)v).getText().toString();
+                if(t.contains("导出失败")|| t.contains("校验通过") || t.contains("已保存")||t.contains("保存失败")) text.set(t);
+            }
+        });
+        return text.get();
+    }
+    private void trial(String mode,int trial) throws Exception {
+        selectActivity(mode.equals("cpu"));
+        runOnMainSync(()->{
+            CheckBox check=find(CheckBox.class,null);
+            if(check!=null) check.setChecked(!mode.equals("off"));
+            else if(!mode.equals("off")) throw new IllegalStateException("NPU control missing");
+        });
+        Thread.sleep(1500);
+        JSONObject b=battery();
+        if(unplugged && b.getInt("plugged")!=0) throw new IllegalStateException("Power cable connected during discharge trial");
+        event("begin",b.put("trial",trial).put("mode",mode));
+        runStart=now();
+        Log.i("FrameShrinkBench","begin trial="+trial+" mode="+mode);
+        runOnMainSync(()->{ Button go=find(Button.class,"开始兼容导出"); if(!go.isEnabled() || !go.performClick()) throw new IllegalStateException("Input not selected"); });
+        String outcome="";
+        for(;;){
+            JSONObject sample=battery();
+            event("sample",sample.put("trial",trial));
+            if(unplugged && sample.getInt("plugged")!=0) throw new IllegalStateException("Power cable connected during discharge trial");
+            outcome=status();
+            if(outcome.contains("失败")) throw new IllegalStateException(outcome);
+            if(outcome.contains("校验通过")) break;
+            if(now()-runStart>600000) throw new IllegalStateException("Export timeout");
+            Thread.sleep(1000);
+        }
+        event("end",battery().put("trial",trial).put("elapsed_ms",now()-runStart).put("ui",outcome));
+        Log.i("FrameShrinkBench","end trial="+trial+" mode="+mode);
+        // Save this process's own codec log before the device log buffer wraps.
+        // This step is outside the measured interval and works without a cable.
+        Process log = new ProcessBuilder("logcat","-d","-v","epoch","--pid="+android.os.Process.myPid(),
+                "FrameShrinkBench:I","FrameShrinkExport:I","*:S").redirectErrorStream(true).start();
+        try (BufferedReader reader=new BufferedReader(new InputStreamReader(log.getInputStream(),"UTF-8"))) {
+            String line;
+            while ((line=reader.readLine())!=null)
+                if(line.contains("FrameShrinkBench:") || line.contains("FrameShrinkExport:"))
+                    event("trace",new JSONObject().put("trial",trial).put("line",line));
+        }
+        log.waitFor();
+        runOnMainSync(()->activityResult(2, "out-"+trial+".mp4"));
+        for(int i=0;i<120;i++){
+            Thread.sleep(250);
+            String saved=status();
+            if(saved.contains("失败")) throw new IllegalStateException(saved);
+            if(saved.contains("已保存")) return;
+        }
+        throw new IllegalStateException("Save timed out");
+    }
+    @Override public void onStart() {
+        Bundle result=new Bundle(); int code=Activity.RESULT_CANCELED;
+        try{
+            session=args.getString("session");
+            if(session==null || !session.matches("[a-zA-Z0-9_-]{1,48}")) throw new IllegalArgumentException("Invalid session");
+            bm=(BatteryManager)getTargetContext().getSystemService(Context.BATTERY_SERVICE);
+            pm=(PowerManager)getTargetContext().getSystemService(Context.POWER_SERVICE);
+            wake=pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"FrameShrinkBench:Offline");
+            // Media3 requests WAKE_LOCK. Do not change OS battery or idle settings.
+            if(getTargetContext().checkSelfPermission("android.permission.WAKE_LOCK")==android.content.pm.PackageManager.PERMISSION_GRANTED)
+                wake.acquire(60*60*1000L);
+            data=new PrintWriter(new OutputStreamWriter(getTargetContext().getContentResolver().openOutputStream(uri("events.jsonl")),"UTF-8"));
+            event("ready",battery());
+            String[] modes=args.getString("modes","probe").split(",");
+            if(!modes[0].equals("probe")) {
+                boolean wait="1".equals(args.getString("unplug"));
+                if(wait) {
+                    long until=now()+10*60*1000L;
+                    while(battery().getInt("plugged")!=0) { if(now()>until)throw new IllegalStateException("Timed out waiting for USB removal");Thread.sleep(500); }
+                    unplugged=true;
+                    Thread.sleep(20000);
+                }
+                for(int j=0;j<modes.length;j++){
+                    if(!modes[j].matches("off|on|cpu")) throw new IllegalArgumentException("Unknown mode");
+                    // Keep display and governor conditions consistent. Runner is independent of ADB.
+                    if(j>0) Thread.sleep(Integer.parseInt(args.getString("rest","25"))*1000L);
+                    trial(modes[j],j+1);
+                }
+            }
+            event("complete",battery()); code=Activity.RESULT_OK; result.putString("result","complete");
+        }catch(Throwable e){
+            Log.e("FrameShrinkBench","Experiment failed",e); result.putString("error",e.toString());
+            if(data!=null) try{event("error",battery().put("error",e.toString()));}catch(Exception ignored){}
+        }finally {
+            if(app!=null)runOnMainSync(()->app.finish());
+            if(wake!=null&&wake.isHeld())wake.release();
+            if(data!=null)data.close();
+        }
+        finish(code,result);
+    }
+}

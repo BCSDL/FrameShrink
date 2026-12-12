@@ -37,6 +37,7 @@ class Settings:
     validation_mode: str = "auto"
     parallel_chunk_seconds: float = 60.
     split_seconds: float = 600.
+    resume_segments: bool = False
 
 
 @dataclass
@@ -193,6 +194,8 @@ def build_plan(info: MediaInfo, settings: Settings) -> Plan:
         plan.errors.append("未知校验模式。")
     if settings.validation_mode == "fast" and settings.frame_rate:
         plan.errors.append("更改帧率时请使用自动或完整校验。")
+    if settings.resume_segments and settings.frame_rate and not settings.mode.startswith("split_"):
+        plan.errors.append("断点续作需要保留源帧率。请清除帧率覆盖，或关闭断点续作。")
     if settings.validation_mode in {"auto", "full", "fast"}:
         from .validation import validation_mode
         if validation_mode(plan) == "fast":

@@ -8,9 +8,28 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from bisect import bisect_left, bisect_right
 from collections import deque
 from pathlib import Path
+import os
 import threading
 import time
+import shutil
 from .pipeline import select_pipeline
+
+
+def prepare_single(plan, selected, progress):
+    """Partition using the already analysed source and exactly the selected device."""
+    index = plan.info.packet_index
+    if plan.settings.frame_rate:
+        raise ValueError("断点续作需要保留原帧率，请恢复源帧率或关闭断点续作。")
+    if (not index or index.get("error") or not index.get("frames")
+            or plan.info.video.get("codec_name") not in ("h264", "hevc", "av1")):
+        raise RuntimeError("当前素材缺少可靠的可续作帧索引，请关闭断点续作以连续编码。")
+    segments = partition(index, 1, plan.settings.parallel_chunk_seconds)
+    if not segments:
+        raise RuntimeError("找不到可独立编码的时间范围，请关闭断点续作以连续编码。")
+    note = f"断点续作使用 {selected[0]} · {len(segments)} 段，完成各段后写入恢复记录。"
+    progress(0., note)
+    return {"devices": [selected], "speed_estimates": [1.], "segments": segments,
+            "frames": index["frames"], "first_time": index["first_time"], "note": note}
 
 
 def prepare(plan, cancel, progress):
@@ -103,20 +122,97 @@ def partition(index, workers, chunk_seconds):
     return segments
 
 
+def small_overshoot_repair(command, measured, target, previous_bitrate):
+    """Spend a small correction on the most expensive segments, limiting local quality changes."""
+    sizes = command["segment_bytes"]
+    if len(sizes) < 3 or measured < target or measured > target * 1.02:
+        return None
+    # VBR encoders may realise only part of a requested rate change.
+    savings = (measured - target) * 2 + max(1, target // 400)
+    segments = command["segments"]
+    ordered = sorted(sizes, key=lambda i: sizes[i] / max(.001, segments[i]["duration"]), reverse=True)
+    chosen = []
+    weight = 0
+    for index in ordered:
+        chosen.append(index)
+        weight += sizes[index]
+        if weight * .12 >= savings:
+            break
+    if len(chosen) > len(sizes) // 2 or weight * .12 < savings:
+        return None
+    rates = {i: max(1000, int(command["segment_bitrates"][i] * (1 - savings / weight))) for i in chosen}
+    return {"previous_bitrate": previous_bitrate, "rates": rates, "origins": command.get("segment_origins", {})}
+
+
 def encode_attempt(plan, destination, bitrate, work, configuration, cancel, progress, attempt, telemetry=None):
     from . import engine as e
     directory = Path(work)
     segments = configuration["segments"]
+    checkpoint = configuration.get("checkpoint")
+    bucket = checkpoint.rate_directory(bitrate) if checkpoint else None
     done = {}
     counts = {}
     lock = threading.RLock()
-    pending = deque(range(len(segments)))
     assignments = {}
     observed = {}
     allocated_rates, active, completed_bytes = {}, {}, {}
     video_budget = bitrate * sum(s['duration'] for s in segments) / 8
     local_cancel = threading.Event()
-    estimator = e.ProgressEstimator(configuration["frames"], clock=getattr(cancel, "active_clock", None))
+    paths = [None] * len(segments)
+    origins = {}
+    reused = []
+    device_ids = {d["kind"] + ":" + str(d.get("index", 0)) for _, _, d in configuration["devices"]}
+    repair = configuration.get("repair")
+    if checkpoint:
+        progress(0., "核对本轮断点分段的大小与 SHA-256 指纹…")
+        for i, segment in enumerate(segments):
+            e._check_cancel(cancel)
+            frames = segment["end"] - segment["start"]
+            if repair and i not in repair["rates"]:
+                origin = repair["origins"].get(i, repair["previous_bitrate"])
+                previous = checkpoint.rate_directory(origin)
+                stored = checkpoint.lookup(previous, i, frames, device_ids)
+            else:
+                origin = bitrate
+                stored = checkpoint.lookup(bucket, i, frames, device_ids)
+                if stored and repair and stored[1]["rate"] != repair["rates"][i]:
+                    stored = None
+            if stored:
+                origins[i] = origin
+                paths[i], record = stored
+                allocated_rates[i] = record["rate"]
+                completed_bytes[i] = record["bytes"]
+                assignments[i] = record["device"]
+                done[i] = 1.
+                counts[i] = {"frame": frames, "fps": 0., "finished": True}
+                reused.append(i)
+        progress(0., f"断点续作：复用 {len(reused)}/{len(segments)} 个已校验分段。")
+    pending = deque(i for i, path in enumerate(paths) if path is None)
+    if checkpoint:
+        estimate = plan.target_bytes or max(plan.info.size, plan.estimated_bytes)
+        missing_fraction = sum(segments[i]["duration"] for i in pending) / sum(s["duration"] for s in segments)
+        hdr_copy = plan.output_suffix == ".mkv" and plan.video_codec == "hevc" and bool(e._hdr_params(plan.info))
+        required = max(16 * 1024**2, int(estimate * (1.05 + missing_fraction + int(hdr_copy))))
+        if shutil.disk_usage(directory).free < required:
+            raise e.InsufficientSpace(f"输出盘空间不足，写入剩余分段、合并和校验预计还需 {required:,} 字节。")
+    resumed_frames = sum(data["frame"] for data in counts.values())
+    estimator = e.ProgressEstimator(configuration["frames"] - resumed_frames, clock=getattr(cancel, "active_clock", None))
+
+    def update_metrics():
+        if not telemetry:
+            return
+        frames = sum(item["frame"] for item in counts.values())
+        complete = len(counts) == len(segments) and all(item["finished"] for item in counts.values())
+        fps = sum(item["fps"] for item in counts.values() if not item["finished"])
+        current = frames - resumed_frames
+        values = {"frame": current, "out_time_us": current * 1_000_000, "fps": fps,
+                  "progress": "end" if complete else "continue"}
+        data = estimator.update(values, f"第 {attempt + 1} 次拟合 · 分段编码")
+        telemetry(dict(data, frame=frames, fraction=frames / configuration["frames"]))
+
+    if reused:
+        progress(.86 * resumed_frames / configuration["frames"], f"已恢复 {resumed_frames:,} 帧")
+        update_metrics()
 
     class CombinedCancel:
         def is_set(self):
@@ -189,22 +285,24 @@ def encode_attempt(plan, destination, bitrate, work, configuration, cancel, prog
         def metrics(data):
             with lock:
                 counts[index] = data
-                frames = sum(item["frame"] for item in counts.values())
-                complete = len(counts) == len(segments) and all(item["finished"] for item in counts.values())
-                fps = sum(item["fps"] for item in counts.values() if not item["finished"])
-                values = {"frame": frames, "out_time_us": frames * 1_000_000, "fps": fps,
-                          "progress": "end" if complete else "continue"}
-                if telemetry:
-                    telemetry(estimator.update(values, f"第 {attempt + 1} 次拟合 · 并行编码"))
+                update_metrics()
         try:
-            e._run_encode(command, segment["duration"], report, joint, plan.settings.resource_percent, work, "", metrics,
+            e._run_encode(command, segment["duration"], report, joint, plan.settings.resource_percent, None, "", metrics,
                           segment["end"] - segment["start"])
+            if checkpoint:
+                frames = segment["end"] - segment["start"]
+                metric = counts.get(index, {})
+                if not metric.get("finished") or metric.get("frame") != frames or path.stat().st_size <= 0:
+                    raise RuntimeError(f"分段 {index + 1} 未完整输出预期的 {frames} 帧。")
+                path = checkpoint.seal(path, bucket, index, frames, segment_bitrate, assignments[index])
+                progress(.86 * sum(done[i] * (segments[i]["end"] - segments[i]["start"])
+                                   for i in list(done)) / configuration["frames"],
+                         f"已保存断点 · 分段 {index + 1}/{len(segments)} · {frames:,} 帧")
         except BaseException:
             local_cancel.set()
             raise
         return path, command
 
-    paths = [None] * len(segments)
     commands = []
     def work_device(rank, selected):
         while True:
@@ -215,7 +313,9 @@ def encode_attempt(plan, destination, bitrate, work, configuration, cancel, prog
                 index = pending.popleft() if rank % 2 == 0 else pending.pop()
                 assignments[index] = selected[2]['kind'] + ':' + str(selected[2].get('index', 0))
                 rate = bitrate
-                if plan.target_bytes and completed_bytes:
+                if repair and index in repair["rates"]:
+                    rate = repair["rates"][index]
+                elif plan.target_bytes and completed_bytes:
                     expected = sum(allocated_rates[i] * segments[i]['duration'] / 8 for i in completed_bytes)
                     ratio = max(1., sum(completed_bytes.values()) / max(1., expected))
                     committed = sum(allocated_rates[i] * segments[i]['duration'] / 8 for i in active) * ratio
@@ -234,6 +334,7 @@ def encode_attempt(plan, destination, bitrate, work, configuration, cancel, prog
                 raise
             with lock:
                 paths[index] = path
+                origins[index] = bitrate
                 completed_bytes[index] = path.stat().st_size
                 active.pop(index)
                 commands.append({'segment': index, 'command': command})
@@ -247,9 +348,13 @@ def encode_attempt(plan, destination, bitrate, work, configuration, cancel, prog
             future.result()
     manifest = directory / f"segments-{attempt}.ffconcat"
     source_start = float(plan.info.raw.get("format", {}).get("start_time", 0) or 0)
-    # Paths are generated filenames with no apostrophes or user-controlled text.
+    # Checkpoint parts are siblings of the private run directory. Quote paths
+    # as concat-demuxer tokens (POSIX style even on Windows).
+    def manifest_name(path):
+        return Path(os.path.relpath(path, manifest.parent)).as_posix().replace("'", "'\\''")
+
     manifest.write_text("ffconcat version 1.0\n" + "".join(
-        f"file '{path.name}'\ninpoint {segment['time'] - source_start:.9f}\nduration {segment['duration']:.9f}\n"
+        f"file '{manifest_name(path)}'\ninpoint {segment['time'] - source_start:.9f}\nduration {segment['duration']:.9f}\n"
         for path, segment in zip(paths, segments)), encoding="utf-8")
     offset = configuration["first_time"] - source_start
     command = [e._tool("ffmpeg"), "-hide_banner", "-nostdin", "-y", "-v", "warning", "-progress", "pipe:1", "-nostats",
@@ -272,9 +377,12 @@ def encode_attempt(plan, destination, bitrate, work, configuration, cancel, prog
     command += [str(destination)]
     e.log_command(progress, '合并分段与音轨', command)
     e._run_encode(command, plan.info.duration, lambda p, m: progress(.86 + p * .04, "合并视频并保留原音轨"), cancel,
-                  plan.settings.resource_percent, work, "")
-    for path in paths:
-        path.unlink(missing_ok=True)
+                  plan.settings.resource_percent, None, "")
+    if not checkpoint:
+        for path in paths:
+            path.unlink(missing_ok=True)
     return {"commands": [item['command'] for item in sorted(commands, key=lambda item: item['segment'])],
             "mux_command": command, 'assignments': assignments, 'segments': segments,
-            'observed_fps': observed, 'segment_bitrates': allocated_rates, 'index_reused': True}
+            'observed_fps': observed, 'segment_bitrates': allocated_rates, 'index_reused': True,
+            'segment_bytes': completed_bytes, 'segment_origins': origins,
+            'reused_segments': reused}

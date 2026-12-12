@@ -27,11 +27,11 @@ jobs:
         with:
           gradle-version: '9.1.0'
       - uses: android-actions/setup-android@v3
-      - run: sdkmanager "platforms;android-36" "build-tools;36.0.0"
+      - run: sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;27.3.13750724"
       - run: python3 mobile-local/android/package.py --release
       - run: python3 mobile-local/android-native/package.py
       - uses: actions/upload-artifact@v4
         with:
-          name: android-unsigned
-          path: dist/*/Android/*-unsigned.apk*
+          name: android-system-unsigned
+          path: dist/*/Android/*-android-system-unsigned.apk*
           if-no-files-found: error

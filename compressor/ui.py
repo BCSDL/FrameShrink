@@ -118,6 +118,7 @@ class EncodeWorker(QThread):
         self.controls = {p.info.path: TaskControl(parent=self.cancel) for p, _ in jobs}
         self.device_lock = threading.Condition()
         self.available = list(devices)
+        self.assigned_devices = {}
 
     def _one(self, plan, output):
         key, device = plan.info.path, None
@@ -126,7 +127,8 @@ class EncodeWorker(QThread):
             if self.devices and not plan.settings.mode.startswith('split_'):
                 def supported(d):
                     encoder = engine.SOFTWARE[plan.video_codec] if d["kind"] == "cpu" else f"{plan.video_codec}_{d['kind']}"
-                    return encoder in d.get("encoders", [])
+                    assigned = self.assigned_devices.get(key)
+                    return encoder in d.get("encoders", []) and (not assigned or assigned == [d["kind"], d["index"], d["name"]])
                 with self.device_lock:
                     while device is None:
                         if self.cancel.is_set():
@@ -196,7 +198,7 @@ class AdvancedDialog(QDialog):
         form.addRow(self.strict)
         form.addRow("视频解码", self.decode)
         form.addRow("NVIDIA 多编码引擎", self.split)
-        form.addRow('并行分段参考时长', self.chunk)
+        form.addRow('并行／续作分段时长', self.chunk)
         self.validation = combo([("自动 · 长视频省时，无损仍完整校验", "auto"), ("省时 · 完整包时间轴＋多点解码抽检", "fast"), ("完整 · 每帧时间轴与完整解码", "full")])
         self.validation.setCurrentIndex(max(0, self.validation.findData(settings.validation_mode)))
         form.addRow("成品校验", self.validation)
@@ -288,6 +290,8 @@ class MainWindow(QMainWindow):
         self.saved_queue = self.preferences.value("queue_backup", "")
         self.paths, self.infos, self.results, self.capabilities = [], {}, {}, {}
         self.job_metrics = {}
+        self.resume_destinations = {}
+        self.restore_device = None
         self.paused_rows = {}
         self.background, self.analysis_pending = [], []
         self.analysis_worker = self.encoding_worker = None
@@ -346,7 +350,7 @@ class MainWindow(QMainWindow):
         actions.addWidget(self.remove_button)
         self.restore_button = QPushButton("恢复上次队列")
         self.restore_button.setVisible(bool(self.saved_queue))
-        self.restore_button.setToolTip("恢复未完成文件和设置，重新分析后从头编码；不恢复已中断的编码进程。")
+        self.restore_button.setToolTip("恢复未完成的文件、设备和输出设置。启用断点续作的任务会检查并复用已保存的视频段。")
         self.restore_button.clicked.connect(self._restore_queue)
         actions.addWidget(self.restore_button)
         actions.addStretch()
@@ -438,6 +442,10 @@ class MainWindow(QMainWindow):
         self.audio_check = QCheckBox("最高画质模式下也自动处理音频")
         self.audio_check.stateChanged.connect(self._changed)
         body.addWidget(self.audio_check)
+        self.resume_check = QCheckBox("断点续作 · 保存已完成的视频段")
+        self.resume_check.setToolTip("单张显卡也可使用。默认约每 60 秒素材保存一段，可在高级设置调整。重启后恢复队列并点击开始压缩。")
+        self.resume_check.stateChanged.connect(self._changed)
+        body.addWidget(self.resume_check)
         self.mode_note = label("", "muted")
         body.addWidget(self.mode_note)
         self.advanced_button = QPushButton("高级设置  ›")
@@ -546,6 +554,7 @@ class MainWindow(QMainWindow):
         self.device_select.clear()
         for device in devices:
             self.device_select.addItem(f"{device['name']} · {device['kind'].upper()} #{device['index']}", device)
+        self._select_restored_device()
         self.hardware_label.setText(f"● {len(devices)} 个硬件后端实测可用 · CPU 软件编码")
         self.hardware_label.setToolTip("\n".join(d.get("reason", "") for d in data.get("devices", [])))
         self.log.appendPlainText("设备检测：" + "；".join(d["name"] + " / " + ", ".join(d.get("encoders", [])) for d in data.get("devices", []) if d.get("usable")))
@@ -555,6 +564,18 @@ class MainWindow(QMainWindow):
         if paths:
             self.preferences.setValue("input_dir", str(Path(paths[0]).parent))
         self.add_files(paths)
+
+    def _select_restored_device(self):
+        if self.restore_device and self.capabilities:
+            for index in range(self.device_select.count()):
+                device = self.device_select.itemData(index)
+                if [device["kind"], device["index"], device["name"]] == self.restore_device:
+                    self.device_select.setCurrentIndex(index)
+                    break
+            else:
+                self.device_select.setCurrentIndex(-1)
+                self.log.appendPlainText("上次选定的显卡当前不可用，请重新选择设备。")
+            self.restore_device = None
 
     def add_files(self, paths):
         if self.busy:
@@ -623,6 +644,7 @@ class MainWindow(QMainWindow):
         row = self.table.currentRow()
         if row >= 0:
             path = self.paths.pop(row)
+            self.resume_destinations.pop(path, None)
             self.table.removeRow(row)
             self.infos.pop(path, None)
             self.analysis_pending = [p for p in self.analysis_pending if p != path]
@@ -636,6 +658,7 @@ class MainWindow(QMainWindow):
         value.target_bytes = int(round(self.target.value() * self.units.currentData()))
         value.split_seconds = self.split_time.value() * self.split_time_units.currentData()
         value.process_audio = self.audio_check.isChecked()
+        value.resume_segments = self.resume_check.isChecked() and not value.mode.startswith("split_")
         value.resource_percent = self.budget.value()
         value.workers = self.workers.value()
         value.acceleration = self.device_mode.currentData()
@@ -656,6 +679,8 @@ class MainWindow(QMainWindow):
         self.split_time.setEnabled(not self.busy)
         self.split_time_units.setEnabled(not self.busy)
         self.audio_check.setVisible(not splitting)
+        self.resume_check.setVisible(not splitting)
+        self.resume_check.setEnabled(not splitting and not self.busy)
         self.advanced_button.setEnabled(not splitting and not self.busy)
         self.device_mode.setEnabled(not splitting and not self.busy)
         self.workers.setEnabled(not splitting and not self.busy)
@@ -717,10 +742,12 @@ class MainWindow(QMainWindow):
             lines.append('NVIDIA 编码引擎：' + policy)
         if plan.target_bytes:
             lines += [f"目标上限：{plan.target_bytes:,} 字节", f"预算视频码率：{plan.video_bitrate / 1000:,.1f} kb/s"]
-            if info.duration >= engine.MIN_SECONDS and settings.acceleration not in ("cpu", "parallel"):
+            if info.duration >= engine.MIN_SECONDS and not settings.resume_segments and settings.acceleration not in ("cpu", "parallel"):
                 lines.append("使用单个硬件编码器且有可用索引时，先试编三个短窗口以确定首轮码率。")
         else:
             lines += [f"恒定质量：{settings.quality}（0 = 无损）"]
+        if settings.resume_segments:
+            lines.append(f"断点续作：按关键帧分段，目标段长 {settings.parallel_chunk_seconds:g} 秒；重启后核对原片与已完成段，再继续编码。")
         for action in plan.audio_actions:
             lines.append(f"音轨 {action['index']}：{action['codec']}" + (f" / {action['bitrate'] / 1000:g} kb/s" if action.get("bitrate") else "") + "\n  " + action["reason"])
         lines += ["", "规则与变化：", *["• " + text for text in plan.notes]]
@@ -783,11 +810,24 @@ class MainWindow(QMainWindow):
                 QMessageBox.warning(self, "文件名无效", "文件名不能包含路径或特殊字符。")
                 return
             candidate, index = folder / (name + plan.output_suffix), 2
+            base = str(candidate.resolve())
+            previous = self.resume_destinations.get(path, {})
+            if settings.resume_segments and previous.get("base") == base:
+                saved = Path(previous["path"])
+                if saved.parent == candidate.resolve().parent and saved.suffix == plan.output_suffix:
+                    candidate = saved
             from .splitter import destination_folder
-            while candidate.exists() or candidate.with_name(candidate.name + ".report.json").exists() or (splitting and destination_folder(candidate).exists()) or str(candidate.resolve()) in reserved:
-                candidate = folder / (name + f"_{index}" + plan.output_suffix)
-                index += 1
+            from .checkpoint import has_pending_publication
+            recover_delivery = (settings.resume_segments and previous.get("path") == str(candidate.resolve())
+                                and has_pending_publication(candidate) and str(candidate.resolve()) not in reserved)
+            if not recover_delivery:
+                while candidate.exists() or candidate.with_name(candidate.name + ".report.json").exists() or (splitting and destination_folder(candidate).exists()) or str(candidate.resolve()) in reserved:
+                    candidate = folder / (name + f"_{index}" + plan.output_suffix)
+                    index += 1
             reserved.add(str(candidate.resolve()))
+            if settings.resume_segments:
+                self.resume_destinations[path] = dict(previous if previous.get("path") == str(candidate.resolve()) else {},
+                                                     base=base, path=str(candidate.resolve()))
             jobs.append((plan, str(candidate)))
         devices = []
         if not splitting and settings.acceleration == "gpu":
@@ -802,11 +842,25 @@ class MainWindow(QMainWindow):
             if not devices:
                 QMessageBox.warning(self, "未选择参与设备", "请在高级设置中勾选至少一台参与设备。")
                 return
+        assigned_devices = {}
+        if settings.resume_segments and settings.acceleration == "mixed":
+            for index, (plan, _) in enumerate(jobs):
+                entry = self.resume_destinations[plan.info.path]
+                compatible = [d for d in devices if (engine.SOFTWARE.get(plan.video_codec) if d["kind"] == "cpu"
+                              else f"{plan.video_codec}_{d['kind']}") in d.get("encoders", [])]
+                ids = [[d["kind"], d["index"], d["name"]] for d in compatible]
+                if not ids or ("device" in entry and entry["device"] not in ids):
+                    QMessageBox.warning(self, "无法恢复设备", f"{Path(plan.info.path).name} 缺少兼容的原设备。请检查设备选择，或更改输出名称开始新任务。")
+                    return
+                assigned_devices[plan.info.path] = entry.setdefault("device", ids[index % len(ids)])
         self.preferences.setValue("output_dir", str(folder))
         self._queue_touched = True
+        for path in self.paths:
+            self.results.pop(path, None)
         self._save_queue()
         self._set_busy(True)
         worker = EncodeWorker(jobs, devices, settings.workers if not splitting and settings.acceleration != "parallel" else 1, self)
+        worker.assigned_devices = assigned_devices
         worker.update.connect(self._job_progress)
         worker.metrics.connect(self._job_metrics)
         worker.result.connect(self._job_done)
@@ -816,7 +870,6 @@ class MainWindow(QMainWindow):
         self.background.append(worker)
         for path in self.paths:
             self.job_metrics.pop(path, None)
-            self.results.pop(path, None)
             self._table_update(path, 0, "等待拆分" if splitting else "等待编码")
             row = self.paths.index(path)
             self.table.item(row, 4).setText("—")
@@ -888,7 +941,11 @@ class MainWindow(QMainWindow):
         if not self._queue_touched:
             return
         pending = [p for p in self.paths if p not in self.results]
-        snapshot = {"version": 1, "paths": pending, "settings": asdict(self._current_settings()),
+        device = self.device_select.currentData()
+        selection = [device["kind"], device["index"], device["name"]] if device else self.restore_device
+        snapshot = {"version": 2, "paths": pending, "settings": asdict(self._current_settings()),
+                    "destinations": {p: self.resume_destinations[p] for p in pending if p in self.resume_destinations},
+                    "selected_device": selection, "target_unit": self.units.currentData(), "split_unit": self.split_time_units.currentData(),
                     "output": self.output.text(), "output_name": self.output_name.text()}
         self.preferences.setValue("queue_backup", json.dumps(snapshot, ensure_ascii=False) if pending else "")
         self.preferences.sync()
@@ -898,21 +955,25 @@ class MainWindow(QMainWindow):
             snapshot = json.loads(self.saved_queue)
             valid = {f.name for f in fields(Settings)}
             self.settings = Settings(**{k: v for k, v in snapshot["settings"].items() if k in valid})
+            self.resume_destinations = snapshot.get("destinations", {})
+            self.restore_device = snapshot.get("selected_device")
+            self._select_restored_device()
             for widget, value in ((self.mode, self.settings.mode), (self.device_mode, self.settings.acceleration)):
                 widget.setCurrentIndex(max(0, widget.findData(value)))
-            self.units.setCurrentIndex(self.units.findData(1024**2))
-            self.target.setValue(self.settings.target_bytes / 1024**2)
+            self.units.setCurrentIndex(max(0, self.units.findData(snapshot.get("target_unit", 1024**2))))
+            self.target.setValue(self.settings.target_bytes / self.units.currentData())
             self.audio_check.setChecked(self.settings.process_audio)
+            self.resume_check.setChecked(self.settings.resume_segments)
             self.budget.setValue(self.settings.resource_percent)
             self.workers.setValue(self.settings.workers)
-            self.split_time_units.setCurrentIndex(self.split_time_units.findData(1))
-            self.split_time.setValue(self.settings.split_seconds)
+            self.split_time_units.setCurrentIndex(max(0, self.split_time_units.findData(snapshot.get("split_unit", 1))))
+            self.split_time.setValue(self.settings.split_seconds / self.split_time_units.currentData())
             self.output.setText(snapshot["output"])
             self.output_name.setText(snapshot["output_name"])
             missing = [p for p in snapshot["paths"] if not Path(p).is_file()]
             self.add_files(snapshot["paths"])
             self.restore_button.hide()
-            self.log.appendPlainText("已恢复未完成队列，源文件重新分析；中断的任务从头编码。")
+            self.log.appendPlainText("已恢复未完成队列，正在重新分析原片。" + ("点击开始压缩即可核验并接着处理已保存的分段。" if self.settings.resume_segments else "点击开始即可重新执行任务。"))
             if missing:
                 self.log.appendPlainText("以下源文件不存在，已跳过：" + "；".join(missing))
         except (ValueError, TypeError, KeyError, OSError) as exc:
@@ -957,6 +1018,7 @@ class MainWindow(QMainWindow):
 
     def _job_done(self, path, result):
         self.results[path] = result
+        self.resume_destinations.pop(path, None)
         self._table_update(path, 1, "完成 · 属性有变化" if result.get("warnings") else "完成 · 已校验")
         if result.get("validation_mode") == "fast" and not result.get("warnings"):
             self._table_update(path, 1, "完成 · 省时校验")
@@ -1001,7 +1063,7 @@ class MainWindow(QMainWindow):
             self.analysis_worker.cancel.set()
             self.analysis_pending.clear()
         self.cancel_button.setEnabled(False)
-        self.status.setText("正在停止进程并清理本次临时文件…")
+        self.status.setText("正在停止进程，保留已完成的断点分段…" if self._current_settings().resume_segments else "正在停止进程并清理本次临时文件…")
 
     def dragEnterEvent(self, event):
         if event.mimeData().hasUrls() and not self.busy:

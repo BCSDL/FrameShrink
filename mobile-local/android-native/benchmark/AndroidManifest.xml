@@ -1,0 +1,8 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.frameshrink.systemcodec.bench">
+    <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="29" />
+    <application android:label="FrameShrink local benchmark">
+        <provider android:name=".FixtureProvider" android:authorities="org.frameshrink.systemcodec.bench.fixture"
+            android:exported="true" />
+    </application>
+    <instrumentation android:name=".ExportBench" android:targetPackage="org.frameshrink.systemcodec" />
+</manifest>

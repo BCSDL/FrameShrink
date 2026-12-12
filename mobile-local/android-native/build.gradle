@@ -4,19 +4,23 @@ def parts = version.tokenize('.').collect { it.toInteger() }
 android {
     namespace 'org.frameshrink.systemcodec'
     compileSdk 36
+    ndkVersion '27.3.13750724'
+    externalNativeBuild.ndkBuild.path file('src/main/jni/Android.mk')
     defaultConfig {
         applicationId 'org.frameshrink.systemcodec'
         minSdk 29
         targetSdk 36
+        externalNativeBuild.ndkBuild.arguments 'APP_STL=none', 'APP_SUPPORT_FLEXIBLE_PAGE_SIZES=true'
         versionName version
         versionCode parts[0] * 1000000 + parts[1] * 1000 + parts[2]
     }
     buildTypes.release {
         minifyEnabled true
         shrinkResources true
-        proguardFiles getDefaultProguardFile('proguard-android-optimize.txt')
+        proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
     }
     buildTypes {
+        debug { applicationIdSuffix '.debug' }
         local {
             initWith release
             signingConfig signingConfigs.debug

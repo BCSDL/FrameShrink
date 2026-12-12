@@ -7,23 +7,29 @@ import android.graphics.Color;
 import android.media.MediaCodecInfo;
 import android.media.MediaCodecList;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.provider.OpenableColumns;
 import android.text.InputType;
+import android.util.Log;
 import android.view.View;
 import android.widget.*;
 
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MimeTypes;
+import androidx.media3.common.util.Clock;
 import androidx.media3.common.util.UnstableApi;
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector;
 import androidx.media3.transformer.*;
 
 import java.io.*;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.Locale;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
@@ -32,8 +38,13 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 @UnstableApi
 public final class MainActivity extends Activity {
+    private static final String EXPORT_LOG = "FrameShrinkExport";
     private TextView selected, status;
     private EditText cap;
+    private CheckBox npu;
+    private boolean cpuReference;
+    // Only enable by default after controlled target-device evidence warrants it.
+    private static final boolean NPU_DEFAULT_ON = false;
     private Button pick, start, cancel, save;
     private ProgressBar bar;
     private Uri source;
@@ -52,9 +63,14 @@ public final class MainActivity extends Activity {
         final long cap, start = SystemClock.elapsedRealtime();
         final File temp;
         MediaCheck before;
-        long inputBytes;
+        long inputBytes, analysisStart, roundStart;
         int bitrate, attempt;
-        Job(Uri src, long limit, File tmp) { source = src; cap = limit; temp = tmp; }
+        final boolean usePlanner;
+        String backend = "off";
+        long trialStartMs;
+        Job(Uri src, long limit, File tmp, boolean usePlanner) {
+            source = src; cap = limit; temp = tmp; this.usePlanner = usePlanner;
+        }
     }
     @Override public void onCreate(Bundle b) {
         super.onCreate(b);
@@ -79,6 +95,11 @@ public final class MainActivity extends Activity {
         text(layout, "最终大小上限（MiB）");
         cap = new EditText(this); cap.setSingleLine(); cap.setText("8");
         cap.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL); layout.addView(cap);
+        cpuReference = getIntent().getBooleanExtra("frameshrink_cpu_reference", false);
+        npu = new CheckBox(this);
+        npu.setText(cpuReference ? "CPU 参考算法（实验对照）" : "NPU 辅助首轮码率（实验）");
+        npu.setChecked(NPU_DEFAULT_ON && kirin980() && !cpuReference);
+        layout.addView(npu);
         start = button(layout,"开始兼容导出",v -> begin());
         cancel = button(layout,"取消当前任务",v -> stopJob());
         bar = new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal); bar.setMax(100); layout.addView(bar);
@@ -100,6 +121,7 @@ public final class MainActivity extends Activity {
     }
     private void updateControls() {
         pick.setEnabled(!busy); cap.setEnabled(!busy); start.setEnabled(source != null && !busy);
+        npu.setEnabled(!busy && (kirin980() || cpuReference));
         cancel.setVisibility(job == null ? View.GONE : View.VISIBLE);
         bar.setVisibility(job == null ? View.GONE : View.VISIBLE);
         save.setVisibility(verified == null ? View.GONE : View.VISIBLE); save.setEnabled(!busy);
@@ -150,10 +172,12 @@ public final class MainActivity extends Activity {
         if (busy || source == null) return;
         try {
             long bytes = capBytes(cap.getText().toString());
-            clearVerified(); job = new Job(source,bytes,File.createTempFile("fs-native-", ".mp4", getCacheDir()));
+            clearVerified(); job = new Job(source,bytes,File.createTempFile("fs-native-", ".mp4", getCacheDir()), npu.isChecked());
         } catch (IllegalArgumentException | ArithmeticException e) { status.setText("请输入有效的正大小。"); return; }
         catch (IOException e) { status.setText(e.toString()); return; }
         Job j = job; busy = true; updateControls();
+        Log.i(EXPORT_LOG, "job_start npu_requested=" + (j.usePlanner && !cpuReference)
+                + " cpu_reference=" + (j.usePlanner && cpuReference) + " cap_bytes=" + j.cap);
         status.setText("读取轨道与音频体积…"); bar.setIndeterminate(true);
         worker.execute(() -> {
             try {
@@ -170,17 +194,58 @@ public final class MainActivity extends Activity {
                 double budget = Math.floor(j.cap * .978) - 4096 - j.before.audioBytes;
                 j.bitrate = (int)Math.min(Integer.MAX_VALUE,Math.floor(budget * 8000000d / j.before.durationUs));
                 if (j.bitrate < 8000) throw new IOException("保留音轨后留给视频的空间不足。");
-                main.post(() -> encode(j));
+                prepareFirstRound(j);
             } catch(Exception e) { main.post(() -> fail(j,e)); }
         });
     }
     private boolean active(Job j) { return job == j && !j.stopped.get() && !isDestroyed(); }
-    private void encode(Job j) {
+    private static boolean kirin980() {
+        return Build.VERSION.SDK_INT == 29 && "LYA-AL10".equalsIgnoreCase(Build.MODEL) &&
+                "kirin980".equalsIgnoreCase(Build.HARDWARE);
+    }
+    private void prepareFirstRound(Job j) {
+        j.analysisStart = SystemClock.elapsedRealtime();
+        if (j.usePlanner && j.before.durationUs >= 60_000_000) {
+            main.post(() -> { if (active(j)) status.setText("分析抽样画面，选择码率校准窗口…"); });
+            try {
+                NpuPlanner.Window window = NpuPlanner.choose(this, j.source, j.before.durationUs, cpuReference, j.stopped::get);
+                j.trialStartMs = window.startMs;
+                j.backend = cpuReference ? "cpu_reference" : "ipuadaptor";
+                Log.i(EXPORT_LOG, "sample_window backend=" + j.backend + " start_ms=" + j.trialStartMs
+                        + " score=" + window.score + " thumbnails=" + NpuPlanner.WINDOWS * 2);
+                main.post(() -> encode(j, true));
+                return;
+            } catch (Exception | LinkageError error) {
+                j.backend = "unavailable";
+                Log.w(EXPORT_LOG, "npu_skip reason=" + error.getClass().getSimpleName());
+            }
+        } else if (j.usePlanner) j.backend = "short_clip";
+        logPlan(j, j.bitrate, 0);
+        main.post(() -> encode(j, false));
+    }
+    private void logPlan(Job j, int base, int samples) {
+        Log.i(EXPORT_LOG, "npu_plan backend=" + j.backend + " samples=" + samples + " analysis_ms="
+                + (SystemClock.elapsedRealtime()-j.analysisStart) + " base_bitrate=" + base + " bitrate=" + j.bitrate);
+    }
+    private void trialFailed(Job j, Exception error) {
+        if (!active(j)) return;
+        Log.w(EXPORT_LOG, "trial_skip reason=" + error.getClass().getSimpleName());
+        j.backend = "trial_failed";
+        logPlan(j, j.bitrate, 0);
+        encode(j, false);
+    }
+    private void encode(Job j, boolean trial) {
         if (!active(j)) return;
         try {
             if (j.temp.exists() && !j.temp.delete()) throw new IOException("无法创建编码目标。");
-            j.attempt++; bar.setIndeterminate(false); bar.setProgress(0);
-            status.setText("系统编码 · 第 " + j.attempt + " 轮 · " + j.bitrate/1000 + " kb/s");
+            bar.setIndeterminate(false); bar.setProgress(0);
+            if (trial) {
+                status.setText("试编 10 秒样片以校准首轮码率…");
+            } else {
+                j.attempt++; j.roundStart = SystemClock.elapsedRealtime();
+                Log.i(EXPORT_LOG, "encoding attempt=" + j.attempt + " bitrate=" + j.bitrate);
+                status.setText("系统编码 · 第 " + j.attempt + " 轮 · " + j.bitrate/1000 + " kb/s · " + j.backend);
+            }
             // VBR on Android may enforce a quality floor that ignores a small byte budget.
             // Prefer CBR only when a preferred encoder advertises it for this MIME type.
             VideoEncoderSettings.Builder requested = new VideoEncoderSettings.Builder().setBitrate(j.bitrate);
@@ -191,11 +256,42 @@ public final class MainActivity extends Activity {
             VideoEncoderSettings settings = requested.build();
             DefaultEncoderFactory factory = new DefaultEncoderFactory.Builder(this)
                     .setRequestedVideoEncoderSettings(settings).setEnableFallback(true).build();
-            transformer = new Transformer.Builder(this).setVideoMimeType(MimeTypes.VIDEO_H264).setEncoderFactory(factory)
+            Transformer.Builder builder = new Transformer.Builder(this)
+                    .setVideoMimeType(MimeTypes.VIDEO_H264).setEncoderFactory(factory);
+            // The LYA-AL10 API 29 AVC decoder lost four frames on a 180-frame file.
+            // Select a platform software decoder on the verified configuration. Encoding still uses the hardware.
+            if (kirin980()) {
+                DefaultDecoderFactory decoder = new DefaultDecoderFactory.Builder(this)
+                        .setMediaCodecSelector((mime, secure, tunneling) -> {
+                            List<androidx.media3.exoplayer.mediacodec.MediaCodecInfo> infos =
+                                    new ArrayList<>(MediaCodecSelector.DEFAULT.getDecoderInfos(mime, secure, tunneling));
+                            if (MimeTypes.VIDEO_H264.equals(mime))
+                                infos.sort(Comparator.comparing(info -> !info.softwareOnly));
+                            return infos;
+                        }).build();
+                builder.setAssetLoaderFactory(new ExoPlayerAssetLoader.Factory(this, decoder, Clock.DEFAULT));
+            }
+            transformer = builder
                     .addListener(new Transformer.Listener() {
                         @Override public void onCompleted(Composition comp,ExportResult result) {
                             if (!active(j)) return;
                             transformer=null; long size=j.temp.length();
+                            if (trial) {
+                                worker.execute(() -> {
+                                    try {
+                                        if (result.videoEncoderName == null) throw new IOException("样片未重新编码");
+                                        int base = j.bitrate;
+                                        j.bitrate = NpuPlanner.calibratedRate(j.temp, base, j.stopped::get);
+                                        Log.i(EXPORT_LOG, "trial_encoder=" + result.videoEncoderName);
+                                        logPlan(j, base, NpuPlanner.WINDOWS * 2);
+                                        main.post(() -> encode(j, false));
+                                    } catch (Exception e) { main.post(() -> trialFailed(j, e)); }
+                                });
+                                return;
+                            }
+                            Log.i(EXPORT_LOG, "round_result attempt=" + j.attempt + " bytes=" + size
+                                    + " bitrate=" + j.bitrate + " elapsed_ms=" + (SystemClock.elapsedRealtime()-j.roundStart)
+                                    + " encoder=" + result.videoEncoderName);
                             if (size <= 0) { fail(j,new IOException("系统未生成有效文件。")); return; }
                             if (size >= j.cap) {
                                 if (j.attempt >= 3) { fail(j,new IOException("三次测量仍超出上限，最近一次 "+size+" 字节，请提高上限。")); return; }
@@ -205,7 +301,7 @@ public final class MainActivity extends Activity {
                                 double stepLimit = j.attempt == 1 ? .80 : .25;
                                 j.bitrate = (int)(j.bitrate * Math.min(stepLimit, .95*allowed/Math.max(1,size-j.before.audioBytes)));
                                 if (j.bitrate < 8000) { fail(j,new IOException("当前系统编码器无法满足此上限。")); return; }
-                                encode(j); return;
+                                encode(j, false); return;
                             }
                             status.setText("核对帧数、规格和原音轨…");
                             final String actual = codecLabel(result.videoEncoderName);
@@ -218,10 +314,15 @@ public final class MainActivity extends Activity {
                                 } catch(Exception e) { main.post(() -> fail(j,e)); }
                             });
                         }
-                        @Override public void onError(Composition comp,ExportResult result,ExportException e) { fail(j,e); }
+                        @Override public void onError(Composition comp,ExportResult result,ExportException e) {
+                            if (trial) trialFailed(j, e); else fail(j,e);
+                        }
                     }).build();
-            transformer.start(MediaItem.fromUri(j.source),j.temp.toString()); updateProgress(j);
-        } catch(Exception e) { fail(j,e); }
+            MediaItem.Builder item = new MediaItem.Builder().setUri(j.source);
+            if (trial) item.setClippingConfiguration(new MediaItem.ClippingConfiguration.Builder()
+                    .setStartPositionMs(j.trialStartMs).setEndPositionMs(j.trialStartMs + NpuPlanner.TRIAL_MS).build());
+            transformer.start(item.build(),j.temp.toString()); updateProgress(j, transformer);
+        } catch(Exception e) { if (trial) trialFailed(j, e); else fail(j,e); }
     }
     private static String codecLabel(String name) {
         if(name == null) return "未知";
@@ -230,23 +331,26 @@ public final class MainActivity extends Activity {
                 return name+(info.isHardwareAccelerated() ? "（系统标记为硬件）" : "（系统标记为软件）");
         return name+"（系统未提供类型）";
     }
-    private void updateProgress(Job j) {
-        if (active(j) && transformer != null) {
+    private void updateProgress(Job j, Transformer run) {
+        if (active(j) && transformer == run) {
             ProgressHolder p = new ProgressHolder();
             if (transformer.getProgress(p)==Transformer.PROGRESS_STATE_AVAILABLE) bar.setProgress(p.progress);
-            main.postDelayed(() -> updateProgress(j),500);
+            main.postDelayed(() -> updateProgress(j, run),500);
         }
     }
     private void finish(Job j,String message) {
         if (!active(j)) return;
         if (j.temp.length() <= 0 || j.temp.length() >= j.cap) { fail(j,new IOException("成品大小未通过校验。")); return; }
         verified=j.temp; job=null; busy=false;
+        Log.i(EXPORT_LOG, "verified bytes=" + verified.length() + " attempts=" + j.attempt + " total_ms="
+                + (SystemClock.elapsedRealtime()-j.start) + " " + message);
         status.setText(String.format(Locale.ROOT,"%s\n校验通过 · %,d 字节 · %.1f 秒",message,verified.length(),
                 (SystemClock.elapsedRealtime()-j.start)/1000.0)); updateControls();
     }
     private void fail(Job j,Exception ex) {
         if (!active(j)) return;
         transformer=null; job=null; busy=false; j.temp.delete();
+        Log.w(EXPORT_LOG, "failed attempts=" + j.attempt + " exception=" + ex.getClass().getSimpleName());
         status.setText("导出失败 · "+ex.getMessage()); updateControls();
     }
     private void stopJob() {

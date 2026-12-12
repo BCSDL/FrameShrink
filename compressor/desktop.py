@@ -62,6 +62,9 @@ def main():
             window.mode.setCurrentIndex(window.mode.findData("size"))
             window.units.setCurrentIndex(window.units.findData(1024**2))
             window.target.setValue(float(task_args[task_args.index("--bundle-size") + 1]))
+        if "--bundle-resume-seconds" in task_args:
+            window.settings.parallel_chunk_seconds = int(task_args[task_args.index("--bundle-resume-seconds") + 1])
+            window.resume_check.setChecked(True)
         if '--bundle-split' in task_args:
             window.mode.setCurrentIndex(window.mode.findData('split_both'))
             window.target.setValue(Path(files[0]).stat().st_size * .4 / 1024**2)
@@ -69,6 +72,8 @@ def main():
             window.split_time.setValue(2.5)
         window.output.setText(str(root / "bundle-check"))
         window.output_name.setText("{name}_bundle-check")
+        if "--bundle-recover" in task_args:
+            window._restore_queue()
         state = {"started": False}
         timer = QTimer(window)
         def tick():

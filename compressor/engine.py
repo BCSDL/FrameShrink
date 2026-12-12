@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import collections
 import copy
+from contextlib import ExitStack
 import dataclasses
 from fractions import Fraction
 import hashlib
@@ -40,6 +41,10 @@ _caps_lock = threading.Lock()
 
 
 class Cancelled(RuntimeError):
+    pass
+
+
+class InsufficientSpace(RuntimeError):
     pass
 
 
@@ -697,7 +702,7 @@ def run_job(plan, output_path: str, progress: Callable = lambda fraction, messag
     if plan.errors:
         raise ValueError("\n".join(plan.errors))
     output = Path(output_path).resolve()
-    if output == Path(plan.info.path).resolve() or output.exists():
+    if output == Path(plan.info.path).resolve() or (output.exists() and not plan.settings.resume_segments):
         raise ValueError("输出文件已存在或与原文件相同，请选择新文件名。")
     if output.suffix.lower() != plan.output_suffix:
         raise ValueError(f"计划封装为 {plan.output_suffix}，输出扩展名必须一致。")
@@ -705,7 +710,12 @@ def run_job(plan, output_path: str, progress: Callable = lambda fraction, messag
     journal = JobJournal(output)
     try:
         journal.write("开始", f"源文件：{plan.info.path}\n输出：{output}\n目标：{plan.target_bytes} 字节；模式：{plan.settings.mode}")
-        journal.write("说明", "拆分仅复制全部原码流，全部分段校验后交付。" if plan.settings.mode.startswith('split_') else "每轮为完整重新编码；只在拟合、校验结束后发布成品，取消会清理本任务临时视频。预计剩余仅对应当前轮/阶段。")
+        if plan.settings.mode.startswith('split_'):
+            journal.write("说明", "拆分仅复制全部原码流，全部分段校验后交付。")
+        elif plan.settings.resume_segments:
+            journal.write("说明", "已启用断点续作。中断后保留已提交的视频段；恢复相同任务时验证并复用，合并校验后发布。")
+        else:
+            journal.write("说明", "每轮为完整重新编码；只在拟合、校验结束后发布成品，取消会清理本任务临时视频。预计剩余仅对应当前轮/阶段。")
         journal.write('设置', json.dumps(dataclasses.asdict(plan.settings), ensure_ascii=False))
         progress(0, f"任务日志：{journal.path}")
 
@@ -723,7 +733,12 @@ def run_job(plan, output_path: str, progress: Callable = lambda fraction, messag
             if telemetry:
                 telemetry(data)
 
-        result = _run_job(plan, output_path, report, cancel, device, metrics)
+        result = None
+        if output.exists() and plan.settings.resume_segments and not plan.settings.mode.startswith("split_"):
+            from .checkpoint import recover_publication
+            result = recover_publication(plan, output, cancel, report)
+        if result is None:
+            result = _run_job(plan, output_path, report, cancel, device, metrics)
         result["log_path"] = str(journal.path)
         journal.write("成功", f"成品：{result['path']}；实际大小：{result['size']:,} 字节；报告：{result['report_path']}")
         return result
@@ -791,10 +806,12 @@ def _run_job(plan, output_path: str, progress: Callable, cancel=None, device=Non
         encoder, pixel, chosen_device = configuration["devices"][0]
     label = " + ".join(d[0] for d in configuration["devices"]) if configuration and configuration["segments"] else encoder
     progress(0, f"准备：{label} · {pixel} · 按所选视频规格编码")
-    with tempfile.TemporaryDirectory(prefix=".frameshrink-", dir=output.parent) as work:
-        workdir = Path(work)
+    with ExitStack() as resources:
+        checkpoint = None
+        work = None if plan.settings.resume_segments else resources.enter_context(
+            tempfile.TemporaryDirectory(prefix=".frameshrink-", dir=output.parent))
         try:
-            if target and plan.info.duration >= MIN_SECONDS and encoder.endswith("_nvenc") and not (
+            if not plan.settings.resume_segments and target and plan.info.duration >= MIN_SECONDS and encoder.endswith("_nvenc") and not (
                     configuration and configuration["segments"]):
                 chosen_device = dict(chosen_device, bounded_vbr=True)
             preflight_pipeline(plan, encoder, pixel, chosen_device, cancel, progress, work)
@@ -817,12 +834,28 @@ def _run_job(plan, output_path: str, progress: Callable, cancel=None, device=Non
             effective = chosen_device.get('nvenc_split', plan.settings.nvenc_split)
             lossless = plan.settings.mode == 'quality' and plan.settings.quality == 0
             progress(0, f'NVIDIA 编码引擎策略：{"无损模式不分帧" if lossless else effective}；预设 {plan.settings.preset}；运行时间预算 {getattr(cancel, "percent", plan.settings.resource_percent)}%。')
-        calibration = calibrate(plan, encoder, pixel, chosen_device, bool(configuration and configuration["segments"]),
-                                work, cancel, progress)
+        if plan.settings.resume_segments:
+            from .checkpoint import Checkpoint
+            from .parallel import prepare_single
+            if not configuration or not configuration["segments"]:
+                configuration = prepare_single(plan, (encoder, pixel, chosen_device), progress)
+            checkpoint = resources.enter_context(Checkpoint.for_job(plan, output, configuration, cancel=cancel, progress=progress))
+            configuration["checkpoint"] = checkpoint
+            work = str(checkpoint.workdir)
+            progress(0, f"断点目录：{checkpoint.directory}")
+        workdir = Path(work)
+        calibration = checkpoint.calibration if checkpoint else None
+        if calibration is None:
+            calibration = calibrate(plan, encoder, pixel, chosen_device, bool(configuration and configuration["segments"]),
+                                    work, cancel, progress)
+            if checkpoint:
+                checkpoint.save_calibration(calibration)
         if calibration.get("bounded_vbr") is False:
             chosen_device["bounded_vbr"] = False
             progress(0, "三处试编均显著低于预算，采用可变码率以充分利用复杂场景所需空间。")
         bitrate = int(calibration["bitrate"])
+        if checkpoint:
+            bitrate = checkpoint.initial_bitrate(bitrate)
         best = None
         best_size = 0
         low_bitrate = None
@@ -837,6 +870,8 @@ def _run_job(plan, output_path: str, progress: Callable, cancel=None, device=Non
         for attempt in range(attempts):
             finish_stage("first_pass_planning" if attempt == 0 else "size_decisions")
             _check_cancel(cancel)
+            if checkpoint:
+                bitrate = checkpoint.fit_bitrate(attempt, bitrate, plan.audio_actions)
             if best is not None and getattr(cancel, "finish", threading.Event()).is_set():
                 progress(.90, "提前结束拟合，开始校验已得到的候选结果")
                 break
@@ -847,7 +882,7 @@ def _run_job(plan, output_path: str, progress: Callable, cancel=None, device=Non
             free = shutil.disk_usage(workdir).free
             estimated = target or max(plan.info.size, plan.estimated_bytes)
             required = max(16 * 1024**2, int(estimated * (3.2 if configuration and configuration["segments"] else 2.15)))
-            if free < required:
+            if not checkpoint and free < required:
                 if best is not None:
                     warnings.append("剩余磁盘空间不足以继续拟合，校验并交付已有低于目标的候选。")
                     break
@@ -871,6 +906,11 @@ def _run_job(plan, output_path: str, progress: Callable, cancel=None, device=Non
                     _run_encode(command, plan.info.duration,
                                 lambda p, s: progress((.40 + p * .50) if two_pass else p * .90, phase + f" · {encoder}"),
                                 fit_cancel, plan.settings.resource_percent, work, phase + f" · {encoder}", telemetry, expected_frames)
+            except InsufficientSpace:
+                if best is None:
+                    raise
+                warnings.append("剩余磁盘空间不足，开始交付此前低于目标的候选。")
+                break
             except Cancelled:
                 if best is None or cancel.is_set() or not getattr(cancel, "finish", threading.Event()).is_set():
                     raise
@@ -967,6 +1007,14 @@ def _run_job(plan, output_path: str, progress: Callable, cancel=None, device=Non
                     next_bitrate = min(next_bitrate, int(bitrate * .96))
             if next_bitrate < 1000 or abs(next_bitrate - bitrate) < max(100, bitrate * .003):
                 break
+            if checkpoint:
+                from .parallel import small_overshoot_repair
+                improving = attempt == 0 or (configuration.get("repair") and size < records[-2]["bytes"])
+                configuration["repair"] = (small_overshoot_repair(command, size, target, bitrate)
+                                           if improving and attempt < attempts - 2 and plan.settings.fit_strategy == "first_below" else None)
+                if configuration["repair"]:
+                    count = len(configuration["repair"]["rates"])
+                    progress(.90, f"成品略超上限，下轮调整 {count} 个分段的码率，复用其余已完成段。")
             bitrate = next_bitrate
         finish_stage("size_decisions")
         if best is None:
@@ -1041,6 +1089,8 @@ def _run_job(plan, output_path: str, progress: Callable, cancel=None, device=Non
                              "copied_audio_packets": True, "lossless_pixels": lossless_verified}, "attempts": records, "notes": warnings,
                   "settings": dataclasses.asdict(plan.settings)}
         report["first_pass_calibration"] = calibration
+        if checkpoint:
+            report["recovered_warnings"] = failures
         report['log_path'] = getattr(progress, 'log_path', None)
         report_path = output.with_name(output.name + ".report.json")
         if report_path.exists():
@@ -1049,23 +1099,33 @@ def _run_job(plan, output_path: str, progress: Callable, cancel=None, device=Non
         finish_stage("final_checks")
         created_output = created_report = False
         try:
+            def record_timings():
+                report["timings"] = {"source_probe_seconds": plan.info.raw.get("probe_wall_seconds"),
+                                     "job_to_publication_seconds": stage_started - job_started,
+                                     "stage_wall_seconds": dict(stages)}
+            if checkpoint:
+                record_timings()
+                checkpoint.stage_publication(best, report)
             publication = publish_verified(best, output, cancel)
             created_output = True
             report['publication'] = publication
             finish_stage("publish_media")
-            report["timings"] = {"source_probe_seconds": plan.info.raw.get("probe_wall_seconds"),
-                                 "job_to_publication_seconds": stage_started - job_started,
-                                 "stage_wall_seconds": stages}
-            fp = report_path.open("x", encoding="utf-8")
-            created_report = True
-            with fp:
-                json.dump(report, fp, ensure_ascii=False, indent=2)
+            record_timings()
+            if checkpoint:
+                checkpoint.publish_report(report)
+            else:
+                fp = report_path.open("x", encoding="utf-8")
+                created_report = True
+                with fp:
+                    json.dump(report, fp, ensure_ascii=False, indent=2)
         except BaseException:
             if created_output and output.exists():
                 output.unlink()
             if created_report and report_path.exists():
                 report_path.unlink()
             raise
+        if checkpoint:
+            checkpoint.complete()
         progress(1, f"完成：{best_size:,} 字节" + (f" · 目标使用率 {best_size / target:.2%}" if target else ""))
         return {"path": str(output), "size": best_size, "target_bytes": target, "report_path": str(report_path),
                 "warnings": failures, "checks": report["checks"], "validation_mode": check_mode,
@@ -1092,16 +1152,20 @@ def publish_verified(candidate, output, cancel=None):
                 pass
     if shutil.disk_usage(output.parent).free < candidate.stat().st_size + 1024**2:
         raise RuntimeError('文件系统不支持直接交付，且剩余空间不足以复制已校验的成品。')
-    created = False
+    from .checkpoint import publish_exclusive_file
+    # Keep a partial copy private even if the machine restarts during the copy.
+    # The candidate already lives on the output volume inside the job workspace.
+    temporary = tempfile.NamedTemporaryFile(prefix=".delivery-", dir=candidate.parent, delete=False)
+    temporary_path = Path(temporary.name)
     try:
-        dest = output.open('xb')
-        created = True
-        with dest, candidate.open('rb') as src:
+        with temporary as dest, candidate.open('rb') as src:
             while chunk := src.read(8 * 1024 * 1024):
                 _check_cancel(cancel)
                 dest.write(chunk)
+            dest.flush()
+            os.fsync(dest.fileno())
+        _check_cancel(cancel)
+        publish_exclusive_file(temporary_path, output)
         return 'copy'
-    except BaseException:
-        if created:
-            output.unlink(missing_ok=True)
-        raise
+    finally:
+        temporary_path.unlink(missing_ok=True)
