@@ -52,24 +52,22 @@ enum DisplayMatrix {
         return found
     }
 
-    static func hasNeroChapters(_ url: URL) throws -> Bool {
-        let f = try FileHandle(forReadingFrom: url)
-        defer { try? f.close() }
-        let end = try f.seekToEnd()
-        for movie in try boxes(f, 0..<end, type: "moov") {
-            for user in try boxes(f, movie.start..<movie.end, type: "udta") {
-                if try !boxes(f, user.start..<user.end, type: "chpl").isEmpty { return true }
-            }
-        }
-        return false
-    }
-
     static func rotate(_ url: URL, trackID: CMPersistentTrackID, degrees: Int, mirror: MirrorAxis) throws {
         guard [0,90,180,270].contains(degrees) else { throw invalid }
         let f = try FileHandle(forUpdating: url)
         defer { try? f.close() }
         let end = try f.seekToEnd()
         for movie in try boxes(f, 0..<end, type: "moov") {
+            let headers = try boxes(f, movie.start..<movie.end, type: "mvhd")
+            guard headers.count == 1 else { throw invalid }
+            let mv = headers[0], v = try read(f, at: mv.start, count: 1)[0]
+            let at = mv.start + (v == 0 ? 36 : 48)
+            guard v <= 1, at <= mv.end, mv.end - at >= 36 else { throw invalid }
+            let transform = try read(f, at: at, count: 36)
+            let identity: [UInt32] = [65536,0,0,0,65536,0,0,0,1 << 30]
+            guard (0..<9).allSatisfy({ integer(transform,$0*4) == identity[$0] }) else {
+                throw ExportError.message("电影已有自定义全局显示矩阵，无法单独修改轨道方向")
+            }
             for track in try boxes(f, movie.start..<movie.end, type: "trak") {
                 for tkhd in try boxes(f, track.start..<track.end, type: "tkhd") {
                     guard tkhd.end - tkhd.start >= 84 else { throw invalid }

@@ -46,12 +46,14 @@ final class Exporter: ObservableObject {
     @Published var status = "请选择原视频"
     @Published var product: ExportFile?
     var session: AVAssetExportSession?
+    var cancelTimeline: (() -> Void)?
     private var cancelled = false
     private var pending: URL?
 
     func cancel() {
         cancelled = true
         session?.cancelExport()
+        cancelTimeline?()
     }
 
     func checkCancellation() throws {

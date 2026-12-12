@@ -133,14 +133,11 @@ final class EditTests: XCTestCase {
         defer { model.discard() }
         await model.process(source, cap: 0, allowConversion: false, edit: .speed(0.5, changePitch: false, compress: false))
         let out = try XCTUnwrap(model.product?.url, model.status)
-        let groups = try await AVURLAsset(url: out).loadChapterMetadataGroups(bestMatchingPreferredLanguages: ["en"])
+        let groups = try MovieTimeline.readChapters(out)
         XCTAssertEqual(groups.count, 2)
         for (index, group) in groups.enumerated() {
-            XCTAssertEqual(group.timeRange.start.seconds, Double(index)*2, accuracy: 0.005)
-            XCTAssertEqual(group.timeRange.duration.seconds, 2, accuracy: 0.005)
-            let titles = AVMetadataItem.metadataItems(from: group.items, filteredByIdentifier: .commonIdentifierTitle)
-            let value = try await titles.first?.load(.stringValue)
-            XCTAssertEqual(value,index == 0 ? "First" : "Second")
+            XCTAssertEqual(group.ticks, UInt64(index)*20_000_000)
+            XCTAssertEqual(String(decoding: group.title, as: UTF8.self),index == 0 ? "First" : "Second")
         }
     }
 

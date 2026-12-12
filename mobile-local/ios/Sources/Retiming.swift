@@ -11,93 +11,6 @@ private func scaledTime(_ time: CMTime, rate: Double) throws -> CMTime {
     return CMTime(seconds: seconds, preferredTimescale: 1_000_000_000)
 }
 
-private func adjustedBuffer(_ sample: CMSampleBuffer, rate: Double, offset: CMTime) throws -> CMSampleBuffer {
-    if rate == 1 && offset == .zero { return sample }
-    var times = try sample.sampleTimingInfos()
-    for i in times.indices {
-        func stamp(_ time: CMTime) throws -> CMTime {
-            time.isNumeric ? try CMTimeAdd(scaledTime(time, rate: rate), offset) : time
-        }
-        times[i] = try CMSampleTimingInfo(duration: scaledTime(times[i].duration, rate: rate),
-                                          presentationTimeStamp: stamp(times[i].presentationTimeStamp),
-                                          decodeTimeStamp: stamp(times[i].decodeTimeStamp))
-    }
-    var copy: CMSampleBuffer?
-    let code = times.withUnsafeBufferPointer { timing in
-        CMSampleBufferCreateCopyWithNewTiming(allocator: kCFAllocatorDefault, sampleBuffer: sample,
-            sampleTimingEntryCount: timing.count, sampleTimingArray: timing.baseAddress, sampleBufferOut: &copy)
-    }
-    guard code == noErr, let copy else { throw mediaError("无法在保留原始数据时调整时间戳") }
-    return copy
-}
-
-private final class TrackPipe {
-    let reader: AVAssetReader
-    let output: AVAssetReaderTrackOutput
-    let input: AVAssetWriterInput
-    let rate: Double
-    let offset: CMTime
-    let isCaption: Bool
-    var finished = false
-
-    init(asset: AVAsset, track: AVAssetTrack, original: AVAssetTrack, rate: Double, offset: CMTime) async throws {
-        reader = try AVAssetReader(asset: asset)
-        output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
-        output.alwaysCopiesSampleData = false
-        guard reader.canAdd(output) else { throw mediaError("系统不能读取该轨道的原始数据") }
-        reader.add(output)
-        let formats = try await track.load(.formatDescriptions)
-        guard let format = formats.first, formats.count == 1 else { throw mediaError("不支持轨道中途切换格式的素材") }
-        input = AVAssetWriterInput(mediaType: track.mediaType, outputSettings: nil, sourceFormatHint: format)
-        if track.mediaType != .audio { input.mediaTimeScale = 1_000_000 }
-        if track.mediaType == .video { input.transform = try await original.load(.preferredTransform) }
-        input.languageCode = try await original.load(.languageCode)
-        input.extendedLanguageTag = try await original.load(.extendedLanguageTag)
-        input.metadata = try await original.load(.metadata)
-        input.marksOutputTrackAsEnabled = try await original.load(.isEnabled)
-        self.rate = rate
-        self.offset = offset
-        isCaption = track.mediaType == .subtitle || track.mediaType == .text
-    }
-
-    func appendNext() throws {
-        guard let sample = output.copyNextSampleBuffer() else {
-            guard reader.status == .completed else { throw reader.error ?? mediaError("媒体轨道读取中断") }
-            input.markAsFinished()
-            finished = true
-            return
-        }
-        // Readers also emit zero-sample control buffers (including end-of-track).
-        // Track start/end are supplied explicitly when writing the new timeline.
-        if sample.numSamples == 0 { return }
-        if isCaption {
-            // Plain QuickTime text samples contain a two-byte length and the text.
-            // Additional modifiers may carry independent animation/karaoke clocks.
-            guard let block = sample.dataBuffer else { throw mediaError("字幕缺少样本数据") }
-            let bytes = CMBlockBufferGetDataLength(block)
-            if bytes > 0 {
-                var prefix = [UInt8](repeating: 0, count: 2)
-                guard bytes >= 2, CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: 2, destination: &prefix) == noErr else {
-                    throw mediaError("字幕样本头无效")
-                }
-                let textEnd = 2 + Int(prefix[0])*256 + Int(prefix[1])
-                if textEnd != bytes {
-                    // QuickTime chapter names may end with an encoding hint box.
-                    var hint = [UInt8](repeating: 0, count: 8)
-                    guard textEnd + 12 == bytes,
-                          CMBlockBufferCopyDataBytes(block, atOffset: textEnd, dataLength: 8, destination: &hint) == noErr,
-                          hint == [0,0,0,12,0x65,0x6e,0x63,0x64] else {
-                        throw mediaError("该字幕含样式、内置时码或非文本数据，无法验证变速后的对齐")
-                    }
-                }
-            }
-        }
-        guard try input.append(adjustedBuffer(sample, rate: rate, offset: offset)) else {
-            throw mediaError("封装器拒绝当前样本的格式或时间戳")
-        }
-    }
-}
-
 extension Exporter {
     func runSession(_ encoder: AVAssetExportSession, to output: URL, type: AVFileType) async throws {
         try checkCancellation()
@@ -126,22 +39,9 @@ extension Exporter {
             throw mediaError("本机变速支持单视频、AAC 音轨和普通文本字幕；检测到无法安全处理的轨道")
         }
         let chapters = try await asset.loadChapterMetadataGroups(bestMatchingPreferredLanguages: Locale.preferredLanguages)
-        if try DisplayMatrix.hasNeroChapters(source), chapters.isEmpty {
-            throw mediaError("发现系统无法读取的章节，已停止以保留原时间轴")
-        }
-        let type: AVFileType = output.pathExtension.lowercased() == "mov" ? .mov : .mp4
-        let writer = try AVAssetWriter(outputURL: output, fileType: type)
-        writer.movieTimeScale = 1_000_000
-        writer.metadata = try await asset.load(.metadata)
-        var pipes: [TrackPipe] = []
-        var keyed: [CMPersistentTrackID: AVAssetWriterInput] = [:]
-        defer {
-            if writer.status == .writing { writer.cancelWriting() }
-            for pipe in pipes where pipe.reader.status == .reading { pipe.reader.cancelReading() }
-        }
+        var audioTracks: [Int32:URL] = [:]
         for (index, track) in tracks.enumerated() {
             try checkCancellation()
-            var inputAsset: AVAsset = asset, inputTrack = track, inputRate = rate, offset = CMTime.zero
             if track.mediaType == .audio {
                 let formats = try await track.load(.formatDescriptions)
                 guard formats.count == 1, CMFormatDescriptionGetMediaSubType(formats[0]) == kAudioFormatMPEG4AAC else {
@@ -162,52 +62,28 @@ extension Exporter {
                 try await runSession(encoder, to: audioURL, type: .m4a)
                 let rendered = AVURLAsset(url: audioURL)
                 guard let first = try await rendered.loadTracks(withMediaType: .audio).first else { throw mediaError("变速音轨为空") }
-                inputAsset = rendered
-                inputTrack = first
-                inputRate = 1
                 let renderedRange = try await first.load(.timeRange)
-                offset = try CMTimeSubtract(scaledTime(range.start, rate: rate), renderedRange.start)
-            }
-            let pipe = try await TrackPipe(asset: inputAsset, track: inputTrack, original: track, rate: inputRate, offset: offset)
-            guard writer.canAdd(pipe.input) else { throw mediaError("系统不能原样封装视频或字幕轨") }
-            writer.add(pipe.input)
-            pipes.append(pipe)
-            keyed[track.trackID] = pipe.input
-        }
-        for track in tracks {
-            let associations = try await track.load(.availableTrackAssociationTypes)
-            for kind in associations {
-                let targets = try await track.loadAssociatedTracks(ofType: kind)
-                for target in targets {
-                    guard let from = keyed[track.trackID], let to = keyed[target.trackID],
-                          from.canAddTrackAssociation(withTrackOf: to, type: kind.rawValue) else {
-                        throw mediaError("无法在输出中保留章节或轨道关联")
-                    }
-                    from.addTrackAssociation(withTrackOf: to, type: kind.rawValue)
+                guard abs(renderedRange.duration.seconds-range.duration.seconds/rate) < 0.10 else {
+                    throw mediaError("系统导出的音轨时长与所需倍速不符")
                 }
+                let actual = try await first.load(.formatDescriptions)
+                guard let desc = actual.first,
+                      let before = CMAudioFormatDescriptionGetStreamBasicDescription(formats[0])?.pointee,
+                      let after = CMAudioFormatDescriptionGetStreamBasicDescription(desc)?.pointee,
+                      before.mSampleRate == after.mSampleRate, before.mChannelsPerFrame == after.mChannelsPerFrame else {
+                    throw mediaError("系统改变了 AAC 采样率或声道数，已停止交付")
+                }
+                audioTracks[track.trackID] = audioURL
             }
         }
         let duration = try await asset.load(.duration)
         let target = try scaledTime(duration, rate: rate)
-        guard target.isNumeric, target > .zero, writer.startWriting() else { throw writer.error ?? mediaError("变速后的时长超出系统支持范围") }
-        writer.startSession(atSourceTime: .zero)
-        for pipe in pipes {
-            guard pipe.reader.startReading() else { throw pipe.reader.error ?? mediaError("无法开始读取媒体轨道") }
-        }
-        status = "正在复制原始视频帧和对齐字幕"
-        while pipes.contains(where: { !$0.finished }) {
-            try checkCancellation()
-            guard writer.status == .writing else { throw writer.error ?? mediaError("封装写入中断") }
-            var progressed = false
-            for pipe in pipes where !pipe.finished && pipe.input.isReadyForMoreMediaData {
-                try pipe.appendNext()
-                progressed = true
-            }
-            if progressed { await Task.yield() } else { try await Task.sleep(nanoseconds: 2_000_000) }
-        }
-        writer.endSession(atSourceTime: target)
-        await writer.finishWriting()
-        guard writer.status == .completed else { throw writer.error ?? mediaError("无法结束变速文件") }
+        status = "正在保留原视频码流、调整字幕和章节时钟"
+        let renderMap = audioTracks
+        let rewrite = Task.detached { try MovieTimeline.rewrite(source, output: output, rate: rate, audio: renderMap) }
+        cancelTimeline = { rewrite.cancel() }
+        defer { cancelTimeline = nil }
+        try await rewrite.value
         try checkCancellation()
         status = "正在校验每个视频样本与播放时刻"
         let result = AVURLAsset(url: output, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
@@ -282,6 +158,13 @@ extension Exporter {
                 let c1 = l.withUnsafeMutableBytes { CMBlockBufferCopyDataBytes(left, atOffset: 0, dataLength: n, destination: $0.baseAddress!) }
                 let c2 = r.withUnsafeMutableBytes { CMBlockBufferCopyDataBytes(right, atOffset: 0, dataLength: n, destination: $0.baseAddress!) }
                 guard c1 == noErr, c2 == noErr, l == r else { throw mediaError("复制轨道的数据包内容改变") }
+                if before.mediaType == .text || before.mediaType == .subtitle {
+                    guard l.count >= 2 else { throw mediaError("字幕样本不完整") }
+                    let end = 2 + Int(l[0])*256 + Int(l[1])
+                    guard end == l.count || (end+12 == l.count && l[end..<(end+8)].elementsEqual([0,0,0,12,0x65,0x6e,0x63,0x64])) else {
+                        throw mediaError("字幕包含无法安全变速的内置时码或样式")
+                    }
+                }
             }
             await Task.yield()
         }
