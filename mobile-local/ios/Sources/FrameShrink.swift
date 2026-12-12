@@ -33,7 +33,7 @@ private struct SaveDocument: UIViewControllerRepresentable {
     }
 }
 
-private enum ExportError: LocalizedError {
+enum ExportError: LocalizedError {
     case message(String)
     var errorDescription: String? {
         switch self { case .message(let value): return value }
@@ -45,7 +45,7 @@ final class Exporter: ObservableObject {
     @Published var busy = false
     @Published var status = "请选择原视频"
     @Published var product: ExportFile?
-    private var session: AVAssetExportSession?
+    var session: AVAssetExportSession?
     private var cancelled = false
     private var pending: URL?
 
@@ -54,14 +54,17 @@ final class Exporter: ObservableObject {
         session?.cancelExport()
     }
 
+    func checkCancellation() throws {
+        if cancelled || Task.isCancelled { throw CancellationError() }
+    }
+
     func discard() {
         if let pending { try? FileManager.default.removeItem(at: pending) }
         pending = nil
     }
 
-    func process(_ source: URL, cap: Int64, allowConversion: Bool) async {
+    func process(_ source: URL, cap: Int64, allowConversion: Bool, edit: MovieEdit = .none) async {
         guard !busy else { return }
-        guard cap > 1 else { status = "大小上限太小"; return }
         busy = true
         product = nil
         cancelled = false
@@ -71,60 +74,87 @@ final class Exporter: ObservableObject {
         defer { if scoped { source.stopAccessingSecurityScopedResource() } }
         let files = FileManager.default
         do {
-            let rawSize = try source.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
-            guard rawSize.isRegularFile == true, let originalSize = rawSize.fileSize, originalSize > 0 else {
-                throw ExportError.message("无法读取原文件大小")
-            }
+            let raw = try source.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
+            guard raw.isRegularFile == true, (raw.fileSize ?? 0) > 0 else { throw ExportError.message("无法读取原视频") }
             let dir = files.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
             try files.createDirectory(at: dir, withIntermediateDirectories: false)
             pending = dir
-            let output = dir.appendingPathComponent("FrameShrink." + (Int64(originalSize) < cap ? source.pathExtension : "mp4"))
-            if Int64(originalSize) < cap {
-                status = "正在复制原片"
-                try await Task.detached { try FileManager.default.copyItem(at: source, to: output) }.value
-            } else {
-                guard allowConversion else { throw ExportError.message("原片超过上限。可开启系统兼容导出，或在桌面版保留原音轨和元数据。") }
-                let input = AVURLAsset(url: source)
-                let video = try await input.loadTracks(withMediaType: .video)
-                let tracks = try await input.load(.tracks)
-                let audio = try await input.loadTracks(withMediaType: .audio)
-                guard video.count == 1, audio.count <= 1, tracks.count == 1 + audio.count else {
-                    throw ExportError.message("兼容导出支持一条视频及最多一条音轨")
-                }
-                let duration = try await input.load(.duration).seconds
-                let dimensions = try await video[0].load(.naturalSize)
-                guard duration.isFinite, duration > 0,
-                      let encoder = AVAssetExportSession(asset: input, presetName: AVAssetExportPresetHighestQuality),
-                      encoder.supportedFileTypes.contains(.mp4) else { throw ExportError.message("该素材不支持系统 MP4 导出") }
-                guard !cancelled else { throw CancellationError() }
-                session = encoder
-                encoder.outputURL = output
-                encoder.outputFileType = .mp4
-                encoder.fileLengthLimit = cap - 1
-                status = "系统正在本机导出"
-                await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-                    encoder.exportAsynchronously { continuation.resume() }
-                }
-                guard encoder.status == .completed else { throw encoder.error ?? ExportError.message("系统导出失败或目标太小") }
-                let result = AVURLAsset(url: output)
-                let outVideo = try await result.loadTracks(withMediaType: .video)
-                let outAudio = try await result.loadTracks(withMediaType: .audio)
-                let outDuration = try await result.load(.duration).seconds
-                guard outVideo.count == 1, outAudio.count == audio.count,
-                      abs(duration - outDuration) <= 0.12,
-                      try await outVideo[0].load(.naturalSize) == dimensions else {
-                    throw ExportError.message("成品时长、画面尺寸或轨道数校验失败")
+            let ext = source.pathExtension.lowercased()
+            let sameFormat = dir.appendingPathComponent("FrameShrink").appendingPathExtension(ext)
+            var output = sameFormat, input = source, compress = true
+            switch edit {
+            case .none: break
+            case .orientation(let degrees, let mirror):
+                compress = false
+                guard ["mp4","mov","m4v"].contains(ext) else { throw ExportError.message("方向标记支持 MP4、MOV 和 M4V") }
+                let tracks = try await AVURLAsset(url: source).loadTracks(withMediaType: .video)
+                guard tracks.count == 1 else { throw ExportError.message("方向操作需要恰好一条视频轨") }
+                let trackID = tracks[0].trackID
+                status = "正在复制原片并写入显示方向"
+                try await Task.detached {
+                    try FileManager.default.copyItem(at: source, to: sameFormat)
+                    try DisplayMatrix.rotate(sameFormat, trackID: trackID, degrees: degrees, mirror: mirror)
+                }.value
+            case .speed(let rate, let changePitch, let withCap):
+                compress = withCap
+                guard ["mp4","mov","m4v"].contains(ext) else { throw ExportError.message("本机变速支持 MP4、MOV 和 M4V") }
+                let staged = withCap ? dir.appendingPathComponent("retimed").appendingPathExtension(ext) : sameFormat
+                try await retime(source, to: staged, rate: rate, changePitch: changePitch)
+                input = staged
+            }
+            if compress {
+                guard cap > 1 else { throw ExportError.message("大小上限太小") }
+                let size = try input.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+                guard size > 0 else { throw ExportError.message("未能生成完整输入") }
+                if Int64(size) < cap {
+                    if input == source {
+                        status = "正在复制原片"
+                        try await Task.detached { try FileManager.default.copyItem(at: source, to: sameFormat) }.value
+                    } else { try files.moveItem(at: input, to: sameFormat) }
+                } else {
+                    guard allowConversion else { throw ExportError.message("视频超过上限。可开启系统兼容导出") }
+                    output = dir.appendingPathComponent("FrameShrink.mp4")
+                    try await compressCompatible(input, to: output, cap: cap)
                 }
             }
-            guard !cancelled else { throw CancellationError() }
+            try checkCancellation()
             let actual = try output.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
-            guard actual > 0, Int64(actual) < cap,
-                  Int64(originalSize) >= cap || actual == originalSize else { throw ExportError.message("成品大小校验失败，请提高上限") }
+            guard actual > 0, !compress || Int64(actual) < cap else {
+                throw ExportError.message("成品大小校验失败，请提高上限")
+            }
             status = "成品共 " + String(actual) + " 字节"
             product = ExportFile(url: output)
         } catch {
             discard()
             status = cancelled ? "已取消" : error.localizedDescription
+        }
+    }
+
+    private func compressCompatible(_ source: URL, to output: URL, cap: Int64) async throws {
+        let input = AVURLAsset(url: source)
+        let video = try await input.loadTracks(withMediaType: .video)
+        let tracks = try await input.load(.tracks)
+        let audio = try await input.loadTracks(withMediaType: .audio)
+        let chapters = try await input.loadChapterMetadataGroups(bestMatchingPreferredLanguages: Locale.preferredLanguages)
+        guard video.count == 1, audio.count <= 1, tracks.count == 1 + audio.count, chapters.isEmpty else {
+            throw ExportError.message("大小兼容导出支持一条视频和最多一条音轨，带字幕或章节时请单独变速")
+        }
+        let duration = try await input.load(.duration).seconds
+        let dimensions = try await video[0].load(.naturalSize)
+        guard duration.isFinite, duration > 0,
+              let encoder = AVAssetExportSession(asset: input, presetName: AVAssetExportPresetHighestQuality) else {
+            throw ExportError.message("该素材不支持系统 MP4 导出")
+        }
+        encoder.fileLengthLimit = cap - 1
+        status = "系统正在本机导出"
+        try await runSession(encoder, to: output, type: .mp4)
+        let result = AVURLAsset(url: output)
+        let outVideo = try await result.loadTracks(withMediaType: .video)
+        let outAudio = try await result.loadTracks(withMediaType: .audio)
+        let outDuration = try await result.load(.duration).seconds
+        guard outVideo.count == 1, outAudio.count == audio.count,
+              abs(duration - outDuration) <= 0.12, try await outVideo[0].load(.naturalSize) == dimensions else {
+            throw ExportError.message("成品时长、画面尺寸或轨道数校验失败")
         }
     }
 }
@@ -135,6 +165,16 @@ private struct ExportView: View {
     @State private var picking = false
     @State private var cap = "8"
     @State private var allowConversion = false
+    @State private var operation = Operation.compress
+    @State private var rate = "2"
+    @State private var pitch = false
+    @State private var rotation = 90
+    @State private var mirror = MirrorAxis.none
+
+    enum Operation: String, CaseIterable {
+        case compress = "指定大小", speed = "仅变速", combined = "压缩并变速", orient = "旋转与镜像"
+    }
+    private var needsCap: Bool { operation == .compress || operation == .combined }
 
     var body: some View {
         NavigationStack {
@@ -142,22 +182,54 @@ private struct ExportView: View {
                 Section("原视频") {
                     Button(source?.lastPathComponent ?? "选择视频文件") { picking = true }
                 }.disabled(model.busy)
-                Section("最终大小上限（MiB）") {
-                    TextField("8", text: $cap).keyboardType(.decimalPad)
-                    Toggle("允许系统兼容导出", isOn: $allowConversion)
-                    Text("原片已达标时直接复制。兼容导出使用系统 MP4 预设，可能改变音频、色彩及元数据。需要逐轨保留时请使用桌面版。").font(.footnote)
+                Section("处理目标") {
+                    Picker("操作", selection: $operation) {
+                        ForEach(Operation.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    }
+                    if operation == .orient {
+                        Picker("顺时针旋转", selection: $rotation) {
+                            ForEach([0,90,180,270], id: \.self) { Text(String($0) + "°").tag($0) }
+                        }
+                        Picker("旋转后镜像", selection: $mirror) {
+                            ForEach(MirrorAxis.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                        }
+                        Text("仅修改 MP4/MOV 的显示方向标记。原始画面、音轨、字幕和章节逐字节保留；播放软件需识别方向标记。").font(.footnote)
+                    }
+                    if operation == .speed || operation == .combined {
+                        TextField("播放倍数，例如 0.5 或 3/2", text: $rate)
+                        Text("按源片的播放速度计算。保留全部原始视频帧，AAC 音频跟随变速。").font(.footnote)
+                        DisclosureGroup("高级设置") { Toggle("允许音高随倍速变化", isOn: $pitch) }
+                    }
                 }.disabled(model.busy)
+                if needsCap {
+                    Section("最终大小上限（MiB）") {
+                        TextField("8", text: $cap).keyboardType(.decimalPad)
+                        Toggle("允许系统兼容导出", isOn: $allowConversion)
+                        Text("达标时保留原码流。兼容导出使用系统 MP4 预设，可能改变音频、色彩及元数据。").font(.footnote)
+                    }.disabled(model.busy)
+                }
                 Section {
                     if model.busy {
                         ProgressView()
                         Button("取消") { model.cancel() }
                     } else {
                         Button("开始处理") {
-                            guard let source, let value = Double(cap.replacingOccurrences(of: ",", with: ".")),
-                                  value.isFinite, value >= 0.001, value <= 1048576 else {
-                                model.status = "请输入有效的 MiB 上限"; return
+                            guard let source else { return }
+                            var bytes: Int64 = 0
+                            if needsCap {
+                                guard let value = Double(cap.replacingOccurrences(of: ",", with: ".")),
+                                      value.isFinite, value >= 0.001, value <= 1048576 else {
+                                    model.status = "请输入有效的 MiB 上限"; return
+                                }
+                                bytes = Int64(value * 1048576)
                             }
-                            Task { await model.process(source, cap: Int64(value * 1048576), allowConversion: allowConversion) }
+                            var edit: MovieEdit = .none
+                            if operation == .orient { edit = .orientation(rotation, mirror) }
+                            if operation == .speed || operation == .combined {
+                                guard let speed = MovieEdit.rate(rate) else { model.status = "请输入正数倍速"; return }
+                                edit = .speed(speed, changePitch: pitch, compress: needsCap)
+                            }
+                            Task { await model.process(source, cap: bytes, allowConversion: allowConversion, edit: edit) }
                         }.disabled(source == nil)
                     }
                     Text(model.status)

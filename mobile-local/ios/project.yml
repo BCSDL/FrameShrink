@@ -14,8 +14,8 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: org.frameshrink.mobile
-        MARKETING_VERSION: 0.2.0
-        CURRENT_PROJECT_VERSION: 200
+        MARKETING_VERSION: 0.2.6
+        CURRENT_PROJECT_VERSION: 206
         TARGETED_DEVICE_FAMILY: "1,2"
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_CFBundleDisplayName: 帧度
