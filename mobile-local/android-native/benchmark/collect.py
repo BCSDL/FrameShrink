@@ -43,6 +43,8 @@ def summarize(events, logs, trial, limit):
     if ((mode == "on" and backend != "ipuadaptor") or (mode == "off" and backend != "off")
             or (mode == "cpu" and "cpu" not in backend)):
         raise ValueError(f"{mode} trial used unexpected backend {backend}")
+    if any(int(r["attempt"])!=i for i,r in enumerate(rounds,1)):
+        raise ValueError("Missing or repeated full encode attempt in log")
     data = dict(mode=mode, trial=trial, backend=backend, plan=plan,
                 sample_window=[fields(line) for line in job if "sample_window " in line],
                 rounds=rounds, total_ms=int(fields(finished)["total_ms"]),
@@ -85,7 +87,6 @@ def main():
         for line in proc.stdout.decode("utf8",errors="replace").splitlines():
             if line not in seen and ("FrameShrinkBench:" in line or "FrameShrinkExport:" in line):
                 stored.append(line); seen.add(line)
-        log_path.write_text("\n".join(stored)+"\n",encoding="utf8")
         events=read_telemetry(adb,remote)
         if not events:
             time.sleep(6); continue
@@ -98,14 +99,15 @@ def main():
         log_path.write_text("\n".join(stored)+"\n",encoding="utf8")
         (dest/"battery.json").write_text(json.dumps(events,ensure_ascii=False),encoding="utf8")
         if events[-1]["event"]=="error": raise RuntimeError(events[-1])
-        for end in [e for e in events if e["event"]=="end" and e["trial"] not in completed]:
+        for end in [e for e in events if e["event"]=="end" and e["trial"] not in completed
+                    and any(f"end trial={e['trial']} " in line for line in stored)]:
             trial=end["trial"]
             row=summarize(events,stored,trial,args.cap*1048576)
             path=dest/f"out-{trial}.mp4"
             # The app saves the verified file immediately after the end marker.
             check=subprocess.run([*adb,"shell","stat","-c","%s",f"{remote}/{path.name}"],capture_output=True)
             if check.returncode or check.stdout.strip()!=str(row["final_bytes"]).encode(): continue
-            if not path.exists():
+            if not path.exists() or path.stat().st_size!=row["final_bytes"]:
                 subprocess.run([*adb,"pull",f"{remote}/{path.name}",str(path)],check=True)
             row["validation"]=audit(args.source,path,args.cap*1048576)
             completed[trial]=row

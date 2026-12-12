@@ -6,13 +6,15 @@
 
 安装包和每版实测说明见 [GitHub Releases](https://github.com/BCSDL/FrameShrink/releases)。Windows Setup ZIP 解压后运行 `install.cmd`，Android 本机压缩使用系统编码版 APK。
 
+Android 0.2.3 增加「NPU 辅助首轮码率（实验）」。在麒麟 980 真机上，抽样试编使 5 分钟样片首次完整编码就达到 55 MiB 上限要求。CPU 执行相同分析也能得到相同的视频码流，NPU 选项默认关闭。[六轮同片对照与耗电测量条件](docs/麒麟980-NPU实测.md)
+
 | 平台 | 使用入口 | 验证范围 |
 | --- | --- | --- |
 | Windows | 下载 Windows Setup ZIP，解压后双击 `install.cmd`。源码工作区也可双击 `启动帧度.bat` | 本机独立程序和安装后的程序均完成无损压缩和拆分 |
 | Linux | Debian 13 使用 `.deb`，其他发行版使用 wheel 和系统 FFmpeg | Debian 13 容器内安装，WSL2 Ubuntu 验证 NVIDIA 硬解硬编 |
 | macOS | `dist/installers` 中的 macOS ZIP 包含 .app，首次启动安装依赖 | 已检查文件结构、启动脚本和执行权限，等待 Mac 原生运行验证 |
 | Android | 下载名称以 `android-system-local.apk` 结尾的安装包，使用手机的系统编码器 | 华为 LYA-AL10 真机验证海思 AVC 硬编、锁屏继续、完整解码及原 AAC 哈希。Android 36 模拟器另覆盖系统文件选择和保存 |
-| iOS／iPadOS | 手机本地网页支持添加到主屏幕；另有 SwiftUI 原生工程 | 网页在 WebKit 验证，待 Apple 设备实测及原生工程构建 |
+| iOS／iPadOS | 手机本地网页支持添加到主屏幕；另有 SwiftUI 原生工程 | 网页通过 WebKit 验证，原生工程通过 GitHub Actions 的 iPhone 模拟器构建与测试，待真机实测 |
 | 原生鸿蒙 | DevEco 构建的 ArkTS HAP 支持手机、平板、二合一设备 | 未签名 HAP 已通过构建，待开发者签名和设备实测 |
 
 桌面安装所需依赖、命令和日志目录见 [桌面安装说明](docs/DESKTOP.md)。手机本机压缩和远程使用电脑显卡的入口见 [移动端说明](mobile-local/README.md) 和 [手机控制电脑](mobile/README.md)。麒麟 980 真机推理测试、高通、联发科、三星、Google、苹果和原生鸿蒙的媒体及推理接口见 [移动芯片与 NPU](docs/移动芯片与NPU.md)。桌面基准及上游源码对照见 [性能与开源项目](docs/性能与开源项目.md)。
