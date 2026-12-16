@@ -50,6 +50,16 @@ final class Exporter: ObservableObject {
     var cancelTimeline: (() -> Void)?
     private var cancelled = false
     private var pending: URL?
+    var onExportProgress: ((Float) -> Void)?
+    private var backgroundTask = UIBackgroundTaskIdentifier.invalid
+    private var expired = false
+
+    private func finishBackgroundTask() {
+        guard backgroundTask != .invalid else { return }
+        let task = backgroundTask
+        backgroundTask = .invalid
+        UIApplication.shared.endBackgroundTask(task)
+    }
 
     func cancel() {
         cancelled = true
@@ -71,8 +81,9 @@ final class Exporter: ObservableObject {
         busy = true
         product = nil
         cancelled = false
+        expired = false
         discard()
-        defer { busy = false; session = nil }
+        defer { finishBackgroundTask(); busy = false; session = nil }
         let scoped = source.startAccessingSecurityScopedResource()
         defer { if scoped { source.stopAccessingSecurityScopedResource() } }
         let files = FileManager.default
@@ -124,6 +135,14 @@ final class Exporter: ObservableObject {
                 } else {
                     guard allowConversion else { throw ExportError.message("视频超过上限。可开启系统兼容导出") }
                     output = dir.appendingPathComponent("FrameShrink.mp4")
+                    // iOS grants a limited completion window. Never claim continuous
+                    // background processing or keep the screen awake to fake it.
+                    backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "帧度 · 完成视频压缩") { [weak self] in
+                        guard let self else { return }
+                        self.expired = true
+                        self.cancel()
+                        self.finishBackgroundTask()
+                    }
                     try await compressCompatible(input, to: output, cap: cap)
                 }
             }
@@ -136,7 +155,7 @@ final class Exporter: ObservableObject {
             product = ExportFile(url: output)
         } catch {
             discard()
-            status = cancelled ? "已取消" : error.localizedDescription
+            status = expired ? "系统后台时间已用尽，请保持前台重新处理" : (cancelled ? "已取消" : error.localizedDescription)
         }
     }
 
@@ -157,6 +176,14 @@ final class Exporter: ObservableObject {
         }
         encoder.fileLengthLimit = cap - 1
         status = "系统正在本机导出"
+        let observer = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                self?.onExportProgress?(encoder.progress)
+                self?.status = "系统正在本机导出 · \(Int(encoder.progress * 100))%"
+                do { try await Task.sleep(nanoseconds: 500_000_000) } catch { return }
+            }
+        }
+        defer { observer.cancel() }
         try await runSession(encoder, to: output, type: .mp4)
         let result = AVURLAsset(url: output)
         let outVideo = try await result.loadTracks(withMediaType: .video)
@@ -182,6 +209,30 @@ private struct ExportView: View {
     @State private var pitch = false
     @State private var rotation = 90
     @State private var mirror = MirrorAxis.none
+    @StateObject private var trial = DeviceTrial()
+    private enum Input: Hashable { case rate, cap }
+    @FocusState private var editing: Input?
+
+    private func numberField(_ input: Input, text: Binding<String>) -> some View {
+        HStack {
+            TextField(input == .cap ? "8" : "播放倍数，例如 0.5 或 3/2", text: text)
+                .keyboardType(input == .cap ? .decimalPad : .default)
+                .focused($editing, equals: input)
+                .submitLabel(.done)
+                .onSubmit { editing = nil }
+                .accessibilityLabel(input == .cap ? "最终大小上限（MiB）" : "播放倍数")
+            // Keep the control next to the field even when the decimal pad has no Return key.
+            if editing == input {
+                Button { editing = nil } label: {
+                    Text("完成")
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .accessibilityHint("收起键盘")
+            }
+        }
+    }
 
     enum Operation: String, CaseIterable {
         case compress = "指定大小", speed = "仅变速", combined = "压缩并变速", orient = "旋转与镜像"
@@ -206,9 +257,25 @@ private struct ExportView: View {
     var body: some View {
         NavigationStack {
             Form {
+                if trial.ready {
+                    Section("真机测试 · 1080p60 · 128 MiB") {
+                        Text(trial.message)
+                        if trial.running {
+                            Button("停止测试") { trial.stop() }
+                        } else {
+                            Button("开始亮屏与锁屏对照") {
+                                editing = nil
+                                Task { await trial.run() }
+                            }.disabled(model.busy)
+                        }
+                    }
+                }
                 Section("原视频") {
-                    Button(source?.lastPathComponent ?? "选择视频文件") { picking = true }
-                }.disabled(model.busy)
+                    Button(source?.lastPathComponent ?? "选择视频文件") {
+                        editing = nil
+                        picking = true
+                    }
+                }.disabled(model.busy || trial.running)
                 Section("处理目标") {
                     Picker("操作", selection: $operation) {
                         ForEach(Operation.allCases, id: \.self) { Text($0.rawValue).tag($0) }
@@ -223,24 +290,24 @@ private struct ExportView: View {
                         Text("仅修改 MP4/MOV 的显示方向标记。原始画面、音轨、字幕和章节逐字节保留；播放软件需识别方向标记。").font(.footnote)
                     }
                     if operation == .speed || operation == .combined {
-                        TextField("播放倍数，例如 0.5 或 3/2", text: $rate)
+                        numberField(.rate, text: $rate)
                         Text("按源片的播放速度计算。保留全部原始视频帧，AAC 音频跟随变速。").font(.footnote)
                         DisclosureGroup("高级设置") { Toggle("允许音高随倍速变化", isOn: $pitch) }
                     }
-                }.disabled(model.busy)
+                }.disabled(model.busy || trial.running)
                 Section {
                     NavigationLink("监视文件夹 · 自动队列") {
                         FolderWatchView(model:watch, preset:folderPreset)
                     }
                     Link("打开完整本地短片编辑器", destination: URL(string: "https://bcsdl.github.io/FrameShrink/")!)
                     Text("可在此设备的浏览器中选择短片并进行像素旋转、限制帧率或拆分。").font(.footnote)
-                }.disabled(model.busy)
+                }.disabled(model.busy || trial.running)
                 if needsCap {
                     Section("最终大小上限（MiB）") {
-                        TextField("8", text: $cap).keyboardType(.decimalPad)
+                        numberField(.cap, text: $cap)
                         Toggle("允许系统兼容导出", isOn: $allowConversion)
                         Text("达标时保留原码流。兼容导出使用系统 MP4 预设，可能改变音频、色彩及元数据。").font(.footnote)
-                    }.disabled(model.busy)
+                    }.disabled(model.busy || trial.running)
                 }
                 Section {
                     if model.busy {
@@ -248,6 +315,7 @@ private struct ExportView: View {
                         Button("取消") { model.cancel() }
                     } else {
                         Button("开始处理") {
+                            editing = nil
                             guard let source else { return }
                             var bytes: Int64 = 0
                             if needsCap {
@@ -264,20 +332,28 @@ private struct ExportView: View {
                                 edit = .speed(speed, changePitch: pitch, compress: needsCap)
                             }
                             Task { await model.process(source, cap: bytes, allowConversion: allowConversion, edit: edit) }
-                        }.disabled(source == nil)
+                        }.disabled(source == nil || trial.running)
                     }
                     Text(model.status)
                 }
-            }.navigationTitle("帧度")
+            }
+            .scrollDismissesKeyboard(.immediately)
+            .onChange(of: operation) { _ in editing = nil }
+            .onDisappear { editing = nil }
+            .navigationTitle("帧度")
         }
         .task(id:scene) {
             guard scene == .active else { return }
             while !Task.isCancelled {
-                if !model.busy { await watch.tick() }
+                if !model.busy {
+                    trial.refresh()
+                    if !trial.running && !trial.ready { await watch.tick() }
+                }
                 do { try await Task.sleep(nanoseconds:3_000_000_000) } catch { return }
             }
         }
         .onChange(of:scene) { if $0 != .active { watch.stopCurrent() } }
+        .onChange(of:trial.running) { if $0 { watch.stopCurrent() } }
         .onChange(of:model.busy) { if $0 { watch.stopCurrent() } }
         .fileImporter(isPresented: $picking, allowedContentTypes: [.movie, .mpeg4Movie, .quickTimeMovie]) { result in
             if case .success(let url) = result { source = url; model.status = "已选择原片" }
