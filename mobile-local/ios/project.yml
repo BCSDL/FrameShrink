@@ -35,6 +35,17 @@ targets:
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES
+  FrameShrinkUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [UITests]
+    dependencies:
+      - target: FrameShrink
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: FrameShrink
+        SWIFT_VERSION: "5.0"
 schemes:
   FrameShrink:
     build:
@@ -43,3 +54,4 @@ schemes:
     test:
       targets:
         - FrameShrinkTests
+        - FrameShrinkUITests

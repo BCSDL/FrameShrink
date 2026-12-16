@@ -37,7 +37,7 @@ def build(work: Path) -> tuple[list[Path], str]:
     shutil.copy2(ROOT / "LICENSE", work / "LICENSE")
     shutil.copy2(HERE / "project.yml", project)
     # XcodeGen also needs the test target's folders to exist. No media is copied.
-    for name in ("Sources", "Tests", "Fixtures"):
+    for name in ("Sources", "Tests", "UITests", "Fixtures"):
         dest = project / name
         dest.mkdir()
         for path in (HERE / name).glob("*.swift"):

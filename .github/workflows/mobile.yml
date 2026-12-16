@@ -1,9 +1,9 @@
 name: Mobile clients
 on:
   push:
-    paths: ['mobile-local/**', '.github/workflows/mobile.yml']
+    paths: ['mobile-local/**', 'tools/artifact_cleanup.py', '.github/workflows/mobile.yml']
   pull_request:
-    paths: ['mobile-local/**', '.github/workflows/mobile.yml']
+    paths: ['mobile-local/**', 'tools/artifact_cleanup.py', '.github/workflows/mobile.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -26,10 +26,4 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: brew install xcodegen && (command -v ffmpeg || brew install ffmpeg)
-      - run: |
-          bash Fixtures/make-fixtures.sh
-          bash Fixtures/verify-timeline.sh
-          xcodegen generate
-          simulator=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; print(next(d["udid"] for k, devices in json.load(sys.stdin)["devices"].items() if ".iOS-" in k for d in devices if d["name"].startswith("iPhone")))')
-          xcodebuild -project FrameShrink.xcodeproj -scheme FrameShrink -configuration Debug -destination "platform=iOS Simulator,id=$simulator" -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO test
-        working-directory: mobile-local/ios
+      - run: python3 mobile-local/ios/verify.py
