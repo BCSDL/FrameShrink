@@ -97,10 +97,11 @@ def test_cleanup_stays_in_owned_folder(build):
 
 def test_build_and_hardware_attribution():
     assert trial.ROOT == trial.root_for(209)
-    assert trial.summary(sample())["build"] == 209
+    assert trial.summary(sample())["build"] == 210
+    assert trial.root_for(210) == trial.root_for(209)
     assert trial.summary(sample(), build=208)["version"] == "0.2.8"
     with pytest.raises(ValueError):
-        trial.root_for(210)
+        trial.root_for(211)
     rows = sample()
     rows[2].update(encoder="H.264", hardware=False, attempts=2, codedFrames=10800)
     rows[-1].update(event="completed", bytes=trial.LIMIT - 1024, hardware=True, attempts=1,

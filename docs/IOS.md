@@ -1,11 +1,11 @@
 # 帧度 · 在 Windows 上安装 iPhone 和 iPad 版
 
-设备需要 iOS 或 iPadOS 16 及以上。GitHub 提供未签名的 ARM64 真机包，个人签名在本机完成。帧度的脚本不经手 Apple 账户、验证码、证书或设备配对文件。
+设备需要 iOS 或 iPadOS 16 及以上。GitHub 提供未签名的 ARM64 真机包，个人签名在本机完成。登录、验证和证书由 Sidelight 管理。无线助手通过已配对的设备连接读取帧度版本，并在本机检查签名后的应用标识、设备和有效期。
 
 ## 第一次安装
 
 1. 安装 [Sidelight 官方 Windows 版](https://github.com/second-light/Sidelight/releases)。首次连接请用 USB 数据线，解锁手机，核实电脑后在手机上确认信任。若电脑看不到手机，先检查 Apple Devices 和 USB 驱动。Sidelight 可能在配对后自动启用[无线同步](https://github.com/second-light/Sidelight/blob/v1.0.2/docs/without-the-cable.md)。
-2. 打开 [0.2.7 下载页](https://github.com/BCSDL/FrameShrink/releases/tag/v0.2.7)，下载 `FrameShrink-0.2.7-iOS-unsigned.ipa` 和相邻的 `.ipa.sha256`。用 PowerShell 的 `Get-FileHash` 核对 SHA-256，或使用下方助手自动校验。
+2. 打开 [0.2.10 下载页](https://github.com/BCSDL/FrameShrink/releases/tag/v0.2.10)，下载 `FrameShrink-0.2.10-iOS-unsigned.ipa` 和相邻的 `.ipa.sha256`。用 PowerShell 的 `Get-FileHash` 核对 SHA-256，或使用下方助手自动校验。
 3. 点击 Sidelight 中央的 **Drop an app here** 选择 IPA，也可以拖入。核对左上角目标设备、应用名「帧度」、原始标识 `org.frameshrink.mobile` 和版本。在 Sidelight 本机登录自己的 Apple 账户。遇到要求撤销现有证书的提示，先取消，以免影响同一账户下其他应用。
 4. 只安装时保持 **Auto Refresh** 关闭，点击 **Install**。如需自动续签，在点击安装前打开该开关，首次启用可能会让 Sidelight 随 Windows 登录启动。等到 **Finished!** 后在手机上打开帧度。若系统要求，请在设备上核对开发者身份，按 [Apple 开发者模式说明](https://developer.apple.com/documentation/xcode/enabling-developer-mode-on-a-device) 自行操作。
 5. 先用一段短视频试导出，检查文件可播放、画面方向、声音同步和目标体积。原生版监视文件夹需保持应用在前台。确认外部保存的文件可用后再清理测试副本。
@@ -33,7 +33,27 @@
 .\用Sidelight安装帧度.bat --sidelight 'D:\Apps\Sidelight\Sidelight.exe'
 ```
 
-## 0.2.9 测试版的指定大小导出
+## 用命令行通过 Wi-Fi 更新
+
+首次安装完成后，确保电脑和已解锁的设备在同一局域网，并已信任配对。使用 [Sidelight 1.0.2 官方发布页](https://github.com/second-light/Sidelight/releases/tag/v1.0.2)的 `sidelight-cli-windows-x86_64.exe`，保存为 `%LOCALAPPDATA%\Programs\Sidelight-CLI\sidelight-cli.exe`。助手核对本版 CLI 的 SHA-256。需要 Python 3.12、pymobiledevice3 11.77.5 以及 Sidelight 已登录的原账户。
+
+```powershell
+# 从帧度源码根目录运行。若使用其他 Python 环境，请改成对应的解释器路径。
+$py = "$env:LOCALAPPDATA\Programs\Sidelight-CLI\device-tools\Scripts\python.exe"
+# 首次搭建环境时执行下面两行，已安装则跳过
+# py -3.12 -m venv "$env:LOCALAPPDATA\Programs\Sidelight-CLI\device-tools"
+# & $py -m pip install pymobiledevice3==11.77.5
+# 检查设备、包和后台任务标识，不安装
+& $py -B -X utf8 tools/ios_wifi_install.py --check
+# 检查新版本、签名、覆盖安装并回读版本
+& $py -B -X utf8 tools/ios_wifi_install.py
+# 手动重签同一版本，使用已校验的本地包
+& $py -B -X utf8 tools/ios_wifi_install.py --local-only --allow-same-version
+```
+
+若有多台设备，请添加 `--host` 和目标设备的局域网 IP。助手不会开启定时续签。临时签名包用完即回收。个人签名可能改变应用标识，首次 GUI 安装后若只显示「建议保持前台」，可通过上面的同版本重签命令修正后台标识。
+
+## 指定大小导出
 
 手动选择「指定大小」时，已经小于上限的原片会直接复制。超过上限时，默认只重编视频，先扣除原音频、字幕和封装占用，再按实际编码进度调整视频码率。仅当成品达到或超过上限才降低预算重试，最多三轮。无法保留原音轨或原格式时会停止并说明原因。需要变速时，音频跟随变速。高级菜单的「使用系统兼容导出」可能改变音频、视频和元数据。
 
@@ -47,14 +67,27 @@
 .\用Sidelight安装帧度.bat --local-only --signed-bundle org.frameshrink.mobile.XXXXXXXXXX
 ```
 
-### 真机对照测试
+## 音频格式与音轨
 
-使用已配对的单台设备和 Python 3.11 以上版本，需要 pymobiledevice3 11.77.5、FFmpeg 和 ffprobe。脚本校验 180 秒、1080p60 样片的大小及 SHA-256。自动生成样片需要与原测试一致的 FFmpeg 7.1.1 和 NVENC 环境，也可用 `--sample` 指定相同的原片。默认构建号 209，旧版加 `--build 208`。USB 连接时去掉 `--wifi`。
+| 操作 | 0.2.10 iOS 原生版 | 验证范围 |
+| --- | --- | --- |
+| 只压视频，保持声音 | 默认只替换视频轨，保留各条音轨、声道和时间轴。上限容不下时停止。 | iPhone 硬编实测 48 kHz 立体声 AAC-LC，逐包核对见下文。 |
+| MP4 原音轨保留 | AAC、ALAC、FLAC、MP3、Opus 双声道及 AC-3、E-AC-3 5.1 声道 | Mac 上用应用内的 Swift 封装代码替换视频，再用 FFmpeg 逐包比对和解码。 |
+| MOV 原音轨保留 | 双声道 PCM 16、24、32 位整数和 32 位浮点，另测六条独立的 32 位浮点立体声音轨 | 同一套封装测试。六条独立音轨与一条 5.1 音轨分别验证。 |
+| 变速、压缩并变速 | 支持单声道或立体声 AAC，逐轨重新渲染，默认保留音高，可选变调 | 校验采样率、声道数和时长。声音数据会改变。 |
+| 高级菜单的系统兼容导出 | 编码由系统决定，音轨或元数据可能变化 | 需要保留原音频时请关闭此项。 |
+
+封装测试验证音频包内容、时间戳、声道布局、采样率、可用的位深及轨道信息。它不能保证 iOS 能读取或播放每种组合。尤其是 OBS 的 MKV 录屏，原生版目前无法直接处理，MOV 测试只覆盖其中一种音频配置。要直接处理 MKV，或按目标空间自动选择保留主音轨、降低音频码率、按原比例分配空间，请使用桌面版。
+
+## 真机对照测试
+
+使用已配对的单台设备和 Python 3.11 以上版本，需要 pymobiledevice3 11.77.5、FFmpeg 和 ffprobe。脚本校验 180 秒、1080p60 样片的大小及 SHA-256。自动生成样片需要与原测试一致的 FFmpeg 7.1.1 和 NVENC 环境，也可用 `--sample` 指定相同的原片。默认构建号 210，旧版加 `--build 208` 或 `--build 209`。USB 连接时去掉 `--wifi`。
 
 ```powershell
-python -B -X utf8 tools/iphone_trial.py --wifi
+$py = "$env:LOCALAPPDATA\Programs\Sidelight-CLI\device-tools\Scripts\python.exe"
+& $py -B -X utf8 tools/iphone_trial.py --wifi
 # 中途断线后继续传输或读取手机上已有的结果
-python -B -X utf8 tools/iphone_trial.py --wifi --resume
+& $py -B -X utf8 tools/iphone_trial.py --wifi --resume
 ```
 
 在应用中点击「开始亮屏与锁屏对照」。首次保持前台，第二次出现「请锁屏」后再按侧键。脚本会分别记录独立硬编探测、实际导出会话、后台进度和受保护数据状态。两次成品会完整解码，核对每帧播放时间、音频包内容和时间戳，成功回收后仅在终端打印验收记录。若锁屏时 Wi-Fi 断开，可在解锁后继续读取。文件名、大小或完成记录有变时会保留现场。
@@ -62,6 +95,16 @@ python -B -X utf8 tools/iphone_trial.py --wifi --resume
 ## 自行构建
 
 在装有 Xcode 和 XcodeGen 的 Mac 上，从仓库根目录运行 `python3 -B mobile-local/ios/package.py`。也可手动运行 [iOS device IPA](https://github.com/BCSDL/FrameShrink/actions/workflows/ios-device.yml) 并下载该次运行的构建产物。手动运行只生成构建产物。发布新版本时，工作流会向版本匹配的 Release 附加 IPA 和校验文件，保留已有同名附件。GitHub 构建无需 Apple 账户或个人证书。
+
+## 0.2.10 HDR10 锁屏验收
+
+2026-12-16，通过 Wi-Fi 使用 Sidelight CLI 1.0.2 覆盖安装到 iPhone18,2，系统 iOS 27.0.1。在一段 PQ 录屏的基础上制作 600 秒、1920×1200、60 fps、HEVC Main 10、BT.2020/PQ、有限范围的测试片，添加已知的 HDR10 静态元数据，保留 48 kHz 立体声 AAC。以下比较以制成的测试片为准。
+
+开始约 2.24 秒后确认锁屏。手机锁屏后继续工作约 167.50 秒，写出成品和完成记录。实际编码会话确认硬件加速，首轮耗时 169.74 秒，平均 212.09 fps。输入 879,766,327 字节，在 384 MiB 上限下输出 396,803,593 字节（378.42 MiB，98.55%）。计时不含传输和电脑复核。
+
+电脑完整解码，核对 36,000 帧的显示时刻和时长，28,125 个 AAC 包的内容、大小、时间戳和时长一致。片头以及 120、240、360、480 秒和片尾附近核对了母版显示信息及 MaxCLL/MaxFALL（1000/400）。这次覆盖了一条静态 HDR10 样片。其他设备、数小时长片、HDR10+ 和杜比视界不在本轮结论内。
+
+[验收摘要](iphone-0.2.10-hdr-test.json) · [实测包构建](https://github.com/BCSDL/FrameShrink/actions/runs/49927289007) · [iOS 模拟器与浏览器](https://github.com/BCSDL/FrameShrink/actions/runs/49927289187)
 
 ## 0.2.9 真机验收
 

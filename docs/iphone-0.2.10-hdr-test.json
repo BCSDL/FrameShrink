@@ -1,0 +1,202 @@
+{
+  "version": "0.2.10",
+  "build": 210,
+  "date": "2026-12-16",
+  "device": "iPhone18,2",
+  "os": "iOS 27.0.1",
+  "source_commit": "75f4a8ac571242ebbbd2071bd341dac9878a78dd",
+  "unsigned_ipa_sha256": "2434d78d74e11e776ae26c30f22aef818d7380e55bca3f94dd621c388ec9b878",
+  "test": "10-minute clip derived locally from a PQ screen capture, converted to 1920x1200 60 fps HEVC Main 10 limited range. Static HDR10 values added for testing. AAC copied. No original or sample media included.",
+  "transport": "Wi-Fi",
+  "signer": "Sidelight CLI 1.0.2",
+  "hardware_encoder": true,
+  "encoder": "HEVC",
+  "attempts": 1,
+  "screen_locked_at_completion": true,
+  "background_mode": "continued",
+  "last_event": "finished",
+  "seconds": 169.735366,
+  "fps": 212.09486772485587,
+  "realtime": 3.5349144620809314,
+  "cap_bytes": 402653184,
+  "percent": 98.54723835984865,
+  "input_bytes": 879766327,
+  "output_bytes": 396803593,
+  "coded_frames": 36000,
+  "audio_packet_count": 28125,
+  "confirmed_lock_after_start_s": 2.235,
+  "seconds_from_lock_to_completion": 167.502,
+  "max_gap_between_progress_events_s": 1.825,
+  "thermal_states": [
+    0
+  ],
+  "evidence": {
+    "background": {
+      "samples": 342,
+      "first": [
+        [
+          2.711925125,
+          0.014700000174343586
+        ]
+      ],
+      "last": [
+        [
+          167.980071167,
+          0.9850000143051147
+        ]
+      ],
+      "progress_increased": true,
+      "at_end": true,
+      "longest_observed_increase": {
+        "first": [
+          2.711925125,
+          0.014700000174343586
+        ],
+        "attempt": 1,
+        "last": [
+          167.980071167,
+          0.9850000143051147
+        ]
+      },
+      "observed_seconds": 165.268146042
+    },
+    "protectedUnavailable": {
+      "samples": 327,
+      "first": [
+        [
+          12.36202575,
+          0.03361944481730461
+        ]
+      ],
+      "last": [
+        [
+          167.980071167,
+          0.9850000143051147
+        ]
+      ],
+      "progress_increased": true,
+      "at_end": true,
+      "longest_observed_increase": {
+        "first": [
+          12.36202575,
+          0.03361944481730461
+        ],
+        "attempt": 1,
+        "last": [
+          167.980071167,
+          0.9850000143051147
+        ]
+      },
+      "observed_seconds": 155.61804541700002
+    }
+  },
+  "video": {
+    "codec_name": "hevc",
+    "profile": "Main 10",
+    "level": 150,
+    "width": 1920,
+    "height": 1200,
+    "pix_fmt": "yuv420p10le",
+    "avg_frame_rate": "60/1",
+    "color_space": "bt2020nc",
+    "color_range": "tv",
+    "color_primaries": "bt2020",
+    "color_transfer": "smpte2084",
+    "hdr10_static": {
+      "mastering_display": {
+        "red_x": "17/25",
+        "red_y": "8/25",
+        "green_x": "53/200",
+        "green_y": "69/100",
+        "blue_x": "3/20",
+        "blue_y": "3/50",
+        "white_point_x": "3127/10000",
+        "white_point_y": "329/1000",
+        "min_luminance": "1/10000",
+        "max_luminance": "1000"
+      },
+      "content_light": {
+        "max_content": "1000",
+        "max_average": "400"
+      }
+    }
+  },
+  "hdr_seek_checks_seconds": [
+    0,
+    120,
+    240,
+    360,
+    480,
+    599
+  ],
+  "audio": {
+    "codec_name": "aac",
+    "profile": "LC",
+    "sample_rate": "48000",
+    "channels": 2
+  },
+  "verified_full_av_decode": true,
+  "verified_same_input_on_device": true,
+  "checks": {
+    "video": {
+      "codec_name": true,
+      "profile": true,
+      "codec_tag_string": true,
+      "duration_exact": true,
+      "start_exact": true,
+      "nb_frames": true,
+      "bits_per_raw_sample": true,
+      "language": true,
+      "disposition": true,
+      "width": true,
+      "height": true,
+      "sample_aspect_ratio": true,
+      "pix_fmt": true,
+      "color_range": true,
+      "color_space": true,
+      "presentation_sha256": true,
+      "color_transfer": true,
+      "color_primaries": true,
+      "chroma_location": true,
+      "field_order": true,
+      "avg_frame_rate": true,
+      "r_frame_rate": true,
+      "rotation": true,
+      "displaymatrix": true,
+      "decoded_frames": true,
+      "hdr10_static": true,
+      "hdr10_complete": true,
+      "frame_count_verified": true
+    },
+    "audio": {
+      "codec_name": true,
+      "profile": true,
+      "codec_tag_string": true,
+      "duration_exact": true,
+      "start_exact": true,
+      "nb_frames": true,
+      "bits_per_raw_sample": true,
+      "language": true,
+      "disposition": true,
+      "sample_fmt": true,
+      "sample_rate": true,
+      "channels": true,
+      "channel_layout": true,
+      "bits_per_sample": true,
+      "extradata_hash": true,
+      "packet_count_verified": true
+    },
+    "audio_packets": {
+      "count": true,
+      "bytes": true,
+      "size": true,
+      "payload": true,
+      "pts": true,
+      "duration": true,
+      "skip_samples": true,
+      "discard_padding": true
+    }
+  },
+  "temporary_ddi_removed": true,
+  "phone_test_folder_removed": true
+}

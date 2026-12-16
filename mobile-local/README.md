@@ -43,11 +43,11 @@ python -m http.server 8080 --bind 127.0.0.1 --directory ../dist/mobile-local
 
 ## iPhone 和 iPad 原生工程
 
-`ios/` 为 iOS 16+ SwiftUI 工程，使用系统文件选择器和 AVFoundation。已达标时复制原片；用户明确开启兼容导出后用系统最高画质预设、硬字节上限，成功后再测成品大小、尺寸、时长和轨道数。iOS 系统选择实际编码路径。[AVFoundation 文件上限](https://developer.apple.com/documentation/avfoundation/avassetexportsession/filelengthlimit)
+`ios/` 是 iOS 16 及以上的 SwiftUI 工程。0.2.10 在指定大小模式下，原片小于上限时直接复制，否则对支持的 MP4、M4V 和 MOV 使用 VideoToolbox 重编 H.264 或 HEVC 视频，原样带走音轨。无法容纳原音频时会提示提高上限。仅在明确开启兼容导出后才由系统选择导出参数，音频和元数据可能改变。iOS 26 及以上设备显示「可锁屏」后可锁屏继续，文件夹监视仍需前台运行。[音频格式、锁屏条件与真机数据](../docs/IOS.md)
 
 0.2.6 新增仅变速、压缩并变速和旋转镜像。仅变速保留原视频包并改写轨道时间，带 AAC 时使用系统处理音频，默认保持音高。旋转镜像直接更新 MP4、MOV、M4V 的显示矩阵。需要实际改变像素方向、限制帧率或拆分时，可从应用打开本地短片编辑器。
 
-在有 Xcode 的 Mac 上安装 XcodeGen 后，在 `ios` 目录运行 `xcodegen generate` 并打开 `FrameShrink.xcodeproj`。GitHub Actions 在 iPhone 模拟器上运行导出测试。装到真机需选择自己的 Apple 开发者团队。当前直接可用的入口是 Safari 网页版。
+在有 Xcode 的 Mac 上安装 XcodeGen 后，在 `ios` 目录运行 `xcodegen generate` 并打开 `FrameShrink.xcodeproj`。GitHub Actions 在 Mac 上运行封装检查和 iPhone 模拟器测试。在 Windows 上可[下载未签名的真机包](https://github.com/BCSDL/FrameShrink/releases/tag/v0.2.10)，按[安装说明](../docs/IOS.md)在本机签名。也可以用 Safari 打开网页版。
 
 ## 手机控制电脑
 
