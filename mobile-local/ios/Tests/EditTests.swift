@@ -16,9 +16,30 @@ final class EditTests: XCTestCase {
         XCTAssertFalse(a.isEmpty)
         XCTAssertEqual(a.map(\.1), b.map(\.1))
         XCTAssertEqual(a.map(\.0), b.map(\.0))
-        let p = try await samples(input, .video), q = try await samples(url, .video)
-        XCTAssertEqual(p.map(\.0).sorted(), q.map(\.0).sorted())
+        // Compare what plays. Compressed reader timestamps may still include
+        // the B-frame decode offset that the movie edit list trims away.
+        let p = try await displayTimes(input), q = try await displayTimes(url)
+        XCTAssertEqual(p.count, 300)
+        XCTAssertEqual(p.count, q.count)
+        for (before, after) in zip(p, q) { XCTAssertEqual(before, after, accuracy: 0.000001) }
         XCTAssertEqual(p.count, model.encoding?.frames)
+    }
+
+    func displayTimes(_ url: URL) async throws -> [Double] {
+        let asset = AVURLAsset(url: url)
+        let tracks = try await asset.loadTracks(withMediaType: .video)
+        let reader = try AVAssetReader(asset: asset)
+        let output = AVAssetReaderTrackOutput(track: try XCTUnwrap(tracks.first), outputSettings: [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+        ])
+        reader.add(output)
+        XCTAssertTrue(reader.startReading())
+        var times = [Double]()
+        while let frame = output.copyNextSampleBuffer() {
+            if frame.imageBuffer != nil { times.append(frame.outputPresentationTimeStamp.seconds) }
+        }
+        XCTAssertEqual(reader.status, .completed)
+        return times
     }
 
     func fixture(_ name: String) throws -> URL {
@@ -44,7 +65,18 @@ final class EditTests: XCTestCase {
                     CMBlockBufferCopyDataBytes(bytes, atOffset: 0, dataLength: n, destination: $0.baseAddress!)
                 }, noErr)
             }
-            frames.append((sample.presentationTimeStamp.seconds, data))
+            // A single read can contain many contiguous AAC packets. Compare
+            // individual packet payloads and times, independent of chunk layout.
+            var offset = 0
+            for index in 0..<sample.numSamples {
+                let length = CMSampleBufferGetSampleSize(sample, at: index)
+                let timing = try sample.sampleTimingInfo(at: index)
+                let end = offset + length
+                guard end <= n else { throw ExportError.message("无效的样本长度") }
+                frames.append((timing.presentationTimeStamp.seconds, data.subdata(in: offset..<end)))
+                offset = end
+            }
+            XCTAssertEqual(offset, n)
         }
         XCTAssertEqual(reader.status, .completed)
         return frames
