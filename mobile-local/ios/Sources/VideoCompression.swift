@@ -82,18 +82,23 @@ enum VideoCompression {
             ]
         }
 
-        func makeSession(rate: Int, fps: Float) throws -> VTCompressionSession {
+        func makeSession(rate: Int, fps: Float, cpu: Bool) throws -> VTCompressionSession {
             var spec: [String: Any] = [:]
             #if !targetEnvironment(simulator)
             if #available(iOS 17.4, *) {
-                spec[kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder as String] = true
-            }
+                if cpu {
+                    spec[kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder as String] = false
+                } else {
+                    spec[kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder as String] = true
+                }
+            } else if cpu { throw error("此系统无法强制 CPU 软解软编，需要 iOS 17.4 或更高版本") }
             #endif
             var session: VTCompressionSession?
             let attributes = [kCVPixelBufferPixelFormatTypeKey as String: pixels]
             try check(VTCompressionSessionCreate(allocator: nil, width: width, height: height, codecType: subtype,
                 encoderSpecification: spec as CFDictionary, imageBufferAttributes: attributes as CFDictionary,
-                compressedDataAllocator: nil, outputCallback: nil, refcon: nil, compressionSessionOut: &session), "创建原格式编码器")
+                compressedDataAllocator: nil, outputCallback: nil, refcon: nil, compressionSessionOut: &session),
+                cpu ? "该格式不支持 CPU 软编" : "该格式不支持硬件编码或编码器忙，请尝试强制 CPU 软解软编")
             guard let session else { throw error("编码器不可用") }
             do {
                 try check(VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ProfileLevel, value: profile), "保留编码配置")
@@ -216,7 +221,7 @@ enum VideoCompression {
         }
     }
 
-    private static func hardware(_ session: VTCompressionSession) throws -> Bool {
+    private static func hardware(_ session: VTCompressionSession, cpu: Bool) throws -> Bool {
         if #available(iOS 17.4, *) {
             var property: CFTypeRef?
             let code = withUnsafeMutablePointer(to: &property) {
@@ -225,7 +230,9 @@ enum VideoCompression {
             }
             let accelerated = code == noErr && (property as? NSNumber)?.boolValue == true
             #if !targetEnvironment(simulator)
-            guard accelerated else { throw error("设备未确认当前会话启用硬编") }
+            guard code == noErr, property is NSNumber, accelerated != cpu else {
+                throw error(cpu ? "无法确认当前会话使用 CPU 软编" : "该格式不支持已验证的硬编，请选择 CPU 软解软编")
+            }
             #endif
             return accelerated
         }
@@ -234,11 +241,11 @@ enum VideoCompression {
 
     private static func encode(_ asset: AVURLAsset, track: AVAssetTrack, format: Format,
                                to url: URL, budget: Int64, duration: CMTime, fps: Float, scale: CMTimeScale,
-                               pass: Int, progress: @escaping Progress) async throws -> (Int, Bool) {
+                               pass: Int, cpu: Bool, progress: @escaping Progress) async throws -> (Int, Bool) {
         let reader = try AVAssetReader(asset: asset)
-        let lane = AVAssetReaderTrackOutput(track: track, outputSettings: [
-            kCVPixelBufferPixelFormatTypeKey as String: format.pixels
-        ])
+        let decoder = try FrameDecoder(format.description, pixels: format.pixels, cpu: cpu)
+        let lane = AVAssetReaderTrackOutput(track: track, outputSettings: decoder.compressed ? nil : [
+            kCVPixelBufferPixelFormatTypeKey as String: format.pixels])
         lane.alwaysCopiesSampleData = false
         guard reader.canAdd(lane) else { throw error("无法按原色深读取视频") }
         reader.add(lane)
@@ -246,7 +253,7 @@ enum VideoCompression {
         defer { reader.cancelReading() }
         let seconds = duration.seconds
         let rate = max(1, Int(min(Double(Int32.max), Double(budget) * 8 / seconds)))
-        let session = try format.makeSession(rate: rate, fps: fps)
+        let session = try format.makeSession(rate: rate, fps: fps, cpu: cpu)
         defer { VTCompressionSessionInvalidate(session) }
         let sink = try Sink(url, scale: scale)
         defer { if sink.writer.status == .writing { sink.writer.cancelWriting() } }
@@ -256,11 +263,12 @@ enum VideoCompression {
         while true {
             try Task.checkCancellation()
             let hasFrame = try autoreleasepool { () throws -> Bool in
-                guard let sample = lane.copyNextSampleBuffer() else { return false }
-                guard let pixel = sample.imageBuffer, CVPixelBufferGetPixelFormatType(pixel) == format.pixels,
+                guard let sample = try decoder.next(lane) else { return false }
+                let pixel = sample.pixel
+                guard CVPixelBufferGetPixelFormatType(pixel) == format.pixels,
                       CVPixelBufferGetWidth(pixel) == Int(format.width), CVPixelBufferGetHeight(pixel) == Int(format.height)
                 else { throw error("视频解码器改变了像素格式或尺寸") }
-                let time = sample.presentationTimeStamp
+                let time = sample.time
                 if !first.isValid { first = time }
                 let pts = CMTimeSubtract(time, first)
                 guard pts.isNumeric, !previous.isValid || pts > previous else { throw error("源视频帧时间戳异常") }
@@ -296,7 +304,7 @@ enum VideoCompression {
         guard reader.status == .completed, frames > 0 else { throw reader.error ?? error("视频解码未完成") }
         try check(VTCompressionSessionCompleteFrames(session, untilPresentationTimeStamp: .invalid), "排空视频编码器")
         guard try sink.snapshot().0 == frames else { throw error("输入与成品帧数不一致") }
-        let accelerated = try hardware(session)
+        let accelerated = try hardware(session, cpu: cpu)
         try Task.checkCancellation()
         try sink.close(duration)
         await sink.writer.finishWriting()
@@ -304,7 +312,7 @@ enum VideoCompression {
         return (frames, accelerated)
     }
 
-    static func run(_ source: URL, output: URL, cap: Int64, progress: @escaping Progress) async throws -> Result {
+    static func run(_ source: URL, output: URL, cap: Int64, cpu: Bool = false, progress: @escaping Progress) async throws -> Result {
         guard ["mp4", "m4v", "mov"].contains(source.pathExtension.lowercased()) else {
             throw error("原格式压缩目前支持 MP4、M4V 和 MOV")
         }
@@ -333,7 +341,7 @@ enum VideoCompression {
             let video = output.deletingLastPathComponent().appendingPathComponent(UUID().uuidString + ".mp4")
             defer { try? files.removeItem(at: video) }
             let (frames, accelerated) = try await encode(asset, track: track, format: format, to: video, budget: budget,
-                duration: range.duration, fps: fps, scale: scale, pass: pass, progress: progress)
+                duration: range.duration, fps: fps, scale: scale, pass: pass, cpu: cpu, progress: progress)
             try Task.checkCancellation()
             progress(0.985, pass, frames)
             try MovieTimeline.replaceVideo(source, encoded: video, output: output, hdr: format.hdr)

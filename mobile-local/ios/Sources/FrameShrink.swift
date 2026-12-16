@@ -83,7 +83,7 @@ final class Exporter: ObservableObject {
     }
 
     func process(_ source: URL, cap: Int64, allowConversion: Bool, edit: MovieEdit = .none,
-                 manual: Bool = true) async {
+                 manual: Bool = true, audio: AudioPolicy = .copy, cpu: Bool = false) async {
         guard !busy else { return }
         busy = true
         product = nil
@@ -144,6 +144,12 @@ final class Exporter: ObservableObject {
                 compress = withCap
                 guard ["mp4","mov","m4v"].contains(ext) else { throw ExportError.message("本机变速支持 MP4、MOV 和 M4V") }
                 let staged = withCap ? dir.appendingPathComponent("retimed").appendingPathExtension(ext) : sameFormat
+                if cpu {
+                    let sounds = try await AVURLAsset(url: source).loadTracks(withMediaType: .audio)
+                    if !sounds.isEmpty && !CodecSupport.softwareAACOnly {
+                        throw ExportError.message("此设备不能保证变速音轨仅使用 CPU，未开始转码")
+                    }
+                }
                 try await retime(source, to: staged, rate: rate, changePitch: changePitch)
                 input = staged
             }
@@ -156,7 +162,7 @@ final class Exporter: ObservableObject {
                         status = "正在复制原片"
                         try await Task.detached { try FileManager.default.copyItem(at: source, to: sameFormat) }.value
                     } else { try files.moveItem(at: input, to: sameFormat) }
-                } else if allowConversion {
+                } else if allowConversion && ext != "mkv" && !cpu && audio == .copy {
                     output = dir.appendingPathComponent("FrameShrink.mp4")
                     try await compressCompatible(input, to: output, cap: cap)
                 } else {
@@ -166,7 +172,17 @@ final class Exporter: ObservableObject {
                         Task { @MainActor [weak self] in self?.report(fraction, pass, frames) }
                     }
                     let job = Task.detached(priority: .userInitiated) {
-                        try await VideoCompression.run(original, output: destination, cap: cap, progress: progress)
+                        if ext == "mkv" {
+                            return try await MKVBridge.run(original, output: destination, cap: cap,
+                                                           policy: audio, cpu: cpu, progress: progress)
+                        }
+                        let working = try await AudioStrategy.prepareMovie(source: original, folder: dir, cap: cap,
+                                                                          policy: audio, allowSystemAudio: !cpu || CodecSupport.softwareAACOnly)
+                        defer { if working != original { try? FileManager.default.removeItem(at: working) } }
+                        let result = try await VideoCompression.run(working, output: destination,
+                                                                     cap: cap, cpu: cpu, progress: progress)
+                        try AudioStrategy.verifyMovie(destination, source: original, cap: cap, policy: audio)
+                        return result
                     }
                     cancelTimeline = { job.cancel() }
                     defer { cancelTimeline = nil }
@@ -234,6 +250,9 @@ private struct ExportView: View {
     @State private var picking = false
     @State private var cap = "8"
     @State private var allowConversion = false
+    @State private var audio = AudioPolicy.copy
+    @State private var cpu = false
+    @State private var codecSummary = ""
     @State private var operation = Operation.compress
     @State private var rate = "2"
     @State private var pitch = false
@@ -281,7 +300,8 @@ private struct ExportView: View {
         case .orient: kind = "orient"
         }
         return FolderPreset(operation:kind, cap:needsCap ? Int64(capValue * 1048576) : 0,
-                            conversion:allowConversion, speed:factor ?? 1, pitch:pitch, degrees:rotation, mirror:mirror.rawValue)
+                            conversion:allowConversion && !cpu && audio == .copy, speed:factor ?? 1, pitch:pitch,
+                            degrees:rotation, mirror:mirror.rawValue, audioPolicy:audio.rawValue, cpu:cpu)
     }
 
     var body: some View {
@@ -335,10 +355,31 @@ private struct ExportView: View {
                 if needsCap {
                     Section("最终大小上限（MiB）") {
                         numberField(.cap, text: $cap)
-                        Text(operation == .combined ? "先按所选倍速处理音轨，再压缩视频。" : "只调整视频码率，原样保留音轨。已经达标的文件直接复制。").font(.footnote)
-                        DisclosureGroup("高级 · 兼容性") {
-                            Toggle("使用系统兼容导出", isOn: $allowConversion)
-                            Text("仅在主动开启时使用系统 MP4 预设，可能改变音频、色彩和其他元数据。").font(.footnote)
+                        Text(operation == .combined ? "先按所选倍速处理音轨，再压缩视频。" : "支持 MKV、MP4、MOV 和 M4V。小于上限时直接复制。").font(.footnote)
+                        DisclosureGroup("高级 · 音频与兼容性") {
+                            Picker("音频策略", selection: $audio) {
+                                ForEach(AudioPolicy.allCases) { policy in Text(policy.title).tag(policy) }
+                            }
+                            if audio == .auto || audio == .emergency {
+                                Text("单轨应急会删除其余音轨。自动模式在原音频占可用空间 60% 以上时启用应急，35% 及以下复制，其余按原占比分配。").font(.footnote).foregroundColor(.orange)
+                            }
+                            if audio != .copy {
+                                Text("需要降码率时使用 AAC。MKV 转码支持单声道和立体声浮点 PCM，多声道请选择原样复制。").font(.footnote)
+                            }
+                            if !cpu && audio == .copy && source?.pathExtension.lowercased() != "mkv" {
+                                Toggle("使用系统兼容导出", isOn: $allowConversion)
+                                Text("兼容导出由系统选择编解码器，可能改变音频、色彩和其他元数据。").font(.footnote)
+                            }
+                        }
+                        if operation == .compress { Text("音频 · " + audio.title).font(.footnote) }
+                    }.disabled(model.busy || trial.running)
+                }
+                if operation != .orient {
+                    Section("编解码") {
+                        Toggle("强制 CPU 软解软编", isOn: $cpu)
+                        Text(cpu ? "禁用硬件加速。没有对应软件编解码器时停止。" : "缺少视频硬解或硬编时会提示，可手动选择 CPU。原样复制的轨道无需编解码。").font(.footnote)
+                        DisclosureGroup("本机音视频能力") {
+                            Text(codecSummary.isEmpty ? "正在检测…" : codecSummary).font(.footnote)
                         }
                     }.disabled(model.busy || trial.running)
                 }
@@ -364,7 +405,8 @@ private struct ExportView: View {
                                 guard let speed = MovieEdit.rate(rate) else { model.status = "请输入正数倍速"; return }
                                 edit = .speed(speed, changePitch: pitch, compress: needsCap)
                             }
-                            Task { await model.process(source, cap: bytes, allowConversion: allowConversion, edit: edit) }
+                            Task { await model.process(source, cap: bytes, allowConversion: allowConversion, edit: edit,
+                                                       audio: audio, cpu: cpu) }
                         }.disabled(source == nil || trial.running)
                     }
                     Text(model.status)
@@ -374,6 +416,9 @@ private struct ExportView: View {
             .onChange(of: operation) { _ in editing = nil }
             .onDisappear { editing = nil }
             .navigationTitle("帧度")
+            .task {
+                if codecSummary.isEmpty { codecSummary = await Task.detached { CodecSupport.summary() }.value }
+            }
         }
         .task(id:scene) {
             guard scene == .active else { return }
@@ -388,7 +433,8 @@ private struct ExportView: View {
         .onChange(of:scene) { if $0 != .active { watch.stopCurrent() } }
         .onChange(of:trial.running) { if $0 { watch.stopCurrent() } }
         .onChange(of:model.busy) { if $0 { watch.stopCurrent() } }
-        .fileImporter(isPresented: $picking, allowedContentTypes: [.movie, .mpeg4Movie, .quickTimeMovie]) { result in
+        .fileImporter(isPresented: $picking, allowedContentTypes: [.movie, .mpeg4Movie, .quickTimeMovie,
+                        UTType(filenameExtension: "mkv") ?? .data]) { result in
             if case .success(let url) = result { source = url; model.status = "已选择原片" }
         }
         .sheet(item: $model.product, onDismiss: { model.discard() }) { product in

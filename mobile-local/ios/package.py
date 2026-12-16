@@ -40,8 +40,10 @@ def build(work: Path) -> tuple[list[Path], str]:
     for name in ("Sources", "Tests", "UITests", "Fixtures"):
         dest = project / name
         dest.mkdir()
-        for path in (HERE / name).glob("*.swift"):
-            shutil.copy2(path, dest)
+        for path in (HERE / name).iterdir():
+            if path.is_file() and (path.suffix == ".swift" or
+                    (name == "Sources" and path.suffix in {".c", ".h"})):
+                shutil.copy2(path, dest)
     icon(project)
     subprocess.run(["xcodegen", "generate"], check=True, cwd=project)
     subprocess.run([

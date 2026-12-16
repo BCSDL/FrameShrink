@@ -18,13 +18,14 @@ final class DeviceTrial: ObservableObject {
         let bytes: Int
         let cap: Int64
     }
-    private let lockOnly = ProcessInfo.processInfo.arguments.contains("--frameshrink-hdr-trial")
+    private let obs = ProcessInfo.processInfo.arguments.contains("--frameshrink-obs-trial")
+    private var lockOnly: Bool { obs || ProcessInfo.processInfo.arguments.contains("--frameshrink-hdr-trial") }
     var sectionTitle: String { lockOnly ? "真机测试 · HDR 锁屏" : "真机测试 · 1080p60 · 128 MiB" }
     private var root: URL {
         FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent(lockOnly ? "FrameShrink-HDR-210" : "FrameShrink-Trial-209", isDirectory: true)
+            .appendingPathComponent(obs ? "FrameShrink-OBS-211" : (lockOnly ? "FrameShrink-HDR-210" : "FrameShrink-Trial-209"), isDirectory: true)
     }
-    private var clip: URL { root.appendingPathComponent("input.mp4") }
+    private var clip: URL { root.appendingPathComponent(obs ? "input.mkv" : "input.mp4") }
     private var job: Task<Void, Never>?
     private var attempted = false
     private var began = ContinuousClock.now
@@ -161,7 +162,7 @@ final class DeviceTrial: ObservableObject {
     private func export(_ name: String, cap: Int64) async throws -> String {
         phase = name
         let prefix = lockOnly ? "HDR · 锁屏测试" : (name == "lock" ? "第二次 · 请锁屏" : "第一次 · 请保持亮屏")
-        let output = root.appendingPathComponent(name + ".mp4")
+        let output = root.appendingPathComponent(name + "." + clip.pathExtension)
         guard !FileManager.default.fileExists(atPath: output.path) else {
             throw ExportError.message("本次测试输出已存在")
         }
@@ -180,7 +181,7 @@ final class DeviceTrial: ObservableObject {
         try Task.checkCancellation()
         guard let product = worker.product, let result = worker.encoding else {
             log("failed", ["error": worker.status, "elapsed": elapsed, "backgroundMode": worker.backgroundMode])
-            return worker.status
+            throw ExportError.message(worker.status)
         }
         let bytes = try product.url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
         try FileManager.default.moveItem(at: product.url, to: output)

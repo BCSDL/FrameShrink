@@ -1,0 +1,55 @@
+import XCTest
+import AVFoundation
+@testable import FrameShrink
+
+final class AudioStrategyTests: XCTestCase {
+    private typealias Track = AudioStrategy.Track
+
+    func testAutomaticThresholdsAndPreservedPrimary() throws {
+        let tracks = [Track(bytes: 30, isDefault: false), Track(bytes: 12, isDefault: true)]
+        func auto(_ available: Int64) throws -> AudioStrategy.Plan {
+            try AudioStrategy.plan(tracks, fileBytes: 230, overhead: 10, cap: available + 11, policy: .auto)
+        }
+        XCTAssertEqual(try auto(120).actions, [.copy, .copy])  // 35%
+        XCTAssertEqual(try auto(119).policy, .proportional)
+        XCTAssertEqual(try auto(71).policy, .proportional)
+        XCTAssertEqual(try auto(70).actions, [.drop, .encode(10)])  // 60%
+        XCTAssertEqual(try auto(70).budget, 10)
+        XCTAssertEqual(try auto(100).actions, [.encode(12), .encode(5)])
+    }
+
+    func testHighChannelCopyAndDisallowedSystemEncoder() throws {
+        let tracks = Array(repeating: Track(bytes: 2_000_000_000, isDefault: false), count: 6)
+        let source: Int64 = 32_000_000_000, limit: Int64 = 21_000_000_000
+        let copy = try AudioStrategy.plan(tracks, fileBytes: source, overhead: 1000, cap: limit,
+                                          policy: .copy, allowSystemAudio: false)
+        XCTAssertEqual(copy.actions, Array(repeating: .copy, count: 6))
+        let proportional = try AudioStrategy.plan(tracks, fileBytes: source, overhead: 1000, cap: limit,
+                                                  policy: .auto)
+        XCTAssertEqual(proportional.policy, .proportional)
+        XCTAssertEqual(proportional.budget, 7_874_999_624)
+        XCTAssertThrowsError(try AudioStrategy.plan(tracks, fileBytes: source, overhead: 1000, cap: limit,
+                                                    policy: .auto, allowSystemAudio: false))
+        XCTAssertThrowsError(try AudioStrategy.bitrates(budget: 1_000_000, seconds: 4, sampleRate: 48000, channels: 8))
+        XCTAssertThrowsError(try AudioStrategy.bitrates(budget: 120, seconds: 4, sampleRate: 48000, channels: 2))
+    }
+
+    func testMovieAACBudgetAndClock() async throws {
+        let clip = try XCTUnwrap(Bundle(for: type(of: self)).url(forResource: "strict", withExtension: "mp4"))
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let original = try MovieTimeline.audioIndex(clip)
+        XCTAssertEqual(original.count, 1)
+        let limit = Int64(320_000)
+        let result = try await AudioStrategy.prepareMovie(source: clip, folder: folder, cap: limit, policy: .emergency)
+        XCTAssertNotEqual(result, clip)
+        let final = try MovieTimeline.audioIndex(result)
+        XCTAssertEqual(original.map(\.id), final.map(\.id))
+        XCTAssertLessThan(try XCTUnwrap(final.first).bytes, try XCTUnwrap(original.first).bytes)
+        try AudioStrategy.verifyMovie(result, source: clip, cap: limit, policy: .emergency)
+        let tracks = try await AVURLAsset(url: result).loadTracks(withMediaType: .video)
+        let frames = try await XCTUnwrap(tracks.first).load(.nominalFrameRate)
+        XCTAssertEqual(frames, 60, accuracy: 0.01)
+    }
+}

@@ -382,6 +382,101 @@ enum MovieTimeline {
         return result
     }
 
+    // Count actual compressed samples, including variable-rate audio and
+    // multi-channel PCM. EstimatedDataRate is not a reliable byte budget.
+    static func audioIndex(_ source: URL) throws -> [(id: Int32, bytes: Int64, enabled: Bool)] {
+        let file = try FilmIndex(source)
+        var entries: [(Int32, Int64, Bool)] = []
+        var ids = Set<Int32>()
+        for track in file.movie.all("trak") {
+            let header = try track.one("tkhd"), id = try header.id()
+            guard ids.insert(id).inserted else { throw badIndex() }
+            guard try track.one("mdia").one("hdlr").data.name(8) == "soun" else { continue }
+            let size = try MediaChunks(track, file: file).bytes
+            guard size <= file.size, let count = Int64(exactly: size) else { throw badIndex() }
+            entries.append((id, count, try header.data.word(0) & 1 != 0))
+        }
+        return entries
+    }
+
+    // The video will be encoded in a separate pass. Compact the intermediate
+    // movie so discarded PCM does not consume the next pass's byte budget.
+    static func replaceMovieAudio(_ source: URL, output: URL, replacements: [Int32: URL],
+                                  dropping: Set<Int32>) throws {
+        let input = try FilmIndex(source)
+        _ = try videoTrack(input)
+        guard let brand = input.fileType, dropping.isDisjoint(with: replacements.keys) else { throw badIndex() }
+        let movie = input.movie, scale = try movie.one("mvhd").timescale()
+        var discard = [Atom](), copy = [MediaChunks](), converted = [(Atom, URL, UInt64)]()
+        var changed = Set<Int32>()
+        for track in movie.all("trak") {
+            let tk = try track.one("tkhd"), id = try tk.id()
+            if dropping.contains(id) || replacements[id] != nil {
+                guard try track.one("mdia").one("hdlr").data.name(8) == "soun",
+                      changed.insert(id).inserted else { throw badIndex() }
+                if let url = replacements[id] {
+                    let w = try tk.width()
+                    try editList(track, movie: 1, media: 1)
+                    converted.append((track, url, try tk.data.word(12 + 2*w, w)))
+                } else {
+                    discard.append(track)
+                    continue
+                }
+            } else {
+                copy.append(try MediaChunks(track, file: input))
+            }
+            // Do not silently leave a dangling reference from a retained track.
+            if !dropping.isEmpty {
+                for ref in track.all("tref") {
+                    var pos = 0
+                    while pos < ref.data.count {
+                        let length = Int(try ref.data.word(pos))
+                        guard length >= 12, length % 4 == 0, length <= ref.data.count - pos else { throw badIndex() }
+                        for offset in stride(from: pos + 8, to: pos + length, by: 4) {
+                            let linked = Int32(bitPattern: UInt32(try ref.data.word(offset)))
+                            guard !dropping.contains(linked) else {
+                                throw ExportError.message("其他轨道引用了要移除的音轨，请选择保留全部音轨")
+                            }
+                        }
+                        pos += length
+                    }
+                }
+            }
+        }
+        guard changed == dropping.union(replacements.keys) else { throw badIndex() }
+        movie.children?.removeAll { child in discard.contains { $0 === child } }
+        let src = try FileHandle(forReadingFrom: source)
+        defer { try? src.close() }
+        var reader = ChunkReader(src, size: input.size)
+        try Data().write(to: output, options: .withoutOverwriting)
+        var committed = false
+        defer { if !committed { try? FileManager.default.removeItem(at: output) } }
+        let out = try FileHandle(forUpdating: output)
+        defer { try? out.close() }
+        try reader.copy([brand], into: out)
+        var mdat = Data(repeating: 0, count: 16)
+        try mdat.put(1, at: 0)
+        mdat.replaceSubrange(4..<8, with: "mdat".utf8)
+        var length: UInt64 = 16
+        for chunks in copy {
+            guard length - 16 <= input.size, chunks.bytes <= input.size - (length - 16) else { throw badIndex() }
+            length += chunks.bytes
+        }
+        try mdat.put(length, at: 8, width: 8)
+        try out.write(contentsOf: mdat)
+        for chunks in copy {
+            try chunks.relocate(to: out.offset())
+            try reader.copy(chunks.ranges, into: out)
+        }
+        for (track, url, duration) in converted {
+            try replaceAudio(track, from: url, in: out, clock: scale, target: duration)
+        }
+        try out.write(contentsOf: movie.encoded())
+        try out.synchronize()
+        try Task.checkCancellation()
+        committed = true
+    }
+
     // VisualSampleEntry is 86 bytes including its header. Keep the encoder's
     // bitstream configuration and bitrate. Derive all display metadata from
     // the source, including the absence of a colour or pixel-aspect tag.

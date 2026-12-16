@@ -11,6 +11,8 @@ struct FolderPreset: Codable, Equatable {
     var pitch: Bool
     var degrees: Int
     var mirror: String
+    var audioPolicy: String? = nil
+    var cpu: Bool? = nil
 
     var edit: MovieEdit {
         switch operation {
@@ -78,7 +80,7 @@ private func resolve(_ data: Data) throws -> URL {
     return url
 }
 
-private let movieExtensions: Set<String> = ["mp4","mov","m4v"]
+private let movieExtensions: Set<String> = ["mp4","mov","m4v","mkv"]
 private let mediaKeys: Set<URLResourceKey> = [.fileSizeKey,.contentModificationDateKey,.creationDateKey,.isRegularFileKey,.isSymbolicLinkKey]
 
 private func stamp(_ url: URL) throws -> FileStamp? {
@@ -328,12 +330,16 @@ final class FolderWatch: ObservableObject {
                 }
             }.value
             try valid(token)
-            let videoTracks = try await AVURLAsset(url:local).loadTracks(withMediaType:.video)
-            guard !videoTracks.isEmpty else {
-                throw ExportError.message("无法读取完整的视频轨道")
+            if local.pathExtension.lowercased() != "mkv" {
+                let videoTracks = try await AVURLAsset(url:local).loadTracks(withMediaType:.video)
+                guard !videoTracks.isEmpty else {
+                    throw ExportError.message("无法读取完整的视频轨道")
+                }
             }
             await encoder.process(local, cap:rule.preset.cap, allowConversion:rule.preset.conversion,
-                                  edit:rule.preset.edit, manual: false)
+                                  edit:rule.preset.edit, manual: false,
+                                  audio:AudioPolicy(rawValue: rule.preset.audioPolicy ?? "") ?? .copy,
+                                  cpu:rule.preset.cpu ?? false)
             try valid(token)
             guard let product = encoder.product?.url else { throw ExportError.message(encoder.status) }
             let digest = try await Task.detached { try checksum(product) }.value
@@ -424,7 +430,7 @@ struct FolderWatchView: View {
                 if output == .custom {
                     Button(custom?.lastPathComponent ?? "选择成品文件夹") { pickOutput = true; picking = true }
                 }
-                Text("首次启用跳过目录中已有的文件。应用在前台时检查新增的 MP4、MOV 和 M4V，大小和修改时间稳定 30 秒后逐个处理。回到前台后继续检查。").font(.footnote)
+                Text("首次启用跳过目录中已有的文件。应用在前台时检查新增的 MKV、MP4、MOV 和 M4V，大小和修改时间稳定 30 秒后逐个处理。MKV 仅支持指定大小。").font(.footnote)
             }
             Section("自动处理预设") {
                 if model.enabled { Text("已保存：" + model.presetLabel) }
