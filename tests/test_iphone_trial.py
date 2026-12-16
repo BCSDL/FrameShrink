@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -73,7 +74,9 @@ def test_cleanup_stays_in_owned_folder(build):
 
 
 def test_build_and_hardware_attribution():
-    assert trial.ROOT == trial.root_for(208)
+    assert trial.ROOT == trial.root_for(209)
+    assert trial.summary(sample())["build"] == 209
+    assert trial.summary(sample(), build=208)["version"] == "0.2.8"
     with pytest.raises(ValueError):
         trial.root_for(210)
     rows = sample()
@@ -90,6 +93,57 @@ def test_build_and_hardware_attribution():
     assert report["lock"]["completed_with_protected_data_unavailable"]
     assert report["lock"]["remaining_bytes"] == 1024
     assert report["lock"]["evidence"]["protectedUnavailable"]["observed_seconds"] == 4
+
+
+def test_wifi_is_explicit_and_usb_never_pairs(monkeypatch):
+    usbmux = SimpleNamespace(list_devices=AsyncMock(return_value=[SimpleNamespace(connection_type="USB", serial="one")]))
+    lockdown = SimpleNamespace(create_using_mobdev2=AsyncMock(), create_using_usbmux=AsyncMock())
+    monkeypatch.setitem(sys.modules, "pymobiledevice3", SimpleNamespace(usbmux=usbmux))
+    monkeypatch.setitem(sys.modules, "pymobiledevice3.lockdown", lockdown)
+    asyncio.run(trial._device(False))
+    lockdown.create_using_usbmux.assert_awaited_once_with(serial="one", connection_type="USB", autopair=False)
+    lockdown.create_using_mobdev2.assert_not_called()
+    asyncio.run(trial._device(True))
+    lockdown.create_using_mobdev2.assert_awaited_once_with(timeout=5)
+    usbmux.list_devices.assert_awaited_once()
+
+
+def test_interrupted_push_resumes_only_after_matching_the_prefix(tmp_path, monkeypatch):
+    clip = tmp_path / "源样片.mp4"
+    clip.write_bytes(b"abcdef")
+    monkeypatch.setattr(trial, "SIZE", 6)
+    monkeypatch.setattr(trial, "SHA", hashlib.sha256(b"abcdef").hexdigest())
+    args = SimpleNamespace(sample=clip, resume=False)
+    root = trial.root_for(209)
+    files = SimpleNamespace(exists=AsyncMock(return_value=False), makedirs=AsyncMock(),
+                            push=AsyncMock(side_effect=ConnectionResetError), rename=AsyncMock(),
+                            listdir=AsyncMock(return_value=["input.part"]), fopen=AsyncMock(return_value=9),
+                            fread=AsyncMock(return_value=b"bad"), fwrite=AsyncMock(), fclose=AsyncMock())
+    with pytest.raises(ConnectionResetError):
+        asyncio.run(trial._prepare(files, tmp_path, args, root))
+    files.push.assert_awaited_once_with(str(clip), root + "/input.part", progress_bar=False)
+    files.rename.assert_not_called()
+    args.resume = True
+    files.exists.return_value = True
+    files.stat = AsyncMock(side_effect=[{"st_ifmt": "S_IFREG", "st_size": n} for n in (3, 3, 6)])
+    with pytest.raises(ValueError, match="不一致"):
+        asyncio.run(trial._prepare(files, tmp_path, args, root))
+    files.fwrite.assert_not_called()
+    files.fclose.assert_awaited_once_with(9)
+    files.fread.return_value = b"abc"
+    assert asyncio.run(trial._prepare(files, tmp_path, args, root)) == clip
+    files.fwrite.assert_awaited_once_with(9, b"def")
+    files.rename.assert_awaited_once_with(root + "/input.part", root + "/input.mp4")
+    files.push.assert_awaited_once()
+
+
+def test_resume_waits_for_existing_trial_without_reupload(tmp_path):
+    files = SimpleNamespace(exists=AsyncMock(return_value=True), listdir=AsyncMock(return_value=["input.mp4", "events.jsonl"]))
+    args = SimpleNamespace(sample=None, resume=True)
+    assert asyncio.run(trial._prepare(files, tmp_path, args, trial.ROOT)) is None
+    files.listdir.return_value = ["input.part", "unknown"]
+    with pytest.raises(ValueError):
+        asyncio.run(trial._prepare(files, tmp_path, args, trial.ROOT))
 
 
 def test_lock_samples_must_not_span_resume_or_another_attempt():
@@ -146,6 +200,10 @@ def test_real_remux_and_changed_audio_and_rotation(media):
     audit = trial.audit_pair(source, output)
     assert audit["strict_match"] and audit["verified_full_av_decode"]
     assert audit["output"]["video"]["decoded_frames"] == 30
+    assert audit["checks"]["video"]["presentation_sha256"]
+    clock = work / "时间轴.mp4"
+    transcode("-itsscale", "2", "-i", source, "-c", "copy", clock)
+    assert not trial.audit_pair(source, clock)["checks"]["video"]["presentation_sha256"]
     assert audit["source"]["audio_packets"]["count"] > 20
     changed = work / "修改.mp4"
     transcode("-display_rotation", "90", "-i", source, "-c:v", "copy", "-c:a", "aac",

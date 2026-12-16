@@ -33,6 +33,32 @@
 .\用Sidelight安装帧度.bat --sidelight 'D:\Apps\Sidelight\Sidelight.exe'
 ```
 
+## 0.2.9 测试版的指定大小导出
+
+手动选择「指定大小」时，已经小于上限的原片会直接复制。超过上限时，默认只重编视频，先扣除原音频、字幕和封装占用，再按实际编码进度调整视频码率。仅当成品达到或超过上限才降低预算重试，最多三轮。无法保留原音轨或原格式时会停止并说明原因。需要变速时，音频跟随变速。高级菜单的「使用系统兼容导出」可能改变音频、视频和元数据。
+
+默认路径适用于应用能安全重封装的单视频轨、非分片 MP4、M4V 和 MOV。支持常见 H.264 和 HEVC 配置。加密、外部引用、复杂编辑列表、部分 HDR 扩展和多种视频配置混用的素材可能被拒绝。视频有损重编码会改变压缩数据、帧间预测和关键帧分布。
+
+在 iOS 26 及以上手动开始压缩后，等到界面显示「可锁屏」再锁屏。这表示系统已启动[持续后台任务](https://developer.apple.com/documentation/backgroundtasks/performing-long-running-tasks-on-ios-and-ipados)。如果显示「建议保持前台」，请保持亮屏。系统资源不足、用户取消或强制关闭应用仍可能中断任务。完成后解锁，回到帧度选择保存位置。监视文件夹仍在前台检查。
+
+有些个人签名工具会改变应用标识。若已安装的帧度使用带十位后缀的标识，请将以下示例替换成签名后的完整标识。助手仅在本机调整后台任务标识，校验临时副本后再打开 Sidelight。安装或取消后按回车清理副本。不要将个人副本放到公开仓库。
+
+```powershell
+.\用Sidelight安装帧度.bat --local-only --signed-bundle org.frameshrink.mobile.XXXXXXXXXX
+```
+
+### 真机对照测试
+
+使用已配对的单台设备和 Python 3.11 以上版本，需要 pymobiledevice3 11.77.5、FFmpeg 和 ffprobe。脚本校验 180 秒、1080p60 样片的大小及 SHA-256。自动生成样片需要与原测试一致的 FFmpeg 7.1.1 和 NVENC 环境，也可用 `--sample` 指定相同的原片。默认构建号 209，旧版加 `--build 208`。USB 连接时去掉 `--wifi`。
+
+```powershell
+python -B -X utf8 tools/iphone_trial.py --wifi
+# 中途断线后继续传输或读取手机上已有的结果
+python -B -X utf8 tools/iphone_trial.py --wifi --resume
+```
+
+在应用中点击「开始亮屏与锁屏对照」。首次保持前台，第二次出现「请锁屏」后再按侧键。脚本会分别记录独立硬编探测、实际导出会话、后台进度和受保护数据状态。两次成品会完整解码，核对每帧播放时间、音频包内容和时间戳，成功回收后仅在终端打印验收记录。若锁屏时 Wi-Fi 断开，可在解锁后继续读取。文件名、大小或完成记录有变时会保留现场。
+
 ## 自行构建
 
 在装有 Xcode 和 XcodeGen 的 Mac 上，从仓库根目录运行 `python3 -B mobile-local/ios/package.py`。也可手动运行 [iOS device IPA](https://github.com/BCSDL/FrameShrink/actions/workflows/ios-device.yml) 并下载该次运行的构建产物。手动运行只生成构建产物。发布新版本时，工作流会向版本匹配的 Release 附加 IPA 和校验文件，保留已有同名附件。GitHub 构建无需 Apple 账户或个人证书。

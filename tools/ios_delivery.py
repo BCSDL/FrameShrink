@@ -1,13 +1,16 @@
 """Retrieve a verified, unsigned FrameShrink device IPA. No Apple credentials are used."""
 from __future__ import annotations
 
+from copy import copy
 import hashlib
 import json
 from pathlib import Path
+import plistlib
 import re
 import sys
 from urllib.error import URLError
 from urllib.request import Request, urlopen
+from zipfile import ZipFile
 
 from tools import artifact_cleanup as cleanup
 
@@ -75,6 +78,37 @@ def _inspect(ipa, version):
     if check.stat().st_size > 512 or check.read_text(encoding="ascii").splitlines() != [f"{digest}  {ipa.name}"]:
         raise ValueError("IPA 校验文件中的指纹或文件名不符")
     return digest
+
+
+def prepare_background_export(ipa: Path, folder: Path, signed_bundle: str) -> Path:
+    """Prepare a disposable local copy when the signer changes the bundle ID.
+
+    The public package, receipt and executable stay untouched. Sidelight still
+    signs the original bundle, but the scheduler sees its post-signing name.
+    """
+    if not re.fullmatch(r"org\.frameshrink\.mobile\.[A-Za-z0-9]{10}", signed_bundle):
+        raise ValueError("请输入已安装帧度的完整应用标识，不要输入 Apple 账户或密码。")
+    version = verify_ipa(ipa)["version"]
+    _inspect(ipa, version)
+    result = folder / f"FrameShrink-{version}-trial.ipa"
+    key = "Payload/FrameShrink.app/Info.plist"
+    with ZipFile(ipa) as original:
+        info = plistlib.loads(original.read(key))
+        if ("processing" not in info.get("UIBackgroundModes", []) or
+                info.get("BGTaskSchedulerPermittedIdentifiers") != ["org.frameshrink.mobile.export"]):
+            raise ValueError("此安装包未启用帧度后台导出。")
+        info["BGTaskSchedulerPermittedIdentifiers"] = [signed_bundle + ".export", signed_bundle + ".*"]
+        with ZipFile(result, "x") as output:
+            for entry in original.infolist():
+                payload = (plistlib.dumps(info, fmt=plistlib.FMT_BINARY)
+                           if entry.filename == key else original.read(entry))
+                output.writestr(copy(entry), payload)
+        with ZipFile(result) as check:
+            if (check.namelist() != original.namelist() or plistlib.loads(check.read(key)) != info or
+                    any(check.read(f) != original.read(f) for f in original.namelist() if f != key)):
+                raise ValueError("本机临时安装包校验失败")
+    verify_ipa(result, version)
+    return result
 
 
 def _local():

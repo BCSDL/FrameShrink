@@ -1,8 +1,9 @@
-"""Measure a manual, cabled FrameShrink comparison. Never install, pair, or unlock.
+"""Measure a FrameShrink comparison over USB or paired Wi-Fi. Never install, pair, or unlock.
 
 Requires Python 3.11+, FFmpeg / ffprobe 7.1.1 with the original NVENC configuration
 or --sample pointing at the identical fixture, and pymobiledevice3 11.77.5.
-Use --build 209 for the new trial. audit_pair(source, output) works offline.
+Use --wifi for the first paired device discovered on the network, --build 208 for
+the older trial. audit_pair(source, output) works offline.
 """
 import argparse
 import asyncio
@@ -24,6 +25,7 @@ from tools.artifact_cleanup import scratch
 
 
 VERSIONS = {208: "0.2.8", 209: "0.2.9"}
+CURRENT = 209
 
 
 def root_for(build):
@@ -32,7 +34,7 @@ def root_for(build):
     return f"/Library/Caches/FrameShrink-Trial-{build}"
 
 
-ROOT = root_for(208)
+ROOT = root_for(CURRENT)
 SHA = "52017d6d418bb74004d27639a094e5ece9af249af852709541e201720fa49912"
 SIZE = 363097953
 LIMIT = 128 * 1048576
@@ -59,17 +61,24 @@ def fixture(work, original):
     return clip
 
 
-@asynccontextmanager
-async def connect(build=208):
-    version = VERSIONS[build]
+async def _device(wifi):
+    if wifi:
+        from pymobiledevice3.lockdown import create_using_mobdev2
+        return await create_using_mobdev2(timeout=5)
     from pymobiledevice3 import usbmux
     from pymobiledevice3.lockdown import create_using_usbmux
-    from pymobiledevice3.services.installation_proxy import InstallationProxyService
-    from pymobiledevice3.services.house_arrest import HouseArrestService
     usb = [d for d in await usbmux.list_devices() if d.connection_type == "USB"]
     if len(usb) != 1:
         raise RuntimeError("请只连接一台目标 iPhone 或 iPad。")
-    async with await create_using_usbmux(serial=usb[0].serial, connection_type="USB", autopair=False) as ld:
+    return await create_using_usbmux(serial=usb[0].serial, connection_type="USB", autopair=False)
+
+
+@asynccontextmanager
+async def connect(build=CURRENT, *, wifi=False):
+    version = VERSIONS[build]
+    from pymobiledevice3.services.installation_proxy import InstallationProxyService
+    from pymobiledevice3.services.house_arrest import HouseArrestService
+    async with await _device(wifi) as ld:
         if not ld.paired:
             raise RuntimeError("请先在本机完成信任配对。")
         async with InstallationProxyService(ld) as service:
@@ -109,7 +118,7 @@ def _evidence(section, end, key):
             "observed_seconds": longest["last"][0] - longest["first"][0] if longest else 0}
 
 
-def summary(rows, *, build=208):
+def summary(rows, *, build=CURRENT):
     verified, = [row for row in rows if row["event"] == "verified"]
     if (verified["sha256"], verified["bytes"], verified["cap"]) != (SHA, SIZE, LIMIT):
         raise ValueError("手机读到的样片或大小上限不符")
@@ -151,6 +160,7 @@ def summary(rows, *, build=208):
 COMMON = ("codec_name", "profile", "codec_tag_string", "duration_exact", "start_exact",
           "nb_frames", "bits_per_raw_sample", "language", "disposition")
 VIDEO = COMMON + ("width", "height", "sample_aspect_ratio", "pix_fmt", "color_range", "color_space",
+                  "presentation_sha256",
                   "color_transfer", "color_primaries", "chroma_location", "field_order",
                   "avg_frame_rate", "r_frame_rate", "rotation", "displaymatrix", "decoded_frames")
 AUDIO = COMMON + ("sample_fmt", "sample_rate", "channels", "channel_layout", "bits_per_sample", "extradata_hash")
@@ -213,8 +223,23 @@ def _full_decode(path):
     return int(stats["frame"])
 
 
+def _presentation_digest(path, time_base):
+    """Compare display order, including B-frames and variable frame durations."""
+    info = json.loads(subprocess.check_output([
+        "ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts,duration",
+        "-of", "json", path
+    ], timeout=120))
+    ordered = sorted((int(pkt["pts"]), int(pkt["duration"])) for pkt in info["packets"])
+    if not ordered:
+        raise ValueError("视频轨缺少时间戳")
+    digest = hashlib.sha256()
+    for pts, duration in ordered:
+        digest.update(f"{pts * time_base},{duration * time_base}\n".encode("ascii"))
+    return digest.hexdigest()
+
+
 def _media(path: Path) -> dict:
-    fields = ("codec_type,codec_name,profile,codec_tag_string,duration_ts,duration,start_pts,time_base,"
+    fields = ("codec_type,codec_name,profile,level,codec_tag_string,duration_ts,duration,start_pts,time_base,"
               "avg_frame_rate,r_frame_rate,nb_frames,width,height,pix_fmt,color_range,color_space,color_transfer,"
               "color_primaries,chroma_location,field_order,sample_aspect_ratio,bit_rate,bits_per_raw_sample,"
               "sample_fmt,sample_rate,channels,channel_layout,bits_per_sample,extradata_hash")
@@ -237,6 +262,7 @@ def _media(path: Path) -> dict:
     video["rotation"] = int(transform.get("rotation", video.get("tags", {}).get("rotate", 0))) % 360
     video["displaymatrix"] = transform.get("displaymatrix")
     video.pop("extradata_hash", None)  # Video is re-encoded. Decoder initialization data may change.
+    video["presentation_sha256"] = _presentation_digest(path, Fraction(video["time_base"]))
     packets = _audio_packets(path, Fraction(audio["time_base"]))
     video["decoded_frames"] = _full_decode(path)
     with path.open("rb") as stream:
@@ -264,7 +290,7 @@ def audit_pair(source: Path, output: Path) -> dict:
     return _compare_media(_media(source), _media(output))
 
 
-async def collect(files, work, data, source=None, *, build=208):
+async def collect(files, work, data, source=None, *, build=CURRENT):
     rows = [json.loads(s) for s in data.splitlines()]
     report = summary(rows, build=build)
     root = root_for(build)
@@ -310,26 +336,54 @@ async def reclaim(files, report, data):
         await files.rm_single(root)
 
 
+async def _resume_part(files, part, clip):
+    info = await files.stat(part)
+    remaining = int(info["st_size"])
+    if info["st_ifmt"] != "S_IFREG" or not 0 <= remaining <= SIZE:
+        raise ValueError("未完成的样片文件异常，已保留现场")
+    # Read back the existing prefix before continuing at the same offset.
+    handle = await files.fopen(part, "r+")
+    try:
+        with clip.open("rb") as stream:
+            while remaining:
+                chunk = stream.read(min(remaining, 4 * 1024 * 1024))
+                if not chunk or await files.fread(handle, len(chunk)) != chunk:
+                    raise ValueError("手机上的部分样片与原片不一致，已保留现场")
+                remaining -= len(chunk)
+            while chunk := stream.read(4 * 1024 * 1024):
+                await files.fwrite(handle, chunk)
+    finally:
+        await files.fclose(handle)
+
+
+async def _prepare(files, work, args, root):
+    exists = await files.exists(root)
+    if exists and not args.resume:
+        raise RuntimeError("检测到已有任务，使用 --resume 继续读取。")
+    names = set(await files.listdir(root)) if exists else set()
+    if "input.mp4" in names:
+        return args.sample  # Already published. Never restart a running trial.
+    if names - {"input.part"}:
+        raise ValueError("测试目录内容异常，已保留现场")
+    clip = fixture(work, args.sample)
+    if not exists:
+        await files.makedirs(root)
+    part = root + "/input.part"
+    if "input.part" in names:
+        await _resume_part(files, part, clip)
+    else:
+        await files.push(str(clip), part, progress_bar=False)
+    if int((await files.stat(part))["st_size"]) != SIZE:
+        raise ValueError("样片传输不完整，可使用 --resume 续传")
+    await files.rename(part, root + "/input.mp4")
+    return clip
+
+
 async def compare(work, args):
     root = root_for(args.build)
-    clip = args.sample
-    async with connect(args.build) as files:
-        if not args.resume:
-            if await files.exists(root):
-                raise RuntimeError("检测到已有任务，使用 --resume 继续读取。")
-            clip = fixture(work, args.sample)
-            await files.makedirs(root)
-            try:
-                await files.push(str(clip), root + "/input.part", progress_bar=False)
-                if int((await files.stat(root + "/input.part"))["st_size"]) != SIZE:
-                    raise ValueError("样片传输不完整")
-                await files.rename(root + "/input.part", root + "/input.mp4")
-            except BaseException:
-                if await files.listdir(root) == ["input.part"]:
-                    await files.rm_single(root + "/input.part")
-                if not await files.listdir(root):
-                    await files.rm_single(root)
-                raise
+    async with connect(args.build, wifi=args.wifi) as files:
+        async with asyncio.timeout(600):
+            clip = await _prepare(files, work, args, root)
         print("请在帧度内点击「开始亮屏与锁屏对照」，第二次显示「请锁屏」后再锁屏。", flush=True)
         until = time.monotonic() + 600
         previous = None
@@ -356,7 +410,13 @@ async def compare(work, args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sample", type=Path)
-    parser.add_argument("--resume", action="store_true")
-    parser.add_argument("--build", type=int, choices=VERSIONS, default=208)
+    parser.add_argument("--resume", action="store_true", help="续传未完成样片或继续读取已有测试")
+    parser.add_argument("--wifi", action="store_true", help="使用局域网发现的首台已配对设备，默认使用 USB")
+    parser.add_argument("--build", type=int, choices=VERSIONS, default=CURRENT)
     with scratch("iphone-benchmark") as folder:
-        asyncio.run(compare(folder, parser.parse_args()))
+        options = parser.parse_args()
+        try:
+            asyncio.run(compare(folder, options))
+        except Exception as exc:
+            print(f"未完成。若连接中断，请解锁设备后沿用原参数加 --resume 重试。{exc}", file=sys.stderr)
+            raise SystemExit(1) from exc

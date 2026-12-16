@@ -1,13 +1,39 @@
 """Exercise the Windows download path against generated device packages."""
 from hashlib import sha256
 import json
+import plistlib
 from urllib.error import URLError
+from zipfile import ZipFile
 
 import pytest
 
 from test_ios_ipa import package
 from tools import artifact_cleanup as cleanup
 from tools import ios_delivery as delivery
+
+
+def test_personal_signer_changes_only_local_background_identifiers(tmp_path):
+    ipa = package(tmp_path, UIBackgroundModes=["processing"],
+                  BGTaskSchedulerPermittedIdentifiers=["org.frameshrink.mobile.export"])
+    ipa = ipa.rename(tmp_path / delivery._name("0.2.7"))
+    before = ipa.read_bytes()
+    ipa.with_suffix(".ipa.sha256").write_text(f"{sha256(before).hexdigest()}  {ipa.name}\n", encoding="ascii")
+    bundle = "org.frameshrink.mobile.TEST012345"
+    local = delivery.prepare_background_export(ipa, tmp_path, bundle)
+    with ZipFile(local) as fresh, ZipFile(ipa) as original:
+        key = "Payload/FrameShrink.app/Info.plist"
+        info = plistlib.loads(fresh.read(key))
+        assert info["BGTaskSchedulerPermittedIdentifiers"] == [bundle + ".export", bundle + ".*"]
+        assert info["CFBundleIdentifier"] == "org.frameshrink.mobile"
+        assert all(fresh.read(f) == original.read(f) for f in fresh.namelist() if f != key)
+    assert ipa.read_bytes() == before
+    with pytest.raises(FileExistsError):
+        delivery.prepare_background_export(ipa, tmp_path, bundle)
+    with pytest.raises(ValueError, match="应用标识"):
+        delivery.prepare_background_export(ipa, tmp_path, "someone.else")
+    ipa.with_suffix(".ipa.sha256").write_text("wrong hash")
+    with pytest.raises(ValueError, match="指纹"):
+        delivery.prepare_background_export(ipa, tmp_path, bundle)
 
 
 @pytest.fixture(autouse=True)

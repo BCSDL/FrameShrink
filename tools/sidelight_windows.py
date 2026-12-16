@@ -62,6 +62,7 @@ def main(argv=None) -> int:
     parser.add_argument("--check", action="store_true", help="获取并校验 IPA，检查 Sidelight 路径，不启动界面")
     parser.add_argument("--local-only", action="store_true", help="只使用已保存的本地包，不查询 GitHub")
     parser.add_argument("--sidelight", type=Path, metavar="EXE", help="指定 Sidelight.exe，例如便携版")
+    parser.add_argument("--signed-bundle", help="已安装帧度的应用标识，供本地签名后匹配后台导出任务")
     args = parser.parse_args(argv)
     try:
         from tools.ios_delivery import get_package
@@ -73,6 +74,19 @@ def main(argv=None) -> int:
         print(f"已校验未签名的帧度安装包\n  {ipa}")
         app = find_sidelight(args.sidelight)
         print(f"已找到 Sidelight\n  {app}")
+        if args.signed_bundle:
+            from tools.artifact_cleanup import scratch
+            from tools.ios_delivery import prepare_background_export
+
+            with scratch("ios-local-signing") as work:
+                copy = prepare_background_export(ipa, work, args.signed_bundle)
+                if args.check:
+                    print("已校验后台任务标识与安装包，未启动程序。")
+                    return 0
+                print("请拖入已选中的临时 IPA，保持 Auto Refresh 关闭。安装结束前请勿关闭此窗口。", flush=True)
+                open_windows(app, copy)
+                input("安装完成或取消后按回车，清理本机临时副本。")
+            return 0
         if args.check:
             print("检查通过。未启动程序，未签名或安装。")
             return 0
