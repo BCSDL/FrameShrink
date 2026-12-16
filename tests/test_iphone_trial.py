@@ -43,6 +43,14 @@ def test_do_not_confuse_background_and_lock_or_independent_encoder():
     assert trial.summary(sample())["lock"]["evidence"]["protectedUnavailable"]["progress_increased"]
 
 
+def test_locked_file_is_final_even_when_ios_suspends_before_summary():
+    assert trial._complete({"phase": "lock", "event": "completed"})
+    assert trial._complete({"phase": "done", "event": "finished"})
+    assert not trial._complete({"phase": "foreground", "event": "completed"})
+    assert not trial._complete({"phase": "lock", "event": "progress"})
+    assert not trial._complete({"phase": "lock", "event": "failed"})
+
+
 @pytest.mark.parametrize("index,key,value", [(0, "sha256", "invalid"), (0, "cap", 2), (2, "bytes", 0),
                                              (2, "bytes", trial.LIMIT), (2, "elapsed", 0)])
 def test_bad_measurement_is_not_success(index, key, value):
@@ -58,6 +66,20 @@ def test_keep_unrecognized_phone_files():
     with pytest.raises(ValueError):
         asyncio.run(trial.reclaim(files, trial.summary(sample()), b"events"))
     files.rm_single.assert_not_called()
+
+
+def test_reclaim_can_accept_one_late_finished_record():
+    rows = sample()
+    rows[-1].update(event="completed", bytes=50, background=True, protectedUnavailable=True)
+    data = b"".join(json.dumps(row).encode() + b"\n" for row in rows)
+    extra = b'{"event":"finished","phase":"done"}\n'
+    sizes = {"input.mp4": trial.SIZE, "foreground.mp4": trial.LIMIT - 1, "lock.mp4": 50,
+             "events.jsonl": len(data + extra)}
+    files = SimpleNamespace(listdir=AsyncMock(side_effect=[list(sizes), []]),
+                            get_file_contents=AsyncMock(return_value=data + extra), rm_single=AsyncMock(),
+                            stat=AsyncMock(side_effect=lambda p: {"st_ifmt": "S_IFREG", "st_size": sizes[p.split("/")[-1]]}))
+    asyncio.run(trial.reclaim(files, trial.summary(rows), data))
+    assert files.rm_single.await_count == 5
 
 
 @pytest.mark.parametrize("build", [208, 209])

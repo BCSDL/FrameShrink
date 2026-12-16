@@ -63,6 +63,23 @@ python -B -X utf8 tools/iphone_trial.py --wifi --resume
 
 在装有 Xcode 和 XcodeGen 的 Mac 上，从仓库根目录运行 `python3 -B mobile-local/ios/package.py`。也可手动运行 [iOS device IPA](https://github.com/BCSDL/FrameShrink/actions/workflows/ios-device.yml) 并下载该次运行的构建产物。手动运行只生成构建产物。发布新版本时，工作流会向版本匹配的 Release 附加 IPA 和校验文件，保留已有同名附件。GitHub 构建无需 Apple 账户或个人证书。
 
+## 0.2.9 真机验收
+
+2026-12-16，iPhone18,2，iOS 27.0.1。同一段 180 秒、1080p60、H.264 Main 4.2、48 kHz 双声道 AAC 样片，输入 363,097,953 字节，目标严格小于 128 MiB。0.2.9 用 Wi-Fi 传片和测试，0.2.8 用 USB。计时包括手机端编码、重新封装和应用内校验，不包括传输和电脑端复核。
+
+| 版本与场景 | 用时 | 平均帧率 | 成品 | 上限利用率 |
+|---|---:|---:|---:|---:|
+| 0.2.8 亮屏 | 39.54 秒 | 273.1 fps | 120.46 MiB | 94.11% |
+| 0.2.8 锁屏 | 锁屏约 26.64 秒后中断 | — | — | — |
+| 0.2.9 第一组亮屏 | 37.82 秒 | 285.6 fps | 126.58 MiB | 98.89% |
+| 0.2.9 第一组锁屏 | 38.23 秒 | 282.5 fps | 126.59 MiB | 98.90% |
+| 0.2.9 第二组亮屏 | 37.78 秒 | 285.9 fps | 126.58 MiB | 98.89% |
+| 0.2.9 第二组锁屏 | 38.20 秒 | 282.7 fps | 126.58 MiB | 98.89% |
+
+第二组在开始后约 1.15 秒确认锁屏，约 37.05 秒后成品写完。两次锁屏导出结束时应用均在后台，受保护数据不可用。第二组写出了完整的成品完成记录，随后测试程序的汇总事件未在回收前出现。四次实际导出会话均确认使用硬件编码，第一轮就达标。电脑端全片解码验证了每份成品的 10,800 帧和 8,439 个 AAC 包。分辨率、帧时间、像素格式、色彩标签以及音频包内容与时间戳一致。旧版输出音频曾变为 44.1 kHz。此结论仅适用于本次素材和设备，长片、HDR、其他设备和资源紧张状态仍需另测。
+
+[0.2.9 两组原始测量与校验摘要](iphone-0.2.9-test.json) · [0.2.8 对照数据](iphone-0.2.8-test.json) · [真机包构建](https://github.com/BCSDL/FrameShrink/actions/runs/49919397639) · [模拟器和浏览器回归](https://github.com/BCSDL/FrameShrink/actions/runs/49920496418)
+
 ## 0.2.7 验证范围
 
 [真机包构建](https://github.com/BCSDL/FrameShrink/actions/runs/49903313759)生成 ARM64、iPhoneOS、构建号 207 的未签名 IPA。[模拟器 9 项测试和网页测试](https://github.com/BCSDL/FrameShrink/actions/runs/49903313678)通过。Windows 从公开发布链接下载的 IPA 为 281140 字节，SHA-256 为 `0d80260b132177564887f1f4287e134fe1878e2d0ee63ac7b995bf33ccb4c690`。Sidelight 1.0.2 通过 Wi-Fi 在一台 iPhone 上完成安装，Auto Refresh 关闭。此轮未验证真机启动、视频导出、自动续签和 iPad 安装。

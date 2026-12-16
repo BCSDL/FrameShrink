@@ -1,0 +1,685 @@
+{
+  "build": 209,
+  "version": "0.2.9",
+  "input_sha256": "52017d6d418bb74004d27639a094e5ece9af249af852709541e201720fa49912",
+  "bytes": 363097953,
+  "cap": 134217728,
+  "independent_vt": {
+    "hardware": true,
+    "required": true,
+    "frames": 600,
+    "bytes": 7259114,
+    "elapsed": 2.239975,
+    "fps": 267.8601323675488
+  },
+  "foreground": {
+    "seconds": 37.781535375,
+    "event": "completed",
+    "evidence": {
+      "background": {
+        "samples": 0,
+        "first": [],
+        "last": [],
+        "progress_increased": false,
+        "at_end": false,
+        "longest_observed_increase": null,
+        "observed_seconds": 0
+      },
+      "protectedUnavailable": {
+        "samples": 0,
+        "first": [],
+        "last": [],
+        "progress_increased": false,
+        "at_end": false,
+        "longest_observed_increase": null,
+        "observed_seconds": 0
+      }
+    },
+    "input_bytes": 363097953,
+    "cap": 134217728,
+    "completed_with_protected_data_unavailable": false,
+    "export_hardware_use": "hardware",
+    "hardware": true,
+    "encoder": "H.264",
+    "attempts": 1,
+    "backgroundMode": "continued",
+    "codedFrames": 10800,
+    "first_attempt": true,
+    "bytes": 132729537,
+    "percent": 98.89121130108833,
+    "remaining_bytes": 1488191,
+    "under_cap": true,
+    "output": {
+      "video": {
+        "codec_name": "h264",
+        "profile": "Main",
+        "codec_type": "video",
+        "codec_tag_string": "avc1",
+        "width": 1920,
+        "height": 1080,
+        "sample_aspect_ratio": "1:1",
+        "pix_fmt": "yuv420p",
+        "level": 42,
+        "color_range": "tv",
+        "color_space": "bt709",
+        "chroma_location": "left",
+        "field_order": "progressive",
+        "r_frame_rate": "60/1",
+        "avg_frame_rate": "60/1",
+        "time_base": "1/15360",
+        "start_pts": 0,
+        "duration_ts": 2764800,
+        "duration": "180.000000",
+        "bit_rate": "5765537",
+        "bits_per_raw_sample": "8",
+        "nb_frames": "10800",
+        "disposition": {
+          "default": 1,
+          "original": 0,
+          "comment": 0,
+          "forced": 0,
+          "hearing_impaired": 0,
+          "visual_impaired": 0
+        },
+        "tags": {
+          "language": "und"
+        },
+        "duration_exact": "180",
+        "start_exact": "0",
+        "language": "und",
+        "rotation": 0,
+        "displaymatrix": null,
+        "presentation_sha256": "36f58676467224d5da5b4d279440dd4df4ba522d6825424872af2747e33a9cc9",
+        "decoded_frames": 10800
+      },
+      "audio": {
+        "codec_name": "aac",
+        "profile": "LC",
+        "codec_type": "audio",
+        "codec_tag_string": "mp4a",
+        "sample_fmt": "fltp",
+        "sample_rate": "48000",
+        "channels": 2,
+        "channel_layout": "stereo",
+        "bits_per_sample": 0,
+        "r_frame_rate": "0/0",
+        "avg_frame_rate": "0/0",
+        "time_base": "1/48000",
+        "start_pts": 0,
+        "duration_ts": 8640000,
+        "duration": "180.000000",
+        "bit_rate": "127979",
+        "nb_frames": "8439",
+        "extradata_hash": "SHA256:b3108813350006ef07740046fab14af9c374938867d16db02fe1a8baa5e72f10",
+        "disposition": {
+          "default": 1,
+          "original": 0,
+          "comment": 0,
+          "forced": 0,
+          "hearing_impaired": 0,
+          "visual_impaired": 0
+        },
+        "tags": {
+          "language": "und"
+        },
+        "duration_exact": "180",
+        "start_exact": "0",
+        "language": "und"
+      },
+      "audio_packets": {
+        "count": 8439,
+        "bytes": 2879882,
+        "size": "2c5c672de8e572347e720736b5a400cd824875ba833f1dfce8da144144d1239d",
+        "payload": "0c2e27f4884aae94851a8ba61642b86e91bd257570a95be14feaa0775a9005dc",
+        "pts": "7d946b097b20795b49c76a4c86c3404a148ded15a873952b593548d1fe70846d",
+        "duration": "659e7360ebd666ada655b8d724c62a72090b0358ffcc1d8f526cb545d3f7d5ca",
+        "skip_samples": "2100ada7a6a2aada8e55d607b156cd0edd16b3d4d028c8f90a842cc496cc5499",
+        "discard_padding": "72cfc6f9f9877d077b06c7f4e8d90e3a6c4411f9efb58b209927e8f2a1a572d3"
+      },
+      "bytes": 132729537,
+      "sha256": "10be13e3df97f9999c69f6783542b7f79c5b6ef50fc430c7d6bf55e939ca4173",
+      "verified_full_av_decode": true
+    },
+    "checks": {
+      "video": {
+        "codec_name": true,
+        "profile": true,
+        "codec_tag_string": true,
+        "duration_exact": true,
+        "start_exact": true,
+        "nb_frames": true,
+        "bits_per_raw_sample": true,
+        "language": true,
+        "disposition": true,
+        "width": true,
+        "height": true,
+        "sample_aspect_ratio": true,
+        "pix_fmt": true,
+        "color_range": true,
+        "color_space": true,
+        "presentation_sha256": true,
+        "color_transfer": true,
+        "color_primaries": true,
+        "chroma_location": true,
+        "field_order": true,
+        "avg_frame_rate": true,
+        "r_frame_rate": true,
+        "rotation": true,
+        "displaymatrix": true,
+        "decoded_frames": true,
+        "frame_count_verified": true,
+        "coded_frames": true,
+        "all_presentation_times": true
+      },
+      "audio": {
+        "codec_name": true,
+        "profile": true,
+        "codec_tag_string": true,
+        "duration_exact": true,
+        "start_exact": true,
+        "nb_frames": true,
+        "bits_per_raw_sample": true,
+        "language": true,
+        "disposition": true,
+        "sample_fmt": true,
+        "sample_rate": true,
+        "channels": true,
+        "channel_layout": true,
+        "bits_per_sample": true,
+        "extradata_hash": true,
+        "packet_count_verified": true
+      },
+      "audio_packets": {
+        "count": true,
+        "bytes": true,
+        "size": true,
+        "payload": true,
+        "pts": true,
+        "duration": true,
+        "skip_samples": true,
+        "discard_padding": true
+      }
+    },
+    "strict_match": true,
+    "verified_full_av_decode": true,
+    "fps": 285.8539202497935,
+    "realtime": 4.764232004163224
+  },
+  "lock": {
+    "seconds": 38.197578042,
+    "event": "completed",
+    "evidence": {
+      "background": {
+        "samples": 78,
+        "first": [
+          [
+            1.48692725,
+            0.035116665065288544
+          ]
+        ],
+        "last": [
+          [
+            37.782453209,
+            0.9850000143051147
+          ]
+        ],
+        "progress_increased": true,
+        "at_end": true,
+        "longest_observed_increase": {
+          "first": [
+            1.48692725,
+            0.035116665065288544
+          ],
+          "attempt": 1,
+          "last": [
+            37.782453209,
+            0.9850000143051147
+          ]
+        },
+        "observed_seconds": 36.295525959
+      },
+      "protectedUnavailable": {
+        "samples": 57,
+        "first": [
+          [
+            11.378980125,
+            0.2905518412590027
+          ]
+        ],
+        "last": [
+          [
+            37.782453209,
+            0.9850000143051147
+          ]
+        ],
+        "progress_increased": true,
+        "at_end": true,
+        "longest_observed_increase": {
+          "first": [
+            11.378980125,
+            0.2905518412590027
+          ],
+          "attempt": 1,
+          "last": [
+            37.782453209,
+            0.9850000143051147
+          ]
+        },
+        "observed_seconds": 26.403473084000005
+      }
+    },
+    "input_bytes": 363097953,
+    "cap": 134217728,
+    "completed_with_protected_data_unavailable": true,
+    "export_hardware_use": "hardware",
+    "hardware": true,
+    "encoder": "H.264",
+    "attempts": 1,
+    "backgroundMode": "continued",
+    "codedFrames": 10800,
+    "first_attempt": true,
+    "bytes": 132732475,
+    "percent": 98.89340028166771,
+    "remaining_bytes": 1485253,
+    "under_cap": true,
+    "output": {
+      "video": {
+        "codec_name": "h264",
+        "profile": "Main",
+        "codec_type": "video",
+        "codec_tag_string": "avc1",
+        "width": 1920,
+        "height": 1080,
+        "sample_aspect_ratio": "1:1",
+        "pix_fmt": "yuv420p",
+        "level": 42,
+        "color_range": "tv",
+        "color_space": "bt709",
+        "chroma_location": "left",
+        "field_order": "progressive",
+        "r_frame_rate": "60/1",
+        "avg_frame_rate": "60/1",
+        "time_base": "1/15360",
+        "start_pts": 0,
+        "duration_ts": 2764800,
+        "duration": "180.000000",
+        "bit_rate": "5765667",
+        "bits_per_raw_sample": "8",
+        "nb_frames": "10800",
+        "disposition": {
+          "default": 1,
+          "original": 0,
+          "comment": 0,
+          "forced": 0,
+          "hearing_impaired": 0,
+          "visual_impaired": 0
+        },
+        "tags": {
+          "language": "und"
+        },
+        "duration_exact": "180",
+        "start_exact": "0",
+        "language": "und",
+        "rotation": 0,
+        "displaymatrix": null,
+        "presentation_sha256": "36f58676467224d5da5b4d279440dd4df4ba522d6825424872af2747e33a9cc9",
+        "decoded_frames": 10800
+      },
+      "audio": {
+        "codec_name": "aac",
+        "profile": "LC",
+        "codec_type": "audio",
+        "codec_tag_string": "mp4a",
+        "sample_fmt": "fltp",
+        "sample_rate": "48000",
+        "channels": 2,
+        "channel_layout": "stereo",
+        "bits_per_sample": 0,
+        "r_frame_rate": "0/0",
+        "avg_frame_rate": "0/0",
+        "time_base": "1/48000",
+        "start_pts": 0,
+        "duration_ts": 8640000,
+        "duration": "180.000000",
+        "bit_rate": "127979",
+        "nb_frames": "8439",
+        "extradata_hash": "SHA256:b3108813350006ef07740046fab14af9c374938867d16db02fe1a8baa5e72f10",
+        "disposition": {
+          "default": 1,
+          "original": 0,
+          "comment": 0,
+          "forced": 0,
+          "hearing_impaired": 0,
+          "visual_impaired": 0
+        },
+        "tags": {
+          "language": "und"
+        },
+        "duration_exact": "180",
+        "start_exact": "0",
+        "language": "und"
+      },
+      "audio_packets": {
+        "count": 8439,
+        "bytes": 2879882,
+        "size": "2c5c672de8e572347e720736b5a400cd824875ba833f1dfce8da144144d1239d",
+        "payload": "0c2e27f4884aae94851a8ba61642b86e91bd257570a95be14feaa0775a9005dc",
+        "pts": "7d946b097b20795b49c76a4c86c3404a148ded15a873952b593548d1fe70846d",
+        "duration": "659e7360ebd666ada655b8d724c62a72090b0358ffcc1d8f526cb545d3f7d5ca",
+        "skip_samples": "2100ada7a6a2aada8e55d607b156cd0edd16b3d4d028c8f90a842cc496cc5499",
+        "discard_padding": "72cfc6f9f9877d077b06c7f4e8d90e3a6c4411f9efb58b209927e8f2a1a572d3"
+      },
+      "bytes": 132732475,
+      "sha256": "8a982cc0378e09785c9d937d846fc4f4cb95e325f5365fdb2b024eacbcb55189",
+      "verified_full_av_decode": true
+    },
+    "checks": {
+      "video": {
+        "codec_name": true,
+        "profile": true,
+        "codec_tag_string": true,
+        "duration_exact": true,
+        "start_exact": true,
+        "nb_frames": true,
+        "bits_per_raw_sample": true,
+        "language": true,
+        "disposition": true,
+        "width": true,
+        "height": true,
+        "sample_aspect_ratio": true,
+        "pix_fmt": true,
+        "color_range": true,
+        "color_space": true,
+        "presentation_sha256": true,
+        "color_transfer": true,
+        "color_primaries": true,
+        "chroma_location": true,
+        "field_order": true,
+        "avg_frame_rate": true,
+        "r_frame_rate": true,
+        "rotation": true,
+        "displaymatrix": true,
+        "decoded_frames": true,
+        "frame_count_verified": true,
+        "coded_frames": true,
+        "all_presentation_times": true
+      },
+      "audio": {
+        "codec_name": true,
+        "profile": true,
+        "codec_tag_string": true,
+        "duration_exact": true,
+        "start_exact": true,
+        "nb_frames": true,
+        "bits_per_raw_sample": true,
+        "language": true,
+        "disposition": true,
+        "sample_fmt": true,
+        "sample_rate": true,
+        "channels": true,
+        "channel_layout": true,
+        "bits_per_sample": true,
+        "extradata_hash": true,
+        "packet_count_verified": true
+      },
+      "audio_packets": {
+        "count": true,
+        "bytes": true,
+        "size": true,
+        "payload": true,
+        "pts": true,
+        "duration": true,
+        "skip_samples": true,
+        "discard_padding": true
+      }
+    },
+    "strict_match": true,
+    "verified_full_av_decode": true,
+    "fps": 282.7404394101872,
+    "realtime": 4.712340656836454,
+    "confirmed_lock_after_start_s": 1.154,
+    "seconds_from_lock_confirmation_to_completion": 37.046,
+    "last_event": "completed",
+    "max_progress_gap_s": 0.4754
+  },
+  "source": {
+    "video": {
+      "codec_name": "h264",
+      "profile": "Main",
+      "codec_type": "video",
+      "codec_tag_string": "avc1",
+      "width": 1920,
+      "height": 1080,
+      "sample_aspect_ratio": "1:1",
+      "pix_fmt": "yuv420p",
+      "color_range": "tv",
+      "color_space": "bt709",
+      "chroma_location": "left",
+      "field_order": "progressive",
+      "r_frame_rate": "60/1",
+      "avg_frame_rate": "60/1",
+      "time_base": "1/15360",
+      "start_pts": 0,
+      "duration_ts": 2764800,
+      "duration": "180.000000",
+      "bit_rate": "15996831",
+      "bits_per_raw_sample": "8",
+      "nb_frames": "10800",
+      "disposition": {
+        "default": 1,
+        "original": 0,
+        "comment": 0,
+        "forced": 0,
+        "hearing_impaired": 0,
+        "visual_impaired": 0
+      },
+      "tags": {
+        "language": "und"
+      },
+      "duration_exact": "180",
+      "start_exact": "0",
+      "language": "und",
+      "rotation": 0,
+      "displaymatrix": null,
+      "decoded_frames": 10800,
+      "presentation_sha256": "36f58676467224d5da5b4d279440dd4df4ba522d6825424872af2747e33a9cc9",
+      "level": 42
+    },
+    "audio": {
+      "codec_name": "aac",
+      "profile": "LC",
+      "codec_type": "audio",
+      "codec_tag_string": "mp4a",
+      "sample_fmt": "fltp",
+      "sample_rate": "48000",
+      "channels": 2,
+      "channel_layout": "stereo",
+      "bits_per_sample": 0,
+      "r_frame_rate": "0/0",
+      "avg_frame_rate": "0/0",
+      "time_base": "1/48000",
+      "start_pts": 0,
+      "duration_ts": 8640000,
+      "duration": "180.000000",
+      "bit_rate": "127979",
+      "nb_frames": "8439",
+      "extradata_hash": "SHA256:b3108813350006ef07740046fab14af9c374938867d16db02fe1a8baa5e72f10",
+      "disposition": {
+        "default": 1,
+        "original": 0,
+        "comment": 0,
+        "forced": 0,
+        "hearing_impaired": 0,
+        "visual_impaired": 0
+      },
+      "tags": {
+        "language": "und"
+      },
+      "duration_exact": "180",
+      "start_exact": "0",
+      "language": "und"
+    },
+    "audio_packets": {
+      "count": 8439,
+      "bytes": 2879882,
+      "size": "2c5c672de8e572347e720736b5a400cd824875ba833f1dfce8da144144d1239d",
+      "payload": "0c2e27f4884aae94851a8ba61642b86e91bd257570a95be14feaa0775a9005dc",
+      "pts": "7d946b097b20795b49c76a4c86c3404a148ded15a873952b593548d1fe70846d",
+      "duration": "659e7360ebd666ada655b8d724c62a72090b0358ffcc1d8f526cb545d3f7d5ca",
+      "skip_samples": "2100ada7a6a2aada8e55d607b156cd0edd16b3d4d028c8f90a842cc496cc5499",
+      "discard_padding": "72cfc6f9f9877d077b06c7f4e8d90e3a6c4411f9efb58b209927e8f2a1a572d3"
+    },
+    "bytes": 363097953,
+    "sha256": "52017d6d418bb74004d27639a094e5ece9af249af852709541e201720fa49912",
+    "verified_full_av_decode": true
+  },
+  "date": "2026-12-16",
+  "os": "iOS 27.0.1",
+  "device": "iPhone18,2",
+  "app_commit": "e2da936eee349c35280dc6ac80216f8430495044",
+  "ipa_sha256": "3dc51a28143813e89f8bd8baf06ae339fdef5e093d7fb108d69de3f2490f52fd",
+  "transport": "Wi-Fi",
+  "duration_seconds": 180,
+  "clip": "FFmpeg testsrc2 / stereo sine 440Hz",
+  "thermal_states": [
+    0
+  ],
+  "temporary_ddi": "27.2.52.0",
+  "ddi_removed": true,
+  "phone_test_directory_removed": true,
+  "signed_task_identifiers_prepared_locally": true,
+  "auto_refresh_at_package_selection": false,
+  "measurement": "Second pair. Elapsed time includes encoding, remux and in-app checks, excludes transport and independent offline verification.",
+  "first_pair": {
+    "foreground": {
+      "seconds": 37.81873825,
+      "event": "completed",
+      "evidence": {
+        "background": {
+          "samples": 0,
+          "first": [],
+          "last": [],
+          "progress_increased": false,
+          "at_end": false,
+          "longest_observed_increase": null,
+          "observed_seconds": 0
+        },
+        "protectedUnavailable": {
+          "samples": 0,
+          "first": [],
+          "last": [],
+          "progress_increased": false,
+          "at_end": false,
+          "longest_observed_increase": null,
+          "observed_seconds": 0
+        }
+      },
+      "input_bytes": 363097953,
+      "cap": 134217728,
+      "completed_with_protected_data_unavailable": false,
+      "export_hardware_use": "hardware",
+      "hardware": true,
+      "encoder": "H.264",
+      "attempts": 1,
+      "backgroundMode": "continued",
+      "codedFrames": 10800,
+      "first_attempt": true,
+      "bytes": 132729159,
+      "percent": 98.89092966914177,
+      "remaining_bytes": 1488569,
+      "under_cap": true,
+      "strict_match": true,
+      "verified_full_av_decode": true,
+      "fps": 285.57272134799473,
+      "realtime": 4.759545355799912,
+      "output_sha256": "981239b4d152090750bf36d3f625ece49a6471a10484034aba37c06b2a2279a0"
+    },
+    "lock": {
+      "seconds": 38.227796125,
+      "event": "completed",
+      "evidence": {
+        "background": {
+          "samples": 51,
+          "first": [
+            [
+              14.313237291,
+              0.36895185708999634
+            ]
+          ],
+          "last": [
+            [
+              37.81827525,
+              0.9850000143051147
+            ]
+          ],
+          "progress_increased": true,
+          "at_end": true,
+          "longest_observed_increase": {
+            "first": [
+              14.313237291,
+              0.36895185708999634
+            ],
+            "attempt": 1,
+            "last": [
+              37.81827525,
+              0.9850000143051147
+            ]
+          },
+          "observed_seconds": 23.505037959
+        },
+        "protectedUnavailable": {
+          "samples": 30,
+          "first": [
+            [
+              24.22187225,
+              0.6262925863265991
+            ]
+          ],
+          "last": [
+            [
+              37.81827525,
+              0.9850000143051147
+            ]
+          ],
+          "progress_increased": true,
+          "at_end": true,
+          "longest_observed_increase": {
+            "first": [
+              24.22187225,
+              0.6262925863265991
+            ],
+            "attempt": 1,
+            "last": [
+              37.81827525,
+              0.9850000143051147
+            ]
+          },
+          "observed_seconds": 13.596402999999999
+        }
+      },
+      "input_bytes": 363097953,
+      "cap": 134217728,
+      "completed_with_protected_data_unavailable": true,
+      "export_hardware_use": "hardware",
+      "hardware": true,
+      "encoder": "H.264",
+      "attempts": 1,
+      "backgroundMode": "continued",
+      "codedFrames": 10800,
+      "first_attempt": true,
+      "bytes": 132734958,
+      "percent": 98.89525026082993,
+      "remaining_bytes": 1482770,
+      "under_cap": true,
+      "strict_match": true,
+      "verified_full_av_decode": true,
+      "fps": 282.5169404138649,
+      "realtime": 4.708615673564415,
+      "confirmed_lock_after_start_s": 14.199,
+      "seconds_from_lock_confirmation_to_completion": 24.031,
+      "last_event": "finished",
+      "max_progress_gap_s": 0.54,
+      "output_sha256": "101f5d303c20de35de103cf41ebf57a12ae7df55d2addfede0830a8742c00795"
+    }
+  }
+}

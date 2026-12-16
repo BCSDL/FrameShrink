@@ -290,6 +290,12 @@ def audit_pair(source: Path, output: Path) -> dict:
     return _compare_media(_media(source), _media(output))
 
 
+def _complete(last):
+    # iOS may suspend immediately after closing the locked export. Its own
+    # completion event is written after moving the finished file into place.
+    return last["event"] == "finished" or (last["phase"] == "lock" and last["event"] == "completed")
+
+
 async def collect(files, work, data, source=None, *, build=CURRENT):
     rows = [json.loads(s) for s in data.splitlines()]
     report = summary(rows, build=build)
@@ -298,7 +304,7 @@ async def collect(files, work, data, source=None, *, build=CURRENT):
         source = work / "device-input.mp4"
         await files.pull(root + "/input.mp4", str(source), progress_bar=False)
     fixture(work, source)
-    report["source"] = _media(source)
+    report["source"] = await asyncio.to_thread(_media, source)
     for name in PHASES:
         item = report[name]
         if item["event"] != "completed":
@@ -307,7 +313,7 @@ async def collect(files, work, data, source=None, *, build=CURRENT):
         await files.pull(root + "/" + target.name, str(target), progress_bar=False)
         if target.stat().st_size != item["bytes"]:
             raise ValueError("拉取的成品大小不符")
-        details = _compare_media(report["source"], _media(target))
+        details = _compare_media(report["source"], await asyncio.to_thread(_media, target))
         details.pop("source")
         frames = details["output"]["video"]["decoded_frames"]
         if "codedFrames" in item:
@@ -324,7 +330,16 @@ async def reclaim(files, report, data):
     for name in PHASES:
         if "bytes" in report[name]:
             expected[name + ".mp4"] = report[name]["bytes"]
-    if set(await files.listdir(root)) != set(expected) or await files.get_file_contents(root + "/events.jsonl") != data:
+    if set(await files.listdir(root)) != set(expected):
+        raise ValueError("手机测试目录已改变，已保留现场")
+    recorded = await files.get_file_contents(root + "/events.jsonl")
+    if recorded != data and recorded.startswith(data) and data.endswith(b"\n"):
+        extra = recorded[len(data):].splitlines()
+        last = json.loads(extra[0]) if len(extra) == 1 else {}
+        if last.get("event") == "finished" and last.get("phase") == "done":
+            data = recorded
+            expected["events.jsonl"] = len(recorded)
+    if recorded != data:
         raise ValueError("手机测试目录已改变，已保留现场")
     for name, size in expected.items():
         entry = await files.stat(root + "/" + name)
@@ -398,7 +413,7 @@ async def compare(work, args):
                         print(previous, flush=True)
                     if last["event"] == "stopped":
                         raise RuntimeError(last["error"])
-                    if last["event"] == "finished":
+                    if _complete(last):
                         report = await collect(files, work, data, clip, build=args.build)
                         print(json.dumps(report, ensure_ascii=False, indent=2))
                         await reclaim(files, report, data)

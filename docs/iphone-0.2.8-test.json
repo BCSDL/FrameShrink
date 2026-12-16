@@ -1,0 +1,164 @@
+{
+  "input_sha256": "52017d6d418bb74004d27639a094e5ece9af249af852709541e201720fa49912",
+  "bytes": 363097953,
+  "cap": 134217728,
+  "independent_vt": {
+    "hardware": true,
+    "frames": 600,
+    "bytes": 7259114,
+    "elapsed": 2.251890791,
+    "fps": 266.4427610779283
+  },
+  "foreground": {
+    "seconds": 39.544019708,
+    "event": "completed",
+    "evidence": {
+      "background": {
+        "samples": 0,
+        "first": [],
+        "last": [],
+        "progress_increased": false,
+        "at_end": false
+      },
+      "protectedUnavailable": {
+        "samples": 0,
+        "first": [],
+        "last": [],
+        "progress_increased": false,
+        "at_end": false
+      }
+    },
+    "bytes": 126315343,
+    "percent": 94.11226436495781,
+    "fps": 273.11335771499967,
+    "realtime": 4.551889295249994,
+    "verified_full_av_decode": true,
+    "first_attempt": true,
+    "export_hardware_use": "unconfirmed, separate VT test only",
+    "engine": "AVAssetExportSession / HighestQuality"
+  },
+  "lock": {
+    "seconds": 34.666881708,
+    "event": "failed",
+    "evidence": {
+      "background": {
+        "samples": 49,
+        "first": [
+          [
+            8.465987208,
+            0.21130158007144928
+          ]
+        ],
+        "last": [
+          [
+            34.2183765,
+            0.8618473410606384
+          ]
+        ],
+        "progress_increased": true,
+        "at_end": true
+      },
+      "protectedUnavailable": {
+        "samples": 31,
+        "first": [
+          [
+            18.146852,
+            0.45627209544181824
+          ]
+        ],
+        "last": [
+          [
+            34.2183765,
+            0.8618473410606384
+          ]
+        ],
+        "progress_increased": true,
+        "at_end": true
+      }
+    },
+    "error": "系统后台时间已用尽，请保持前台重新处理",
+    "last_foreground_progress": 0.20085260272026062,
+    "lock_event_after_start_s": 8.03189754486084,
+    "lock_event_to_expiration_s": 26.638055324554443,
+    "lock_evidence": [
+      "lockcomplete",
+      "lockScreenVisible",
+      "protectedUnavailable"
+    ],
+    "progress_is_session_estimate": true
+  },
+  "date": "2026-12-16",
+  "version": "0.2.8",
+  "build": 208,
+  "os": "iOS 27.0.1",
+  "device": "iPhone18,2",
+  "app_commit": "a416f264cdd5271a6c1a8083df57a09b14088f72",
+  "ipa_sha256": "93ae548a5787e0123cbac27fc2059be982ab374fab52a2911032896dc0abe332",
+  "auto_refresh": false,
+  "temporary_ddi": "27.2.52.0",
+  "ddi_removed": true,
+  "usb": true,
+  "clip": "FFmpeg testsrc2 / stereo sine 440Hz",
+  "duration_seconds": 180,
+  "thermal_states": [
+    0
+  ],
+  "source": {
+    "video": {
+      "codec_name": "h264",
+      "profile": "Main",
+      "codec_type": "video",
+      "width": 1920,
+      "height": 1080,
+      "pix_fmt": "yuv420p",
+      "color_range": "tv",
+      "color_space": "bt709",
+      "avg_frame_rate": "60/1",
+      "duration": "180.000000",
+      "bit_rate": "15996831",
+      "nb_frames": "10800"
+    },
+    "audio": {
+      "codec_name": "aac",
+      "profile": "LC",
+      "codec_type": "audio",
+      "sample_rate": "48000",
+      "channels": 2,
+      "avg_frame_rate": "0/0",
+      "duration": "180.000000",
+      "bit_rate": "127979",
+      "nb_frames": "8439"
+    },
+    "sha256": "52017d6d418bb74004d27639a094e5ece9af249af852709541e201720fa49912"
+  },
+  "output": {
+    "audio": {
+      "codec_name": "aac",
+      "profile": "LC",
+      "codec_type": "audio",
+      "sample_rate": "44100",
+      "channels": 2,
+      "avg_frame_rate": "0/0",
+      "duration": "180.000000",
+      "bit_rate": "198688",
+      "nb_frames": "7755"
+    },
+    "video": {
+      "codec_name": "h264",
+      "profile": "High",
+      "codec_type": "video",
+      "width": 1920,
+      "height": 1080,
+      "pix_fmt": "yuv420p",
+      "color_range": "tv",
+      "color_space": "bt709",
+      "color_transfer": "bt709",
+      "color_primaries": "bt709",
+      "avg_frame_rate": "60/1",
+      "duration": "180.000000",
+      "bit_rate": "5407326",
+      "nb_frames": "10800"
+    },
+    "sha256": "2c05c1be4d2da661c3c0b3d9ff70c80cba226d734ee62b42a2d58fa4b9d1fe79"
+  }
+}
