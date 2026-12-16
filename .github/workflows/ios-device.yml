@@ -1,0 +1,70 @@
+name: iOS device IPA
+on:
+  workflow_dispatch:
+  push:
+    branches: ['codex/ios-*']
+    paths:
+      - '.github/workflows/ios-device.yml'
+      - 'mobile-local/ios/**'
+      - 'mobile-local/public/icon-512.png'
+      - 'tools/artifact_cleanup.py'
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  device:
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Check the IPA verifier
+        run: |
+          python -m pip install 'pytest>=8,<10'
+          python -B -m pytest -q -p no:cacheprovider tests/test_ios_ipa.py
+      - name: Build and validate unsigned Release for iPhone and iPad
+        run: |
+          brew install xcodegen
+          python -B mobile-local/ios/package.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: FrameShrink-iOS-unsigned
+          path: |
+            dist/*/iOS/FrameShrink-*-iOS-unsigned.ipa
+            dist/*/iOS/FrameShrink-*-iOS-unsigned.ipa.sha256
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+  publish:
+    if: github.event_name == 'release' && startsWith(github.ref, 'refs/tags/v')
+    needs: device
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: FrameShrink-iOS-unsigned
+          path: package
+      - name: Attach only new files to the matching release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          version="${TAG#v}"
+          cd "package/$version/iOS"
+          ipa="FrameShrink-$version-iOS-unsigned.ipa"
+          test -s "$ipa"
+          test "$(sha256sum "$ipa")" = "$(cat "$ipa.sha256")"
+          gh release upload "$TAG" "$ipa" "$ipa.sha256" --repo "$GITHUB_REPOSITORY"

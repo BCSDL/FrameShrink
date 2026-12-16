@@ -1,6 +1,22 @@
+from contextlib import ExitStack
+from pathlib import Path
 import sys
 
 import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from tools.artifact_cleanup import scratch
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_configure(config):
+    # Pytest empties --basetemp before use. Give it a private child, even if
+    # multiple runs were given the same parent containing other test evidence.
+    stack = ExitStack()
+    config.add_cleanup(stack.close)
+    base = Path(config.option.basetemp) if config.option.basetemp else None
+    run = stack.enter_context(scratch("pytest", base=base))
+    config.option.basetemp = str(run / "tmp")
 
 
 @pytest.fixture(scope="session")

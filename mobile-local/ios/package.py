@@ -1,0 +1,80 @@
+"""Build an unsigned device IPA on macOS, isolated from simulator data and accounts."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import plistlib
+import re
+import shutil
+import subprocess
+import sys
+
+from verify_ipa import verify_ipa
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+sys.path.insert(0, str(ROOT))
+from tools.artifact_cleanup import publish_files, scratch
+
+
+def icon(project: Path) -> None:
+    # iOS 16 and later accept one universal 1024 pt AppIcon source.
+    catalog = project / "Sources/Assets.xcassets"
+    images = catalog / "AppIcon.appiconset"
+    images.mkdir(parents=True)
+    info = {"author": "xcode", "version": 1}
+    (catalog / "Contents.json").write_text(json.dumps({"info": info}))
+    data = {"info": info, "images": [{"idiom": "universal", "platform": "ios",
+                                      "size": "1024x1024", "filename": "AppIcon.png"}]}
+    (images / "Contents.json").write_text(json.dumps(data))
+    subprocess.run(["sips", "-z", "1024", "1024", HERE.parent / "public/icon-512.png",
+                    "--out", images / "AppIcon.png"], check=True)
+
+
+def build(work: Path) -> tuple[list[Path], str]:
+    project = work / "mobile-local/ios"
+    project.mkdir(parents=True)
+    shutil.copy2(ROOT / "LICENSE", work / "LICENSE")
+    shutil.copy2(HERE / "project.yml", project)
+    # XcodeGen also needs the test target's folders to exist. No media is copied.
+    for name in ("Sources", "Tests", "Fixtures"):
+        dest = project / name
+        dest.mkdir()
+        for path in (HERE / name).glob("*.swift"):
+            shutil.copy2(path, dest)
+    icon(project)
+    subprocess.run(["xcodegen", "generate"], check=True, cwd=project)
+    subprocess.run([
+        "xcodebuild", "-quiet", "-project", "FrameShrink.xcodeproj", "-scheme", "FrameShrink",
+        "-configuration", "Release", "-sdk", "iphoneos", "-destination", "generic/platform=iOS",
+        "-derivedDataPath", work / "DerivedData", "ARCHS=arm64", "ONLY_ACTIVE_ARCH=NO",
+        "ASSETCATALOG_COMPILER_APPICON_NAME=AppIcon", "CODE_SIGNING_ALLOWED=NO",
+        "CODE_SIGNING_REQUIRED=NO", "CODE_SIGN_IDENTITY=", "build",
+    ], check=True, cwd=project)
+    payload = work / "Payload"
+    payload.mkdir()
+    app = payload / "FrameShrink.app"
+    (work / "DerivedData/Build/Products/Release-iphoneos/FrameShrink.app").rename(app)
+    meta = plistlib.loads((app / "Info.plist").read_bytes())
+    version = meta["CFBundleShortVersionString"]
+    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version) or set(meta["UIDeviceFamily"]) != {1, 2}:
+        raise ValueError("Invalid iPhone/iPad target or release version")
+    if not (app / "Assets.car").is_file() or meta.get("CFBundleDisplayName") != "帧度":
+        raise ValueError("Missing app icon catalog or wrong display name")
+    ipa = work / f"FrameShrink-{version}-iOS-unsigned.ipa"
+    subprocess.run(["zip", "-q", "-X", "-r", "-y", ipa.name, "Payload"], check=True, cwd=work)
+    verified = verify_ipa(ipa, version)
+    digest = ipa.with_suffix(".ipa.sha256")
+    digest.write_bytes(f"{verified['sha256']}  {ipa.name}\n".encode("ascii"))
+    print(json.dumps(verified), flush=True)
+    return [ipa, digest], version
+
+
+if __name__ == "__main__":
+    if sys.platform != "darwin":
+        sys.exit("Use GitHub Actions or a Mac with Xcode and XcodeGen to build an iOS device IPA.")
+    with scratch("ios-device") as work:
+        files, version = build(work)
+        for path in publish_files(files, ROOT / "dist" / version / "iOS",
+                                  family="ios-unsigned", version=version):
+            print(path)

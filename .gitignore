@@ -15,5 +15,9 @@ output/playwright/
 *.p12
 *.pfx
 *.mobileprovision
+*.ipa
+*.pairing
+*.mobiledevicepairing
+*.p8
 *.p7b
 .env
