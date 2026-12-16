@@ -69,4 +69,17 @@ jobs:
           ipa="FrameShrink-$version-iOS-unsigned.ipa"
           test -s "$ipa"
           test "$(sha256sum "$ipa")" = "$(cat "$ipa.sha256")"
+          # A device-tested IPA may already be attached to the draft. A new
+          # Xcode build has a different digest, even at the same source revision.
+          assets="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')"
+          if grep -Fxq "$ipa" <<<"$assets" || grep -Fxq "$ipa.sha256" <<<"$assets"; then
+            mkdir published
+            gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir published \
+              --pattern "$ipa" --pattern "$ipa.sha256"
+            cd published
+            test -s "$ipa"
+            test "$(sha256sum "$ipa")" = "$(cat "$ipa.sha256")"
+            echo "Retained existing verified IPA and checksum"
+            exit 0
+          fi
           gh release upload "$TAG" "$ipa" "$ipa.sha256" --repo "$GITHUB_REPOSITORY"
