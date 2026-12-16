@@ -60,3 +60,7 @@ assert len(packets(result,0)) == 240 and packets(result,0) == packets(encoded,0)
 assert sorted(p[0] for p in packets(source,0)) == sorted(p[0] for p in packets(result,0))
 print("Verified video replacement, VUI, presentation timing, both AAC tracks, subtitle, chapters and tags")
 PY
+
+# Exercise the same Swift sample-table code as the device. This tests
+# preservation of compressed samples, not a player's decoder availability.
+python3 Fixtures/check_audio.py "$work"
