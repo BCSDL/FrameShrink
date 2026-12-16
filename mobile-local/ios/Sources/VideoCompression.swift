@@ -25,6 +25,7 @@ enum VideoCompression {
         let profileCode: Int
         let pixels: OSType
         let description: CMFormatDescription
+        let hdr: StaticHDR
         let width: Int32
         let height: Int32
         let tags: [(CFString, CFString)]
@@ -43,6 +44,7 @@ enum VideoCompression {
             subtype = codec
             let full = (props[kCMFormatDescriptionExtension_FullRangeVideo] as? NSNumber)?.boolValue == true
             let tenBit: Bool
+            var metadata = StaticHDR()
             if codec == kCMVideoCodecType_H264, let avc = atoms["avcC"] as? Data, avc.count >= 7 {
                 profileCode = Int(avc[1])
                 switch profileCode {
@@ -59,18 +61,24 @@ enum VideoCompression {
                 tenBit = hevc[17] & 7 == 2
                 guard profileCode == (tenBit ? 2 : 1) else { throw error("此 HEVC 配置暂无法原样保留") }
                 profile = tenBit ? kVTProfileLevel_HEVC_Main10_AutoLevel : kVTProfileLevel_HEVC_Main_AutoLevel
+                try metadata.readConfiguration(hevc)
+                if let data = props[kCMFormatDescriptionExtension_MasteringDisplayColorVolume] as? Data {
+                    try metadata.add("mdcv",data)
+                }
+                if let data = props[kCMFormatDescriptionExtension_ContentLightLevelInfo] as? Data {
+                    try metadata.add("clli",data)
+                }
             } else {
                 throw error("当前设备无法按原始编码和位深处理此视频")
             }
+            hdr = metadata
             pixels = tenBit
                 ? (full ? kCVPixelFormatType_420YpCbCr10BiPlanarFullRange : kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange)
                 : (full ? kCVPixelFormatType_420YpCbCr8BiPlanarFullRange : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)
             tags = [
                 (kCMFormatDescriptionExtension_ColorPrimaries, kVTCompressionPropertyKey_ColorPrimaries),
                 (kCMFormatDescriptionExtension_TransferFunction, kVTCompressionPropertyKey_TransferFunction),
-                (kCMFormatDescriptionExtension_YCbCrMatrix, kVTCompressionPropertyKey_YCbCrMatrix),
-                (kCMFormatDescriptionExtension_MasteringDisplayColorVolume, kVTCompressionPropertyKey_MasteringDisplayColorVolume),
-                (kCMFormatDescriptionExtension_ContentLightLevelInfo, kVTCompressionPropertyKey_ContentLightLevelInfo)
+                (kCMFormatDescriptionExtension_YCbCrMatrix, kVTCompressionPropertyKey_YCbCrMatrix)
             ]
         }
 
@@ -101,6 +109,21 @@ enum VideoCompression {
                         try check(VTSessionSetProperty(session, key: destination, value: value as CFTypeRef), "保留色彩信息")
                     }
                 }
+                // Some iOS encoders do not expose these optional properties.
+                // The remuxer also writes the verified payloads as mdcv/clli.
+                if !hdr.values.isEmpty {
+                    for (tag, key) in [("mdcv", kVTCompressionPropertyKey_MasteringDisplayColorVolume),
+                                       ("clli", kVTCompressionPropertyKey_ContentLightLevelInfo)] {
+                        if let payload = hdr.values[tag] {
+                            let code = VTSessionSetProperty(session, key: key, value: payload as CFData)
+                            if code != kVTPropertyNotSupportedErr && code != kVTPropertyReadOnlyErr {
+                                try check(code, "保留 HDR10 元数据")
+                            }
+                        }
+                    }
+                    _ = VTSessionSetProperty(session, key: kVTCompressionPropertyKey_HDRMetadataInsertionMode,
+                                             value: kVTHDRMetadataInsertionMode_Auto)
+                }
                 try check(VTCompressionSessionPrepareToEncodeFrames(session), "准备编码器")
                 return session
             } catch {
@@ -117,6 +140,9 @@ enum VideoCompression {
             }
             let source = (CMFormatDescriptionGetExtensions(description) as NSDictionary?) ?? [:]
             let output = (CMFormatDescriptionGetExtensions(desc) as NSDictionary?) ?? [:]
+            guard hdr.values.allSatisfy({ result.hdr.values[$0.key] == $0.value }) else {
+                throw error("未能保留 HDR10 静态元数据")
+            }
             for (key, _) in tags {
                 if let original = source[key] as? NSObject, !original.isEqual(output[key]) {
                     throw error("无法原样保留色彩或 HDR 标记")
@@ -310,7 +336,7 @@ enum VideoCompression {
                 duration: range.duration, fps: fps, scale: scale, pass: pass, progress: progress)
             try Task.checkCancellation()
             progress(0.985, pass, frames)
-            try MovieTimeline.replaceVideo(source, encoded: video, output: output)
+            try MovieTimeline.replaceVideo(source, encoded: video, output: output, hdr: format.hdr)
             try Task.checkCancellation()
             var fresh = output
             fresh.removeAllCachedResourceValues()

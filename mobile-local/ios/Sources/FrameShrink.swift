@@ -288,7 +288,7 @@ private struct ExportView: View {
         NavigationStack {
             Form {
                 if trial.ready {
-                    Section("真机测试 · 1080p60 · 128 MiB") {
+                    Section(trial.sectionTitle) {
                         Text(trial.message)
                         if trial.running {
                             Button("停止测试") { trial.stop() }

@@ -269,6 +269,66 @@ private struct ChunkReader {
     }
 }
 
+/// Static HDR10 fields use identical big-endian payloads in HEVC SEI messages
+/// and in QuickTime mdcv/clli. Never copy an old VPS/SPS/PPS into a new stream.
+struct StaticHDR {
+    private(set) var values: [String: Data] = [:]
+
+    mutating func add(_ tag: String, _ payload: Data) throws {
+        guard payload.count == (tag == "mdcv" ? 24 : 4),
+              values[tag] == nil || values[tag] == payload else {
+            throw ExportError.message("HDR10 静态元数据损坏或互相冲突")
+        }
+        values[tag] = payload
+    }
+
+    mutating func readConfiguration(_ config: Data) throws {
+        guard config.count >= 23, config.count <= 4_194_304, config[0] == 1 else { throw badIndex() }
+        var pos = 23
+        for _ in 0..<Int(config[22]) {
+            let count = Int(try config.word(pos+1,2))
+            pos += 3
+            for _ in 0..<count {
+                let size = Int(try config.word(pos,2))
+                pos += 2
+                guard size >= 2, pos+size <= config.count else { throw badIndex() }
+                if [39,40].contains((config[pos] >> 1) & 63) {
+                    try readSEI(config.subdata(in: (pos+2)..<(pos+size)))
+                }
+                pos += size
+            }
+        }
+    }
+
+    private mutating func readSEI(_ escaped: Data) throws {
+        var bytes = [UInt8](), zeros = 0
+        for byte in escaped {
+            if zeros == 2 && byte == 3 { zeros = 0; continue }
+            bytes.append(byte)
+            zeros = byte == 0 ? zeros+1 : 0
+        }
+        var pos = 0
+        func number() throws -> Int {
+            var result = 0
+            while pos < bytes.count {
+                let octet = bytes[pos]
+                pos += 1
+                result += Int(octet)
+                if octet != 255 { return result }
+            }
+            throw badIndex()
+        }
+        while pos+1 < bytes.count {
+            let type = try number(), length = try number()
+            guard pos+length <= bytes.count else { throw badIndex() }
+            if type == 137 || type == 144 {
+                try add(type == 137 ? "mdcv" : "clli", Data(bytes[pos..<(pos+length)]))
+            }
+            pos += length
+        }
+    }
+}
+
 enum MovieTimeline {
     private static func ratio(_ value: Double) throws -> (UInt64,UInt64) {
         guard value.isFinite, value > 0 else { throw badIndex() }
@@ -325,7 +385,7 @@ enum MovieTimeline {
     // VisualSampleEntry is 86 bytes including its header. Keep the encoder's
     // bitstream configuration and bitrate. Derive all display metadata from
     // the source, including the absence of a colour or pixel-aspect tag.
-    private static func videoDescription(_ original: Atom, _ rendered: Atom) throws {
+    private static func videoDescription(_ original: Atom, _ rendered: Atom, hdr: StaticHDR) throws {
         let old = try original.one("stsd").data, next = try rendered.one("stsd")
         let new = next.data, codec = try old.name(12)
         guard old.count >= 94, new.count >= 94, try old.word(8) == UInt64(old.count-8),
@@ -335,15 +395,37 @@ enum MovieTimeline {
         }
         let config = codec == "avc1" ? "avcC" : "hvcC"
         func extensions(_ description: Data) throws -> [Atom] {
-            let container = try Atom("stbl",description.subdata(in:94..<description.count))
-            _ = try container.one(config)
-            let fields = container.children ?? []
-            guard fields.allSatisfy({ [config,"btrt","colr","pasp","clap","gama","fiel","free","pixi"].contains($0.kind) }) else {
-                throw ExportError.message("视频包含无法安全替换的样本描述扩展")
+            var fields = [Atom](), pos = 94
+            while pos < description.count {
+                // QuickTime permits a trailing four-byte zero terminator.
+                if description.count-pos == 4, try description.word(pos) == 0 { break }
+                let head = description.subdata(in: pos..<min(pos+16,description.count))
+                let (name,width,size) = try Atom.header(head, available: UInt64(description.count-pos))
+                guard [config,"btrt","colr","pasp","clap","gama","fiel","free","pixi","mdcv","clli"].contains(name) else {
+                    throw ExportError.message("视频包含无法安全替换的样本描述扩展（" + name + "）")
+                }
+                try fields.append(Atom(name,description.subdata(in:(pos+width)..<(pos+Int(size)))))
+                pos += Int(size)
             }
+            guard fields.filter({ $0.kind == config }).count == 1 else { throw badIndex() }
             return fields
         }
         let incoming = try extensions(new), prior = try extensions(old)
+        var originalHDR = hdr
+        if codec == "hvc1" {
+            func merge(_ fields: [Atom], into metadata: inout StaticHDR) throws {
+                for field in fields {
+                    if field.kind == "hvcC" { try metadata.readConfiguration(field.data) }
+                    if field.kind == "mdcv" || field.kind == "clli" { try metadata.add(field.kind,field.data) }
+                }
+            }
+            try merge(prior, into:&originalHDR)
+            var encodedHDR = StaticHDR()
+            try merge(incoming, into:&encodedHDR)
+            guard encodedHDR.values.allSatisfy({ originalHDR.values[$0.key] == $0.value }) else {
+                throw ExportError.message("编码器更改了 HDR10 静态元数据，已停止")
+            }
+        }
         var result = new.subdata(in:0..<94)
         for field in incoming where field.kind == config || field.kind == "btrt" {
             if field.kind == "avcC", let source = prior.first(where: { $0.kind == "avcC" }) {
@@ -353,6 +435,9 @@ enum MovieTimeline {
         }
         for field in prior where field.kind != config && field.kind != "btrt" {
             try result.append(field.encoded())
+        }
+        for tag in ["mdcv","clli"] where !prior.contains(where: { $0.kind == tag }) {
+            if let data = originalHDR.values[tag] { try result.append(Atom(tag,data).encoded()) }
         }
         try result.put(UInt64(result.count-8),at:8)
         next.data = result
@@ -398,7 +483,7 @@ enum MovieTimeline {
         try md.data.put(length,at:8+2*w,width:w)
     }
 
-    static func replaceVideo(_ source: URL, encoded: URL, output: URL) throws {
+    static func replaceVideo(_ source: URL, encoded: URL, output: URL, hdr: StaticHDR = StaticHDR()) throws {
         let input = try FilmIndex(source), compressed = try FilmIndex(encoded)
         let video = try videoTrack(input), replacement = try videoTrack(compressed,generated:true)
         guard compressed.movie.all("trak").count == 1, let brand = input.fileType else { throw badIndex() }
@@ -414,7 +499,7 @@ enum MovieTimeline {
         }
         try replaceClock(video,with:replacement,movieScale:input.movie.one("mvhd").timescale())
         let replacementTable = try table(replacement)
-        try videoDescription(table(video),replacementTable)
+        try videoDescription(table(video),replacementTable,hdr:hdr)
         try video.one("mdia").one("minf").replace(replacementTable)
         let payload = extras.reduce(new.bytes) { $0 + $1.bytes }
         let start = brand.upperBound-brand.lowerBound + 16

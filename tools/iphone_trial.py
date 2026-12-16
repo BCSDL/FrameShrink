@@ -164,6 +164,47 @@ VIDEO = COMMON + ("width", "height", "sample_aspect_ratio", "pix_fmt", "color_ra
                   "color_transfer", "color_primaries", "chroma_location", "field_order",
                   "avg_frame_rate", "r_frame_rate", "rotation", "displaymatrix", "decoded_frames")
 AUDIO = COMMON + ("sample_fmt", "sample_rate", "channels", "channel_layout", "bits_per_sample", "extradata_hash")
+HDR10_FIELDS = {
+    "Mastering display metadata": ("mastering_display", (
+        "red_x", "red_y", "green_x", "green_y", "blue_x", "blue_y",
+        "white_point_x", "white_point_y", "min_luminance", "max_luminance",
+    )),
+    "Content light level metadata": ("content_light", ("max_content", "max_average")),
+}
+
+
+def _hdr10_static(info):
+    """Normalize static HDR values, including equal fractions with different scales."""
+    if not info.get("frames"):
+        raise ValueError("未能解码视频开头的画面，无法检查 HDR 元数据")
+    values = {}
+    for section in (*info.get("streams", []), *info["frames"]):
+        for entry in section.get("side_data_list", []):
+            kind = entry.get("side_data_type")
+            if kind not in HDR10_FIELDS:
+                continue
+            key, fields = HDR10_FIELDS[kind]
+            try:
+                numbers = {field: Fraction(str(entry[field])) for field in fields}
+            except (ValueError, KeyError, ZeroDivisionError) as error:
+                raise ValueError(f"HDR 元数据无效或不完整（{kind}）") from error
+            if any(value < 0 for value in numbers.values()):
+                raise ValueError(f"HDR 元数据包含负值（{kind}）")
+            normalized = {field: str(value) for field, value in numbers.items()}
+            if key in values and values[key] != normalized:
+                raise ValueError(f"视频开头的 HDR 静态元数据存在冲突（{kind}）")
+            values[key] = normalized
+    return values
+
+
+def _probe_hdr10(path):
+    # MP4 can carry fields in the container and/or in HEVC SEI messages.
+    # Inspect decoded frames at the start. _full_decode checks the full movie.
+    data = subprocess.check_output([
+        "ffprobe", "-v", "error", "-select_streams", "v:0", "-read_intervals", "%+#32",
+        "-show_entries", "frame=pts:frame_side_data:stream_side_data", "-of", "json", path
+    ], timeout=60)
+    return _hdr10_static(json.loads(data))
 
 
 def _packet_hashes(lines, time_base):
@@ -262,6 +303,8 @@ def _media(path: Path) -> dict:
     video["rotation"] = int(transform.get("rotation", video.get("tags", {}).get("rotate", 0))) % 360
     video["displaymatrix"] = transform.get("displaymatrix")
     video.pop("extradata_hash", None)  # Video is re-encoded. Decoder initialization data may change.
+    if video["codec_name"] == "hevc" or video.get("color_transfer") == "smpte2084":
+        video["hdr10_static"] = _probe_hdr10(path)
     video["presentation_sha256"] = _presentation_digest(path, Fraction(video["time_base"]))
     packets = _audio_packets(path, Fraction(audio["time_base"]))
     video["decoded_frames"] = _full_decode(path)
@@ -276,6 +319,14 @@ def _compare_media(source, output):
     for kind, fields in (("video", VIDEO), ("audio", AUDIO), ("audio_packets", source["audio_packets"])):
         before, after = source[kind], output[kind]
         checks[kind] = {key: before.get(key) == after.get(key) for key in fields}
+    original, rendered = source["video"], output["video"]
+    if "hdr10_static" in original or "hdr10_static" in rendered:
+        checks["video"]["hdr10_static"] = original.get("hdr10_static") == rendered.get("hdr10_static")
+        if original.get("color_transfer") == "smpte2084":
+            # Our HDR10 fixture requires both records. Two empty probes are not evidence.
+            required = {key for key, _ in HDR10_FIELDS.values()}
+            checks["video"]["hdr10_complete"] = all(
+                required.issubset(video.get("hdr10_static", {})) for video in (original, rendered))
     checks["video"]["frame_count_verified"] = all(
         int(info["video"]["nb_frames"]) == info["video"]["decoded_frames"] for info in (source, output))
     checks["audio"]["packet_count_verified"] = all(

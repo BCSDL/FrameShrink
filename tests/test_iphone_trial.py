@@ -201,6 +201,55 @@ def transcode(*args):
     subprocess.run(["ffmpeg", "-v", "error", "-nostdin", "-n", *args], check=True, timeout=30)
 
 
+def test_hdr_static_uses_exact_rationals_and_rejects_invalid_or_conflicting_records():
+    entry = {"side_data_type": "Content light level metadata", "max_content": 1000, "max_average": 400}
+    info = {"streams": [{"side_data_list": [entry]}],
+            "frames": [{"side_data_list": [dict(entry, max_average="800/2")]}]}
+    assert trial._hdr10_static(info) == {"content_light": {"max_content": "1000", "max_average": "400"}}
+    for bad in ("1/0", None, "NaN", -2, "800001/2000"):
+        info["frames"][0]["side_data_list"][0]["max_average"] = bad
+        with pytest.raises(ValueError, match="HDR"):
+            trial._hdr10_static(info)
+    with pytest.raises(ValueError, match="HDR"):
+        trial._hdr10_static({"frames": []})
+
+
+def test_hevc_hdr10_metadata_survives_or_fails_audit():
+    if not shutil.which("ffprobe") or not shutil.which("ffmpeg"):
+        pytest.skip("FFmpeg required")
+    if b"libx265" not in subprocess.check_output(["ffmpeg", "-v", "error", "-encoders"], timeout=10):
+        pytest.skip("libx265 required")
+    with trial.scratch("iphone-hdr10-tests") as work:
+        def encode(name, options):
+            file = work / (name + ".mp4")
+            transcode("-f", "lavfi", "-i", "testsrc2=size=160x120:rate=24",
+                      "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
+                      "-t", "0.5", "-c:v", "libx265", "-preset", "ultrafast",
+                      "-vf", "setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc:range=limited",
+                      "-pix_fmt", "yuv420p10le", "-tag:v", "hvc1", "-color_range", "tv",
+                      "-colorspace", "bt2020nc", "-color_primaries", "bt2020", "-color_trc", "smpte2084",
+                      "-x265-params", "pools=1:log-level=error:" + options, "-c:a", "aac", "-ac", "2", file)
+            return file
+
+        mastering = "master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,50)"
+        source = encode("原片", mastering + ":max-cll=1000,400")
+        remux = work / "复制.mp4"
+        transcode("-i", source, "-c", "copy", "-tag:v", "hvc1", remux)
+        report = trial.audit_pair(source, remux)
+        assert report["strict_match"] and report["checks"]["video"]["hdr10_complete"]
+        video = report["source"]["video"]
+        assert video["decoded_frames"] == 12
+        assert video["hdr10_static"]["mastering_display"]["min_luminance"] == "1/200"
+        assert video["hdr10_static"]["content_light"] == {"max_content": "1000", "max_average": "400"}
+        for name, options in (("亮度变化", mastering + ":max-cll=1000,401"), ("缺少母版信息", "max-cll=1000,400")):
+            output = encode(name, options)
+            changed = trial._media(output)
+            compared = trial._compare_media(report["source"], changed)
+            assert not compared["strict_match"] and not compared["checks"]["video"]["hdr10_static"]
+            assert changed["video"]["color_transfer"] == "smpte2084"
+        assert not trial._compare_media(changed, changed)["checks"]["video"]["hdr10_complete"]
+
+
 @pytest.fixture
 def media():
     if not shutil.which("ffprobe") or not shutil.which("ffmpeg"):

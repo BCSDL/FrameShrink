@@ -26,8 +26,8 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: org.frameshrink.mobile
-        MARKETING_VERSION: 0.2.9
-        CURRENT_PROJECT_VERSION: 209
+        MARKETING_VERSION: 0.2.10
+        CURRENT_PROJECT_VERSION: 210
         TARGETED_DEVICE_FAMILY: "1,2"
         GENERATE_INFOPLIST_FILE: NO
         SWIFT_VERSION: "5.0"
