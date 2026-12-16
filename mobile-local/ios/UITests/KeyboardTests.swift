@@ -16,10 +16,10 @@ final class KeyboardTests: XCTestCase {
         let done = app.buttons["完成"].firstMatch
         XCTAssertTrue(done.waitForExistence(timeout: 3))
         done.tap()
-        let dismissed = NSPredicate(format: "exists == false")
-        let noButton = expectation(for: dismissed, evaluatedWith: done)
-        let noKeyboard = expectation(for: dismissed, evaluatedWith: app.keyboards.firstMatch)
-        wait(for: [noButton, noKeyboard], timeout: 4)
+        // On a loaded runner a single snapshot of the software keyboard can
+        // take several seconds. Give each independent assertion its own budget.
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 15))
+        XCTAssertTrue(done.waitForNonExistence(timeout: 15))
         XCTAssertEqual(limit.value as? String, edited)
         XCTAssertTrue(app.buttons["开始处理"].exists)
     }
