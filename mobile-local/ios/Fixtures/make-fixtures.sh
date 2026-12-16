@@ -1,6 +1,7 @@
 #!/bin/sh
 set -eu
 # All media are synthetic and are generated outside the checked-in fixtures.
+ffmpeg -y -v error -f lavfi -i testsrc2=size=640x360:rate=60 -f lavfi -i sine=sample_rate=48000 -t 5 -c:v libx264 -pix_fmt yuv420p -crf 12 -profile:v main -bf 2 -colorspace bt709 -c:a aac -ar 48000 -ac 2 -movflags +faststart Fixtures/strict.mp4
 ffmpeg -y -v error -f lavfi -i testsrc2=size=640x360:rate=24 -f lavfi -i sine=r=48000 -t 6 -c:v libx264 -preset ultrafast -crf 8 -pix_fmt yuv420p -c:a aac Fixtures/source.mp4
 ffmpeg -y -v error -f lavfi -i testsrc2=size=160x96:rate=120 -f lavfi -i sine=frequency=440:sample_rate=48000 -t 2 -c:v libx264 -bf 3 -pix_fmt yuv420p -c:a aac Fixtures/highrate.mp4
 srt=$(mktemp)

@@ -6,6 +6,7 @@ import UIKit
 @main
 struct FrameShrinkApp: App {
     @StateObject private var watch = FolderWatch()
+    init() { ContinuedExport.shared.register() }
     var body: some Scene {
         WindowGroup { ExportView().environmentObject(watch) }
     }
@@ -51,14 +52,19 @@ final class Exporter: ObservableObject {
     private var cancelled = false
     private var pending: URL?
     var onExportProgress: ((Float) -> Void)?
-    private var backgroundTask = UIBackgroundTaskIdentifier.invalid
-    private var expired = false
+    private(set) var encoding: VideoCompression.Result?
+    private(set) var backgroundMode = "idle"
+    private(set) var attempt = 0
+    private var continued = false
 
-    private func finishBackgroundTask() {
-        guard backgroundTask != .invalid else { return }
-        let task = backgroundTask
-        backgroundTask = .invalid
-        UIApplication.shared.endBackgroundTask(task)
+    private func report(_ fraction: Double, _ pass: Int, _ frames: Int) {
+        guard busy && !cancelled else { return }
+        attempt = pass
+        if continued { ContinuedExport.shared.update(fraction) }
+        let mode = backgroundMode == "continued" ? "可锁屏" : "建议保持前台"
+        let label = pass > 1 ? "第 \(pass) 次 · " : ""
+        status = "\(label)\(Int(fraction * 100))% · 已处理 \(frames) 帧 · \(mode)"
+        onExportProgress?(Float(fraction))
     }
 
     func cancel() {
@@ -76,20 +82,38 @@ final class Exporter: ObservableObject {
         pending = nil
     }
 
-    func process(_ source: URL, cap: Int64, allowConversion: Bool, edit: MovieEdit = .none) async {
+    func process(_ source: URL, cap: Int64, allowConversion: Bool, edit: MovieEdit = .none,
+                 manual: Bool = true) async {
         guard !busy else { return }
         busy = true
         product = nil
         cancelled = false
-        expired = false
+        encoding = nil
+        attempt = 0
+        backgroundMode = "foreground"
+        continued = false
         discard()
-        defer { finishBackgroundTask(); busy = false; session = nil }
+        defer {
+            if continued {
+                backgroundMode = ContinuedExport.shared.mode
+                ContinuedExport.shared.finish(success: product != nil)
+            }
+            busy = false
+            session = nil
+        }
         let scoped = source.startAccessingSecurityScopedResource()
         defer { if scoped { source.stopAccessingSecurityScopedResource() } }
         let files = FileManager.default
         do {
             let raw = try source.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
             guard raw.isRegularFile == true, (raw.fileSize ?? 0) > 0 else { throw ExportError.message("无法读取原视频") }
+            if manual, cap > 1, Int64(raw.fileSize ?? 0) >= cap {
+                status = "正在请求后台导出"
+                backgroundMode = await ContinuedExport.shared.begin { [weak self] in self?.cancel() }
+                guard backgroundMode != "busy" else { throw ExportError.message("请等待当前导出结束") }
+                continued = true
+                try checkCancellation()
+            }
             let dir = files.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
             try files.createDirectory(at: dir, withIntermediateDirectories: false)
             pending = dir
@@ -132,18 +156,22 @@ final class Exporter: ObservableObject {
                         status = "正在复制原片"
                         try await Task.detached { try FileManager.default.copyItem(at: source, to: sameFormat) }.value
                     } else { try files.moveItem(at: input, to: sameFormat) }
-                } else {
-                    guard allowConversion else { throw ExportError.message("视频超过上限。可开启系统兼容导出") }
+                } else if allowConversion {
                     output = dir.appendingPathComponent("FrameShrink.mp4")
-                    // iOS grants a limited completion window. Never claim continuous
-                    // background processing or keep the screen awake to fake it.
-                    backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "帧度 · 完成视频压缩") { [weak self] in
-                        guard let self else { return }
-                        self.expired = true
-                        self.cancel()
-                        self.finishBackgroundTask()
-                    }
                     try await compressCompatible(input, to: output, cap: cap)
+                } else {
+                    let original = input
+                    let destination = output
+                    let progress: VideoCompression.Progress = { [weak self] fraction, pass, frames in
+                        Task { @MainActor [weak self] in self?.report(fraction, pass, frames) }
+                    }
+                    let job = Task.detached(priority: .userInitiated) {
+                        try await VideoCompression.run(original, output: destination, cap: cap, progress: progress)
+                    }
+                    cancelTimeline = { job.cancel() }
+                    defer { cancelTimeline = nil }
+                    encoding = try await withTaskCancellationHandler(operation: { try await job.value },
+                                                                     onCancel: { job.cancel() })
                 }
             }
             try checkCancellation()
@@ -155,7 +183,8 @@ final class Exporter: ObservableObject {
             product = ExportFile(url: output)
         } catch {
             discard()
-            status = expired ? "系统后台时间已用尽，请保持前台重新处理" : (cancelled ? "已取消" : error.localizedDescription)
+            let expired = continued && ContinuedExport.shared.mode.hasPrefix("expired:")
+            status = expired ? "系统已结束后台任务，请返回前台重试" : (cancelled ? "已取消" : error.localizedDescription)
         }
     }
 
@@ -179,6 +208,7 @@ final class Exporter: ObservableObject {
         let observer = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 self?.onExportProgress?(encoder.progress)
+                if self?.continued == true { ContinuedExport.shared.update(Double(encoder.progress)) }
                 self?.status = "系统正在本机导出 · \(Int(encoder.progress * 100))%"
                 do { try await Task.sleep(nanoseconds: 500_000_000) } catch { return }
             }
@@ -305,8 +335,11 @@ private struct ExportView: View {
                 if needsCap {
                     Section("最终大小上限（MiB）") {
                         numberField(.cap, text: $cap)
-                        Toggle("允许系统兼容导出", isOn: $allowConversion)
-                        Text("达标时保留原码流。兼容导出使用系统 MP4 预设，可能改变音频、色彩及元数据。").font(.footnote)
+                        Text(operation == .combined ? "先按所选倍速处理音轨，再压缩视频。" : "只调整视频码率，原样保留音轨。已经达标的文件直接复制。").font(.footnote)
+                        DisclosureGroup("高级 · 兼容性") {
+                            Toggle("使用系统兼容导出", isOn: $allowConversion)
+                            Text("仅在主动开启时使用系统 MP4 预设，可能改变音频、色彩和其他元数据。").font(.footnote)
+                        }
                     }.disabled(model.busy || trial.running)
                 }
                 Section {

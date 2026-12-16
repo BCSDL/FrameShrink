@@ -29,6 +29,9 @@ private func gcd(_ a: UInt64, _ b: UInt64) -> UInt64 { b == 0 ? a : gcd(b, a % b
 
 private final class Atom {
     var kind: String
+    // QuickTime user data can include four-byte codes such as ©nam, whose
+    // first byte is not a valid UTF-8 character. Preserve those bytes exactly.
+    private var rawCode: Data?
     var data: Data
     var children: [Atom]?
     static let containers = ["moov","trak","mdia","minf","dinf","stbl","edts","udta"]
@@ -39,7 +42,9 @@ private final class Atom {
             var list: [Atom] = [], i = 0
             while i < data.count {
                 let (name,header,size) = try Atom.header(data.subdata(in: i..<min(i+16,data.count)), available: UInt64(data.count-i))
-                list.append(try Atom(name,data.subdata(in: (i+header)..<(i+Int(size)))))
+                let child = try Atom(name,data.subdata(in: (i+header)..<(i+Int(size))))
+                if name.utf8.count != 4 { child.rawCode = data.subdata(in: i+4..<i+8) }
+                list.append(child)
                 i += Int(size)
             }
             children = list
@@ -54,14 +59,15 @@ private final class Atom {
         return (name,width,length)
     }
     func encoded() throws -> Data {
-        guard kind.utf8.count == 4 else { throw badIndex() }
+        let tag = rawCode ?? Data(kind.utf8)
+        guard tag.count == 4 else { throw badIndex() }
         var payload = data
         if let children {
             for item in children { try payload.append(item.encoded()) }
         }
         var result = Data(repeating: 0,count: 8)
         try result.put(UInt64(payload.count)+8,at: 0)
-        result.replaceSubrange(4..<8,with: kind.utf8)
+        result.replaceSubrange(4..<8,with: tag)
         result.append(payload)
         return result
     }
@@ -95,6 +101,9 @@ private final class Atom {
 private struct FilmIndex {
     let movie: Atom, offset: UInt64
     let size: UInt64
+    private(set) var media: [Range<UInt64>] = []
+    private(set) var fileType: Range<UInt64>?
+    private(set) var otherBoxes = false
     init(_ url: URL) throws {
         let file = try FileHandle(forReadingFrom: url)
         defer { try? file.close() }
@@ -107,12 +116,18 @@ private struct FilmIndex {
             guard !["moof","sidx","mfra"].contains(name), try head.word(0) != 0 else {
                 throw ExportError.message("暂不支持分片或开放结尾的 MP4")
             }
-            if name == "moov" {
+            if name == "mdat" {
+                media.append((pos+UInt64(header))..<(pos+length))
+            } else if name == "ftyp", fileType == nil {
+                fileType = pos..<(pos+length)
+            } else if name == "moov" {
                 guard found == nil, length <= 128*1024*1024 else { throw badIndex() }
                 try file.seek(toOffset: pos+UInt64(header))
                 let data = try file.read(upToCount: Int(length)-header) ?? Data()
                 guard data.count == Int(length)-header else { throw badIndex() }
                 found = (try Atom("moov",data), pos)
+            } else if !["free","skip","wide"].contains(name) {
+                otherBoxes = true
             }
             pos += length
         }
@@ -133,6 +148,126 @@ private struct Clock {
 }
 
 struct ChapterEntry: Equatable { let ticks: UInt64; let title: Data }
+
+// A regular (non-fragmented) MP4 carries the data for each track in chunks.
+// Offsets in stco/co64 are absolute. Recompute them from stsc + stsz rather
+// than copying ranges up to the next offset, which may include another track.
+private struct MediaChunks {
+    let index: Atom
+    let ranges: [Range<UInt64>]
+    let samples: UInt64
+    let bytes: UInt64
+
+    init(_ track: Atom, file: FilmIndex) throws {
+        let media = try track.one("mdia").one("minf")
+        let refs = try media.one("dinf").one("dref")
+        let table = try media.one("stbl"), desc = try table.one("stsd")
+        guard try refs.data.word(4) == 1, try refs.data.name(12) == "url ", try refs.data.word(16) & 1 == 1,
+              try desc.data.word(4) == 1, try desc.data.word(22,2) == 1,
+              !["encv","enca"].contains(try desc.data.name(12)),
+              ["senc","saio","saiz","stz2"].allSatisfy({ table.all($0).isEmpty }) else {
+            throw ExportError.message("暂不支持外部引用、加密或多样本描述的 MP4 轨道")
+        }
+        let lists = table.all("stco") + table.all("co64")
+        guard lists.count == 1 else { throw badIndex() }
+        let offsets = lists[0], width = offsets.kind == "stco" ? 4 : 8
+        let count = try offsets.rows(width), sc = try table.one("stsc"), rows = try sc.rows(12)
+        let sz = try table.one("stsz").data, fixed = try sz.word(4), total = try sz.word(8)
+        guard sz.count == (fixed > 0 ? 12 : 12 + 4 * Int(total)), count <= 2_000_000,
+              (count == 0 && rows == 0 && total == 0) || (count > 0 && rows > 0 && rows <= count) else {
+            throw badIndex()
+        }
+        var result: [Range<UInt64>] = []
+        result.reserveCapacity(count)
+        var consumed: UInt64 = 0, sum: UInt64 = 0, box = 0, last: UInt64 = 0
+        for i in 0..<rows {
+            let p = 8+i*12, first = Int(try sc.data.word(p))
+            let stop = i+1 < rows ? Int(try sc.data.word(p+12)) : count+1
+            let group = try sc.data.word(p+4)
+            guard first == result.count+1, first < stop, stop <= count+1, group > 0,
+                  try sc.data.word(p+8) == 1 else { throw badIndex() }
+            for j in first..<stop {
+                if j % 4096 == 0 { try Task.checkCancellation() }
+                let at = try offsets.data.word(8+(j-1)*width,width)
+                guard consumed+group <= total, at >= last else { throw badIndex() }
+                var bytes = try times(fixed,group)
+                if fixed == 0 {
+                    for n in Int(consumed)..<Int(consumed+group) { bytes += try sz.word(12+n*4) }
+                }
+                consumed += group
+                while box < file.media.count && file.media[box].upperBound < at { box += 1 }
+                guard box < file.media.count, file.media[box].lowerBound <= at,
+                      bytes <= file.media[box].upperBound-at else { throw badIndex() }
+                last = at+bytes
+                sum += bytes
+                result.append(at..<last)
+            }
+        }
+        guard consumed == total else { throw badIndex() }
+        index = offsets
+        ranges = result
+        samples = total
+        bytes = sum
+    }
+
+    func relocate(to start: UInt64) throws {
+        let width = index.kind == "co64" || start + bytes > UInt32.max ? 8 : 4
+        var data = Data(repeating: 0, count: 8 + width*ranges.count)
+        try data.put(UInt64(ranges.count), at: 4)
+        var position = start
+        for (i,r) in ranges.enumerated() {
+            try data.put(position, at: 8+i*width, width: width)
+            position += r.upperBound-r.lowerBound
+        }
+        index.kind = width == 8 ? "co64" : "stco"
+        index.data = data
+    }
+}
+
+// Cache reads across interleaved AAC/subtitle chunks and batch writes. Large
+// consecutive video samples pass through in bounded blocks without a remux
+// buffer proportional to the movie's length.
+private struct ChunkReader {
+    let handle: FileHandle
+    let size: UInt64
+    private var cache = Data()
+    private var base: UInt64 = 0
+    private var pending = Data()
+    private let block = 1_048_576
+
+    init(_ handle: FileHandle, size: UInt64) {
+        self.handle = handle
+        self.size = size
+    }
+
+    mutating func copy(_ ranges: [Range<UInt64>], into output: FileHandle) throws {
+        for range in ranges {
+            var pos = range.lowerBound
+            while pos < range.upperBound {
+                if pos < base || pos >= base + UInt64(cache.count) {
+                    try Task.checkCancellation()
+                    try handle.seek(toOffset: pos)
+                    let count = Int(min(UInt64(block),size-pos))
+                    cache = try handle.read(upToCount: count) ?? Data()
+                    guard cache.count == count, count > 0 else { throw badIndex() }
+                    base = pos
+                }
+                let begin = Int(pos-base)
+                let n = min(cache.count-begin,Int(range.upperBound-pos))
+                pending.append(cache[begin..<(begin+n)])
+                pos += UInt64(n)
+                if pending.count >= block {
+                    try output.write(contentsOf: pending)
+                    pending.removeAll(keepingCapacity: true)
+                }
+            }
+        }
+        if !pending.isEmpty {
+            try output.write(contentsOf: pending)
+            pending.removeAll(keepingCapacity: true)
+        }
+    }
+}
 
 enum MovieTimeline {
     private static func ratio(_ value: Double) throws -> (UInt64,UInt64) {
@@ -169,6 +304,155 @@ enum MovieTimeline {
         }
     }
     private static func table(_ tr: Atom) throws -> Atom { try tr.one("mdia").one("minf").one("stbl") }
+
+    private static func videoTrack(_ file: FilmIndex, generated: Bool = false) throws -> Atom {
+        guard !file.otherBoxes, file.fileType != nil, !file.media.isEmpty,
+              file.movie.all("pssh").isEmpty, generated || file.movie.all("meta").isEmpty else {
+            throw ExportError.message("无法安全重封装此 MP4/MOV 的附加数据")
+        }
+        let videos = try file.movie.all("trak").filter { try $0.one("mdia").one("hdlr").data.name(8) == "vide" }
+        guard videos.count == 1 else { throw ExportError.message("重封装需要恰好一条视频轨") }
+        return videos[0]
+    }
+
+    static func retainedBytes(_ source: URL) throws -> Int64 {
+        let file = try FilmIndex(source)
+        let chunks = try MediaChunks(videoTrack(file),file:file)
+        guard chunks.bytes > 0, let result = Int64(exactly: file.size-chunks.bytes) else { throw badIndex() }
+        return result
+    }
+
+    // VisualSampleEntry is 86 bytes including its header. Keep the encoder's
+    // bitstream configuration and bitrate. Derive all display metadata from
+    // the source, including the absence of a colour or pixel-aspect tag.
+    private static func videoDescription(_ original: Atom, _ rendered: Atom) throws {
+        let old = try original.one("stsd").data, next = try rendered.one("stsd")
+        let new = next.data, codec = try old.name(12)
+        guard old.count >= 94, new.count >= 94, try old.word(8) == UInt64(old.count-8),
+              try new.word(8) == UInt64(new.count-8), try new.name(12) == codec,
+              ["avc1","hvc1"].contains(codec), try old.word(40) == new.word(40) else {
+            throw ExportError.message("替换视频的编码或画面尺寸与源片不一致")
+        }
+        let config = codec == "avc1" ? "avcC" : "hvcC"
+        func extensions(_ description: Data) throws -> [Atom] {
+            let container = try Atom("stbl",description.subdata(in:94..<description.count))
+            _ = try container.one(config)
+            let fields = container.children ?? []
+            guard fields.allSatisfy({ [config,"btrt","colr","pasp","clap","gama","fiel","free","pixi"].contains($0.kind) }) else {
+                throw ExportError.message("视频包含无法安全替换的样本描述扩展")
+            }
+            return fields
+        }
+        let incoming = try extensions(new), prior = try extensions(old)
+        var result = new.subdata(in:0..<94)
+        for field in incoming where field.kind == config || field.kind == "btrt" {
+            if field.kind == "avcC", let source = prior.first(where: { $0.kind == "avcC" }) {
+                field.data = try AVCColour.restore(field.data, from: source.data)
+            }
+            try result.append(field.encoded())
+        }
+        for field in prior where field.kind != config && field.kind != "btrt" {
+            try result.append(field.encoded())
+        }
+        try result.put(UInt64(result.count-8),at:8)
+        next.data = result
+    }
+
+    private static func replaceClock(_ original: Atom, with rendered: Atom, movieScale: UInt64) throws {
+        let tk = try original.one("tkhd"), width = try tk.width()
+        let duration = try tk.data.word(12+2*width,width)
+        guard movieScale > 0, duration > 0 else { throw badIndex() }
+        // The incoming samples have been decoded onto a zero-based presentation
+        // timeline with reordering disabled. Never reuse the source B-frame delay.
+        for track in [original,rendered] {
+            guard track.all("edts").count <= 1 else { throw badIndex() }
+            if let ed = track.all("edts").first {
+                let edit = try ed.one("elst"), w = try edit.width()
+                guard try edit.rows(2*w+4) == 1, try edit.data.word(8+2*w) == 65536,
+                      try edit.data.word(8+w,w) >> (8*w-1) == 0 else {
+                    throw ExportError.message("无法可靠替换含时间间隙、剪辑或变速的视频轨")
+                }
+                if track === rendered {
+                    guard try edit.data.word(8+w,w) == 0 else { throw badIndex() }
+                } else {
+                    guard try edit.data.word(8,w) == duration else { throw badIndex() }
+                    try edit.data.put(0,at:8+w,width:w)
+                }
+            }
+        }
+        let tab = try table(rendered)
+        for ct in tab.all("ctts") {
+            for i in 0..<(try ct.rows(8)) {
+                guard try ct.data.word(12+8*i) == 0 else { throw badIndex() }
+            }
+        }
+        let md = try original.one("mdia").one("mdhd"), fresh = try rendered.one("mdia").one("mdhd")
+        let w = try md.width(), v = try fresh.width()
+        let scale = try fresh.timescale(), length = try fresh.data.word(8+2*v,v)
+        guard scale > 0, length > 0,
+              abs(Double(duration)/Double(movieScale) - Double(length)/Double(scale))
+                <= 1.0/Double(movieScale) + 1.0/Double(scale) else {
+            throw ExportError.message("替换视频时长与原片不符")
+        }
+        try md.data.put(scale,at:4+2*w)
+        try md.data.put(length,at:8+2*w,width:w)
+    }
+
+    static func replaceVideo(_ source: URL, encoded: URL, output: URL) throws {
+        let input = try FilmIndex(source), compressed = try FilmIndex(encoded)
+        let video = try videoTrack(input), replacement = try videoTrack(compressed,generated:true)
+        guard compressed.movie.all("trak").count == 1, let brand = input.fileType else { throw badIndex() }
+        let old = try MediaChunks(video,file:input), new = try MediaChunks(replacement,file:compressed)
+        guard new.bytes > 0, old.samples == new.samples else {
+            throw ExportError.message("替换视频帧数与源片不一致")
+        }
+        let extras = try input.movie.all("trak").filter { $0 !== video }.map { try MediaChunks($0,file:input) }
+        var end: UInt64 = 0
+        for r in (old.ranges + extras.flatMap({ $0.ranges })).filter({ !$0.isEmpty }).sorted(by: { $0.lowerBound < $1.lowerBound }) {
+            guard r.lowerBound >= end else { throw badIndex() }
+            end = r.upperBound
+        }
+        try replaceClock(video,with:replacement,movieScale:input.movie.one("mvhd").timescale())
+        let replacementTable = try table(replacement)
+        try videoDescription(table(video),replacementTable)
+        try video.one("mdia").one("minf").replace(replacementTable)
+        let payload = extras.reduce(new.bytes) { $0 + $1.bytes }
+        let start = brand.upperBound-brand.lowerBound + 16
+        var mdat = Data(repeating: 0,count:16)
+        try mdat.put(1,at:0)
+        mdat.replaceSubrange(4..<8,with:"mdat".utf8)
+        try mdat.put(payload+16,at:8,width:8)
+
+        try Task.checkCancellation()
+        let sourceFile = try FileHandle(forReadingFrom: source)
+        defer { try? sourceFile.close() }
+        let videoFile = try FileHandle(forReadingFrom: encoded)
+        defer { try? videoFile.close() }
+        try Data().write(to:output, options:.withoutOverwriting)
+        var committed = false
+        defer { if !committed { try? FileManager.default.removeItem(at:output) } }
+        let out = try FileHandle(forUpdating:output)
+        defer { try? out.close() }
+        var originalReader = ChunkReader(sourceFile,size:input.size)
+        var encodedReader = ChunkReader(videoFile,size:compressed.size)
+        try originalReader.copy([brand],into:out)
+        try out.write(contentsOf:mdat)
+        for chunks in extras {
+            try chunks.relocate(to:out.offset())
+            try originalReader.copy(chunks.ranges,into:out)
+        }
+        try new.relocate(to:out.offset())
+        try encodedReader.copy(new.ranges,into:out)
+        let at = try out.offset()
+        guard at == start+payload else { throw badIndex() }
+        let bytes = try input.movie.encoded()
+        try out.write(contentsOf:bytes)
+        try out.synchronize()
+        try out.seek(toOffset:at)
+        guard try out.read(upToCount:bytes.count) == bytes else { throw badIndex() }
+        try Task.checkCancellation()
+        committed = true
+    }
 
     private static func chapters(_ movie: Atom, _ rate: Double) throws -> [ChapterEntry] {
         var result: [ChapterEntry] = []

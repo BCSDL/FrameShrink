@@ -56,6 +56,9 @@ def build(work: Path) -> tuple[list[Path], str]:
     app = payload / "FrameShrink.app"
     (work / "DerivedData/Build/Products/Release-iphoneos/FrameShrink.app").rename(app)
     meta = plistlib.loads((app / "Info.plist").read_bytes())
+    if ("processing" not in meta.get("UIBackgroundModes", []) or
+            meta.get("BGTaskSchedulerPermittedIdentifiers") != [meta["CFBundleIdentifier"] + ".export"]):
+        raise ValueError("Invalid continued processing task configuration")
     version = meta["CFBundleShortVersionString"]
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version) or set(meta["UIDeviceFamily"]) != {1, 2}:
         raise ValueError("Invalid iPhone/iPad target or release version")

@@ -4,6 +4,23 @@ import AVFoundation
 
 @MainActor
 final class EditTests: XCTestCase {
+    func testDefaultCompressionPreservesAudioPacketsAndVideoClock() async throws {
+        let input = try fixture("strict")
+        let model = Exporter()
+        defer { model.discard() }
+        let limit = Int64(try XCTUnwrap(input.resourceValues(forKeys: [.fileSizeKey]).fileSize) * 2 / 3)
+        await model.process(input, cap: limit, allowConversion: false)
+        let url = try XCTUnwrap(model.product?.url, model.status)
+        XCTAssertLessThan(Int64(try XCTUnwrap(url.resourceValues(forKeys: [.fileSizeKey]).fileSize)), limit)
+        let a = try await samples(input, .audio), b = try await samples(url, .audio)
+        XCTAssertFalse(a.isEmpty)
+        XCTAssertEqual(a.map(\.1), b.map(\.1))
+        XCTAssertEqual(a.map(\.0), b.map(\.0))
+        let p = try await samples(input, .video), q = try await samples(url, .video)
+        XCTAssertEqual(p.map(\.0).sorted(), q.map(\.0).sorted())
+        XCTAssertEqual(p.count, model.encoding?.frames)
+    }
+
     func fixture(_ name: String) throws -> URL {
         try XCTUnwrap(Bundle(for: type(of: self)).url(forResource: name, withExtension: "mp4"))
     }

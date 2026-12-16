@@ -23,6 +23,9 @@ jobs:
       - run: python mobile-local/verify_browser.py
   ios:
     runs-on: macos-15
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - run: brew install xcodegen && (command -v ffmpeg || brew install ffmpeg)

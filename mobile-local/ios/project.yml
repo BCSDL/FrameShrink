@@ -7,6 +7,16 @@ targets:
   FrameShrink:
     type: application
     platform: iOS
+    info:
+      path: Info.plist
+      properties:
+        CFBundleDisplayName: 帧度
+        UIBackgroundModes: [processing]
+        BGTaskSchedulerPermittedIdentifiers:
+          - $(PRODUCT_BUNDLE_IDENTIFIER).export
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+        UILaunchScreen: {}
     sources:
       - Sources
       - path: ../../LICENSE
@@ -14,14 +24,10 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: org.frameshrink.mobile
-        MARKETING_VERSION: 0.2.8
-        CURRENT_PROJECT_VERSION: 208
+        MARKETING_VERSION: 0.2.9
+        CURRENT_PROJECT_VERSION: 209
         TARGETED_DEVICE_FAMILY: "1,2"
-        GENERATE_INFOPLIST_FILE: YES
-        INFOPLIST_KEY_CFBundleDisplayName: 帧度
-        INFOPLIST_KEY_UILaunchScreen_Generation: YES
-        INFOPLIST_KEY_UIFileSharingEnabled: YES
-        INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace: YES
+        GENERATE_INFOPLIST_FILE: NO
         SWIFT_VERSION: "5.0"
   FrameShrinkTests:
     type: bundle.unit-test

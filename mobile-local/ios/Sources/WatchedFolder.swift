@@ -332,7 +332,8 @@ final class FolderWatch: ObservableObject {
             guard !videoTracks.isEmpty else {
                 throw ExportError.message("无法读取完整的视频轨道")
             }
-            await encoder.process(local, cap:rule.preset.cap, allowConversion:rule.preset.conversion, edit:rule.preset.edit)
+            await encoder.process(local, cap:rule.preset.cap, allowConversion:rule.preset.conversion,
+                                  edit:rule.preset.edit, manual: false)
             try valid(token)
             guard let product = encoder.product?.url else { throw ExportError.message(encoder.status) }
             let digest = try await Task.detached { try checksum(product) }.value

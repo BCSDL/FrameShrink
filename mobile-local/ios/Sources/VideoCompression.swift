@@ -1,0 +1,340 @@
+import AVFoundation
+import VideoToolbox
+
+/// Only the video elementary stream passes through an encoder. All other
+/// tracks and the movie-level timeline come from the original container.
+enum VideoCompression {
+    struct Result: Sendable {
+        let hardware: Bool
+        let encoder: String
+        let frames: Int
+        let attempts: Int
+    }
+    typealias Progress = @Sendable (Double, Int, Int) -> Void
+
+    private static func error(_ message: String) -> ExportError { .message(message) }
+    private static func check(_ code: OSStatus, _ step: String) throws {
+        if code != noErr { throw error("\(step)失败（VideoToolbox \(code)）") }
+    }
+
+    /// Use the source's sample description, not the decoded pixel-buffer
+    /// defaults. Unknown and unsupported profiles are not interchangeable.
+    private struct Format {
+        let subtype: CMVideoCodecType
+        let profile: CFString
+        let profileCode: Int
+        let pixels: OSType
+        let description: CMFormatDescription
+        let width: Int32
+        let height: Int32
+        let tags: [(CFString, CFString)]
+        var name: String { subtype == kCMVideoCodecType_H264 ? "H.264" : "HEVC" }
+
+        init(_ desc: CMFormatDescription) throws {
+            let props = (CMFormatDescriptionGetExtensions(desc) as NSDictionary?) ?? [:]
+            guard let atoms = props[kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms] as? NSDictionary else {
+                throw error("无法识别视频参数，已停止以保护原片")
+            }
+            let codec = CMFormatDescriptionGetMediaSubType(desc)
+            let size = CMVideoFormatDescriptionGetDimensions(desc)
+            width = size.width
+            height = size.height
+            description = desc
+            subtype = codec
+            let full = (props[kCMFormatDescriptionExtension_FullRangeVideo] as? NSNumber)?.boolValue == true
+            let tenBit: Bool
+            if codec == kCMVideoCodecType_H264, let avc = atoms["avcC"] as? Data, avc.count >= 7 {
+                profileCode = Int(avc[1])
+                switch profileCode {
+                case 66: profile = kVTProfileLevel_H264_Baseline_AutoLevel
+                case 77: profile = kVTProfileLevel_H264_Main_AutoLevel
+                case 100: profile = kVTProfileLevel_H264_High_AutoLevel
+                default: throw error("此 H.264 配置暂无法原样保留")
+                }
+                tenBit = false
+            } else if codec == kCMVideoCodecType_HEVC, let hevc = atoms["hvcC"] as? Data, hevc.count >= 23,
+                      hevc[16] & 3 == 1, hevc[17] & 7 == hevc[18] & 7, [0, 2].contains(hevc[17] & 7),
+                      atoms["dvcC"] == nil, atoms["dvvC"] == nil {
+                profileCode = Int(hevc[1] & 31)
+                tenBit = hevc[17] & 7 == 2
+                guard profileCode == (tenBit ? 2 : 1) else { throw error("此 HEVC 配置暂无法原样保留") }
+                profile = tenBit ? kVTProfileLevel_HEVC_Main10_AutoLevel : kVTProfileLevel_HEVC_Main_AutoLevel
+            } else {
+                throw error("当前设备无法按原始编码和位深处理此视频")
+            }
+            pixels = tenBit
+                ? (full ? kCVPixelFormatType_420YpCbCr10BiPlanarFullRange : kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange)
+                : (full ? kCVPixelFormatType_420YpCbCr8BiPlanarFullRange : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)
+            tags = [
+                (kCMFormatDescriptionExtension_ColorPrimaries, kVTCompressionPropertyKey_ColorPrimaries),
+                (kCMFormatDescriptionExtension_TransferFunction, kVTCompressionPropertyKey_TransferFunction),
+                (kCMFormatDescriptionExtension_YCbCrMatrix, kVTCompressionPropertyKey_YCbCrMatrix),
+                (kCMFormatDescriptionExtension_MasteringDisplayColorVolume, kVTCompressionPropertyKey_MasteringDisplayColorVolume),
+                (kCMFormatDescriptionExtension_ContentLightLevelInfo, kVTCompressionPropertyKey_ContentLightLevelInfo)
+            ]
+        }
+
+        func makeSession(rate: Int, fps: Float) throws -> VTCompressionSession {
+            var spec: [String: Any] = [:]
+            #if !targetEnvironment(simulator)
+            if #available(iOS 17.4, *) {
+                spec[kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder as String] = true
+            }
+            #endif
+            var session: VTCompressionSession?
+            let attributes = [kCVPixelBufferPixelFormatTypeKey as String: pixels]
+            try check(VTCompressionSessionCreate(allocator: nil, width: width, height: height, codecType: subtype,
+                encoderSpecification: spec as CFDictionary, imageBufferAttributes: attributes as CFDictionary,
+                compressedDataAllocator: nil, outputCallback: nil, refcon: nil, compressionSessionOut: &session), "创建原格式编码器")
+            guard let session else { throw error("编码器不可用") }
+            do {
+                try check(VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ProfileLevel, value: profile), "保留编码配置")
+                try check(VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AllowFrameReordering, value: kCFBooleanFalse), "保留帧时间戳")
+                try check(VTSessionSetProperty(session, key: kVTCompressionPropertyKey_RealTime, value: kCFBooleanFalse), "离线编码")
+                try check(VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AverageBitRate, value: NSNumber(value: rate)), "设置码率")
+                if fps > 0 && fps.isFinite {
+                    _ = VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ExpectedFrameRate, value: NSNumber(value: fps))
+                }
+                let props = (CMFormatDescriptionGetExtensions(description) as NSDictionary?) ?? [:]
+                for (key, destination) in tags {
+                    if let value = props[key] {
+                        try check(VTSessionSetProperty(session, key: destination, value: value as CFTypeRef), "保留色彩信息")
+                    }
+                }
+                try check(VTCompressionSessionPrepareToEncodeFrames(session), "准备编码器")
+                return session
+            } catch {
+                VTCompressionSessionInvalidate(session)
+                throw error
+            }
+        }
+
+        func verify(_ desc: CMFormatDescription) throws {
+            let result = try Format(desc)
+            guard subtype == result.subtype, profileCode == result.profileCode, pixels == result.pixels,
+                  width == result.width, height == result.height else {
+                throw error("设备改变了视频编码、配置、尺寸、色深或范围，已停止")
+            }
+            let source = (CMFormatDescriptionGetExtensions(description) as NSDictionary?) ?? [:]
+            let output = (CMFormatDescriptionGetExtensions(desc) as NSDictionary?) ?? [:]
+            for (key, _) in tags {
+                if let original = source[key] as? NSObject, !original.isEqual(output[key]) {
+                    throw error("无法原样保留色彩或 HDR 标记")
+                }
+            }
+        }
+    }
+
+    /// VideoToolbox calls back in decode order. Create a passthrough writer
+    /// only once we have the actual SPS/PPS and reject any dropped frames.
+    private final class Sink: @unchecked Sendable {
+        let writer: AVAssetWriter
+        private let mutex = NSLock()
+        private var input: AVAssetWriterInput?
+        private var failure: Error?
+        private var count = 0
+        private var bytes = 0
+        private var position = CMTime.invalid
+        private let scale: CMTimeScale
+        init(_ url: URL, scale: CMTimeScale) throws {
+            self.scale = scale
+            writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
+            writer.movieTimeScale = scale
+        }
+        func receive(_ status: OSStatus, _ flags: VTEncodeInfoFlags, _ sample: CMSampleBuffer?) {
+            mutex.lock()
+            defer { mutex.unlock() }
+            guard failure == nil else { return }
+            do {
+                try check(status, "视频编码")
+                guard let sample, !flags.contains(.frameDropped), CMSampleBufferDataIsReady(sample),
+                      sample.numSamples == 1, CMSampleBufferGetTotalSampleSize(sample) > 0, let desc = sample.formatDescription else {
+                    throw error("视频编码器返回空帧或丢帧")
+                }
+                if input == nil {
+                    let lane = AVAssetWriterInput(mediaType: .video, outputSettings: nil, sourceFormatHint: desc)
+                    lane.mediaTimeScale = scale
+                    guard writer.canAdd(lane) else { throw error("无法封装原视频格式") }
+                    writer.add(lane)
+                    guard writer.startWriting() else { throw writer.error ?? error("无法写入视频") }
+                    writer.startSession(atSourceTime: .zero)
+                    input = lane
+                }
+                let pts = sample.presentationTimeStamp
+                guard let input, pts.isNumeric, !position.isValid || pts > position else {
+                    throw error("编码后帧时间戳顺序异常")
+                }
+                let deadline = ContinuousClock.now.advanced(by: .seconds(30))
+                while !input.isReadyForMoreMediaData {
+                    guard writer.status == .writing, ContinuousClock.now < deadline else {
+                        throw writer.error ?? error("视频写入超时")
+                    }
+                    Thread.sleep(forTimeInterval: 0.001)
+                }
+                guard input.append(sample) else { throw writer.error ?? error("视频帧写入失败") }
+                count += 1
+                bytes += CMSampleBufferGetTotalSampleSize(sample)
+                position = pts
+            } catch { failure = error }
+        }
+        func snapshot() throws -> (Int, Int, Double) {
+            mutex.lock()
+            defer { mutex.unlock() }
+            if let failure { throw failure }
+            return (count, bytes, position.isNumeric ? position.seconds : 0)
+        }
+        func close(_ end: CMTime) throws {
+            guard let input, writer.status == .writing else { throw writer.error ?? error("未写入有效视频") }
+            writer.endSession(atSourceTime: end)
+            input.markAsFinished()
+        }
+    }
+
+    private static func hardware(_ session: VTCompressionSession) throws -> Bool {
+        if #available(iOS 17.4, *) {
+            var property: CFTypeRef?
+            let code = withUnsafeMutablePointer(to: &property) {
+                VTSessionCopyProperty(session, key: kVTCompressionPropertyKey_UsingHardwareAcceleratedVideoEncoder,
+                                      allocator: nil, valueOut: UnsafeMutableRawPointer($0))
+            }
+            let accelerated = code == noErr && (property as? NSNumber)?.boolValue == true
+            #if !targetEnvironment(simulator)
+            guard accelerated else { throw error("设备未确认当前会话启用硬编") }
+            #endif
+            return accelerated
+        }
+        return false
+    }
+
+    private static func encode(_ asset: AVURLAsset, track: AVAssetTrack, format: Format,
+                               to url: URL, budget: Int64, duration: CMTime, fps: Float, scale: CMTimeScale,
+                               pass: Int, progress: @escaping Progress) async throws -> (Int, Bool) {
+        let reader = try AVAssetReader(asset: asset)
+        let lane = AVAssetReaderTrackOutput(track: track, outputSettings: [
+            kCVPixelBufferPixelFormatTypeKey as String: format.pixels
+        ])
+        lane.alwaysCopiesSampleData = false
+        guard reader.canAdd(lane) else { throw error("无法按原色深读取视频") }
+        reader.add(lane)
+        guard reader.startReading() else { throw reader.error ?? error("源视频解码失败") }
+        defer { reader.cancelReading() }
+        let seconds = duration.seconds
+        let rate = max(1, Int(min(Double(Int32.max), Double(budget) * 8 / seconds)))
+        let session = try format.makeSession(rate: rate, fps: fps)
+        defer { VTCompressionSessionInvalidate(session) }
+        let sink = try Sink(url, scale: scale)
+        defer { if sink.writer.status == .writing { sink.writer.cancelWriting() } }
+        var frames = 0, first = CMTime.invalid, previous = CMTime.invalid
+        var nextAdjustment = 2.0, lastRate = rate
+        var nextProgress = ContinuousClock.now
+        while true {
+            try Task.checkCancellation()
+            let hasFrame = try autoreleasepool { () throws -> Bool in
+                guard let sample = lane.copyNextSampleBuffer() else { return false }
+                guard let pixel = sample.imageBuffer, CVPixelBufferGetPixelFormatType(pixel) == format.pixels,
+                      CVPixelBufferGetWidth(pixel) == Int(format.width), CVPixelBufferGetHeight(pixel) == Int(format.height)
+                else { throw error("视频解码器改变了像素格式或尺寸") }
+                let time = sample.presentationTimeStamp
+                if !first.isValid { first = time }
+                let pts = CMTimeSubtract(time, first)
+                guard pts.isNumeric, !previous.isValid || pts > previous else { throw error("源视频帧时间戳异常") }
+                previous = pts
+                let status = VTCompressionSessionEncodeFrame(session, imageBuffer: pixel, presentationTimeStamp: pts,
+                    duration: sample.duration, frameProperties: nil, infoFlagsOut: nil) { status, flags, encoded in
+                    sink.receive(status, flags, encoded)
+                }
+                try check(status, "提交视频帧")
+                return true
+            }
+            if !hasFrame { break }
+            frames += 1
+            if frames % 8 == 0 {
+                let (_, bytes, pts) = try sink.snapshot()
+                if ContinuousClock.now >= nextProgress {
+                    progress(min(0.98, pts / seconds * 0.98), pass, frames)
+                    nextProgress = ContinuousClock.now.advanced(by: .milliseconds(450))
+                }
+                // Feedback from completed samples only. Correct drift gradually
+                // throughout this pass, without re-encoding a successful output.
+                if pts >= nextAdjustment, seconds - pts > 0.6 {
+                    let remaining = max(0.5, seconds - pts - 1 / Double(max(1, fps)))
+                    let desired = (Double(budget) - Double(bytes)) * 8 / remaining
+                    let target = Int(min(Double(Int32.max), max(Double(rate) * 0.35, min(Double(rate) * 1.28, desired))))
+                    if abs(target - lastRate) > max(1, lastRate / 200),
+                       VTSessionSetProperty(session, key: kVTCompressionPropertyKey_AverageBitRate,
+                                            value: NSNumber(value: target)) == noErr { lastRate = target }
+                    nextAdjustment = pts + (remaining < 10 ? 0.4 : 2)
+                }
+            }
+        }
+        guard reader.status == .completed, frames > 0 else { throw reader.error ?? error("视频解码未完成") }
+        try check(VTCompressionSessionCompleteFrames(session, untilPresentationTimeStamp: .invalid), "排空视频编码器")
+        guard try sink.snapshot().0 == frames else { throw error("输入与成品帧数不一致") }
+        let accelerated = try hardware(session)
+        try Task.checkCancellation()
+        try sink.close(duration)
+        await sink.writer.finishWriting()
+        guard sink.writer.status == .completed else { throw sink.writer.error ?? error("视频封装失败") }
+        return (frames, accelerated)
+    }
+
+    static func run(_ source: URL, output: URL, cap: Int64, progress: @escaping Progress) async throws -> Result {
+        guard ["mp4", "m4v", "mov"].contains(source.pathExtension.lowercased()) else {
+            throw error("原格式压缩目前支持 MP4、M4V 和 MOV")
+        }
+        let asset = AVURLAsset(url: source, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+        let videos = try await asset.loadTracks(withMediaType: .video)
+        guard videos.count == 1, let track = videos.first else { throw error("原格式压缩需要一条视频轨") }
+        let formats = try await track.load(.formatDescriptions)
+        guard formats.count == 1 else { throw error("暂不支持中途切换视频格式的素材") }
+        let format = try Format(formats[0])
+        let range = try await track.load(.timeRange)
+        let fps = try await track.load(.nominalFrameRate)
+        let scale = try await track.load(.naturalTimeScale)
+        guard range.duration.isNumeric, range.duration.seconds > 0, scale > 0, fps.isFinite else {
+            throw error("无法读取视频时钟")
+        }
+        let retained = try MovieTimeline.retainedBytes(source)
+        let available = cap - retained - 1
+        guard available > 4096, Double(available) * 8 / range.duration.seconds > 8000 else {
+            throw error("上限不足以容纳原音轨、其他轨道和视频，请提高上限")
+        }
+        var budget = available - min(available / 10, max(2048, available / 100))
+        let files = FileManager.default
+        for pass in 1...3 {
+            try Task.checkCancellation()
+            progress(0, pass, 0)
+            let video = output.deletingLastPathComponent().appendingPathComponent(UUID().uuidString + ".mp4")
+            defer { try? files.removeItem(at: video) }
+            let (frames, accelerated) = try await encode(asset, track: track, format: format, to: video, budget: budget,
+                duration: range.duration, fps: fps, scale: scale, pass: pass, progress: progress)
+            try Task.checkCancellation()
+            progress(0.985, pass, frames)
+            try MovieTimeline.replaceVideo(source, encoded: video, output: output)
+            try Task.checkCancellation()
+            var fresh = output
+            fresh.removeAllCachedResourceValues()
+            let size = try fresh.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+            guard size > 0 else { throw error("未能生成完整文件") }
+            if Int64(size) >= cap {
+                try files.removeItem(at: output)
+                let ratio = Double(available) / Double(max(1, Int64(size) - retained))
+                budget = Int64(Double(budget) * min(0.97, ratio * 0.975))
+                continue
+            }
+            let result = AVURLAsset(url: output, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+            let outVideo = try await result.loadTracks(withMediaType: .video)
+            let all = try await asset.load(.tracks)
+            let resultTracks = try await result.load(.tracks)
+            let transform = try await track.load(.preferredTransform)
+            guard resultTracks.map(\.mediaType) == all.map(\.mediaType), let videoTrack = outVideo.first,
+                  let outDescription = try await videoTrack.load(.formatDescriptions).first,
+                  try await videoTrack.load(.preferredTransform) == transform,
+                  abs(try await videoTrack.load(.timeRange).duration.seconds - range.duration.seconds) <= 0.001
+            else { throw error("成品轨道、方向或时长校验失败") }
+            try format.verify(outDescription)
+            return Result(hardware: accelerated, encoder: format.name, frames: frames, attempts: pass)
+        }
+        throw error("编码器无法在保留原参数的情况下满足大小上限，未交付超限文件")
+    }
+}

@@ -14,7 +14,7 @@ final class DeviceTrial: ObservableObject {
     @Published private(set) var message = "同一段 3 分钟样片压缩两次，第二次开始后请锁屏。"
     private let worker = Exporter()
     private let root = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-        .appendingPathComponent("FrameShrink-Trial-208", isDirectory: true)
+        .appendingPathComponent("FrameShrink-Trial-209", isDirectory: true)
     private var clip: URL { root.appendingPathComponent("input.mp4") }
     private var job: Task<Void, Never>?
     private var attempted = false
@@ -137,22 +137,24 @@ final class DeviceTrial: ObservableObject {
         worker.onExportProgress = { [weak self] p in
             guard let self else { return }
             self.message = "\(prefix) · \(Int(p * 100))%"
-            self.log("progress", ["progress": p])
+            self.log("progress", ["progress": p, "attempt": self.worker.attempt,
+                                   "backgroundMode": self.worker.backgroundMode])
         }
         defer { worker.onExportProgress = nil; worker.discard() }
         message = prefix
         began = .now
         log("start")
-        await worker.process(clip, cap: Self.cap, allowConversion: true)
+        await worker.process(clip, cap: Self.cap, allowConversion: false)
         let elapsed = seconds()
         try Task.checkCancellation()
-        guard let product = worker.product else {
-            log("failed", ["error": worker.status, "elapsed": elapsed])
+        guard let product = worker.product, let result = worker.encoding else {
+            log("failed", ["error": worker.status, "elapsed": elapsed, "backgroundMode": worker.backgroundMode])
             return worker.status
         }
         let bytes = try product.url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
         try FileManager.default.moveItem(at: product.url, to: output)
-        log("completed", ["bytes": bytes, "elapsed": elapsed])
+        log("completed", ["bytes": bytes, "elapsed": elapsed, "hardware": result.hardware, "encoder": result.encoder,
+                          "attempts": result.attempts, "codedFrames": result.frames, "backgroundMode": worker.backgroundMode])
         return String(format: "%.2f 秒，%.2f MiB", elapsed, Double(bytes) / 1048576)
     }
 }

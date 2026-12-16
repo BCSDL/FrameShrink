@@ -11,7 +11,7 @@ final class ExportTests: XCTestCase {
         await model.process(clip, cap: Int64(bytes.count + 1), allowConversion: false)
         let copied = try XCTUnwrap(model.product?.url, model.status)
         XCTAssertEqual(try Data(contentsOf: copied), bytes)
-        await model.process(clip, cap: Int64(bytes.count), allowConversion: false)
+        await model.process(clip, cap: 100, allowConversion: false)
         XCTAssertNil(model.product)
         XCTAssertFalse(FileManager.default.fileExists(atPath: copied.path))
         XCTAssertEqual(try Data(contentsOf: clip), bytes)

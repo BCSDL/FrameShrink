@@ -2,3 +2,4 @@
 DerivedData/
 *.xcarchive/
 Fixtures/*.mp4
+/Info.plist

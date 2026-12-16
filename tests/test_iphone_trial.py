@@ -1,4 +1,10 @@
 import asyncio
+from fractions import Fraction
+import hashlib
+import json
+from pathlib import Path
+import shutil
+import subprocess
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -53,12 +59,125 @@ def test_keep_unrecognized_phone_files():
     files.rm_single.assert_not_called()
 
 
-def test_cleanup_stays_in_owned_folder():
+@pytest.mark.parametrize("build", [208, 209])
+def test_cleanup_stays_in_owned_folder(build):
     sizes = {"input.mp4": trial.SIZE, "foreground.mp4": trial.LIMIT - 1, "events.jsonl": 6}
     files = SimpleNamespace(listdir=AsyncMock(side_effect=[list(sizes), []]),
                             get_file_contents=AsyncMock(return_value=b"events"), rm_single=AsyncMock(),
                             stat=AsyncMock(side_effect=lambda p: {"st_ifmt": "S_IFREG", "st_size": sizes[p.split("/")[-1]]}))
-    asyncio.run(trial.reclaim(files, trial.summary(sample()), b"events"))
+    asyncio.run(trial.reclaim(files, trial.summary(sample(), build=build), b"events"))
+    root = f"/Library/Caches/FrameShrink-Trial-{build}"
     assert {call.args[0] for call in files.rm_single.await_args_list} == {
-        trial.ROOT, *(trial.ROOT + "/" + name for name in sizes)
+        root, *(root + "/" + name for name in sizes)
     }
+
+
+def test_build_and_hardware_attribution():
+    assert trial.ROOT == trial.root_for(208)
+    with pytest.raises(ValueError):
+        trial.root_for(210)
+    rows = sample()
+    rows[2].update(encoder="H.264", hardware=False, attempts=2, codedFrames=10800)
+    rows[-1].update(event="completed", bytes=trial.LIMIT - 1024, hardware=True, attempts=1,
+                    backgroundMode="controlled", codedFrames=10800)
+    report = trial.summary(rows, build=209)
+    assert report["version"] == "0.2.9"
+    assert report["independent_vt"]["fps"] == 500
+    assert report["foreground"]["export_hardware_use"] == "software"
+    assert not report["foreground"]["first_attempt"]
+    assert report["lock"]["export_hardware_use"] == "hardware"
+    assert report["lock"]["first_attempt"]
+    assert report["lock"]["completed_with_protected_data_unavailable"]
+    assert report["lock"]["remaining_bytes"] == 1024
+    assert report["lock"]["evidence"]["protectedUnavailable"]["observed_seconds"] == 4
+
+
+def test_lock_samples_must_not_span_resume_or_another_attempt():
+    rows = sample()
+    rows[-2]["attempt"] = 2
+    assert not trial.summary(rows)["lock"]["evidence"]["protectedUnavailable"]["progress_increased"]
+    rows = sample()
+    rows.insert(-2, dict(rows[-3], seconds=5, background=False, protectedUnavailable=False))
+    assert not trial.summary(rows)["lock"]["evidence"]["protectedUnavailable"]["progress_increased"]
+
+
+def test_packet_digests_track_size_pts_duration_priming_and_payload_independently():
+    row = ("pts=-1024|duration=1024|size=256|data_hash=SHA256:" + "f" * 64 +
+           "|side_datum/skip_samples:skip_samples=1024|side_datum/skip_samples:discard_padding=0\n")
+    baseline = trial._packet_hashes(iter([row]), Fraction(1, 48000))
+    doubled = row.replace("pts=-1024", "pts=-2048").replace("duration=1024", "duration=2048")
+    assert baseline == trial._packet_hashes([doubled], Fraction(1, 96000))
+    for field, original, changed in [("size", "size=256", "size=257"), ("payload", "ffff", "eeee"),
+                                     ("pts", "pts=-1024", "pts=0"), ("duration", "duration=1024", "duration=1"),
+                                     ("skip_samples", "skip_samples=1024", "skip_samples=0"),
+                                     ("discard_padding", "discard_padding=0", "discard_padding=5")]:
+        alternate = trial._packet_hashes([row.replace(original, changed)], Fraction(1, 48000))
+        assert alternate[field] != baseline[field]
+        if field != "payload":
+            assert alternate["payload"] == baseline["payload"]
+    with pytest.raises(ValueError):
+        trial._packet_hashes([row.replace("SHA256:", "SHA1:")], Fraction(1, 48000))
+    with pytest.raises(ValueError):
+        trial._packet_hashes([], Fraction(1, 48000))
+
+
+def transcode(*args):
+    subprocess.run(["ffmpeg", "-v", "error", "-nostdin", "-n", *args], check=True, timeout=30)
+
+
+@pytest.fixture
+def media():
+    if not shutil.which("ffprobe") or not shutil.which("ffmpeg"):
+        pytest.skip("FFmpeg required")
+    with trial.scratch("iphone-packet-tests") as work:
+        source = work / "原 片.mp4"
+        transcode("-f", "lavfi", "-i", "testsrc2=size=160x120:rate=60",
+                  "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
+                  "-t", "0.5", "-c:v", "libx264", "-profile:v", "main", "-color_range", "tv",
+                  "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
+                  "-c:a", "aac", "-ac", "2", source)
+        yield work, source
+
+
+def test_real_remux_and_changed_audio_and_rotation(media):
+    work, source = media
+    output = work / "复制.mp4"
+    transcode("-i", source, "-c", "copy", output)
+    audit = trial.audit_pair(source, output)
+    assert audit["strict_match"] and audit["verified_full_av_decode"]
+    assert audit["output"]["video"]["decoded_frames"] == 30
+    assert audit["source"]["audio_packets"]["count"] > 20
+    changed = work / "修改.mp4"
+    transcode("-display_rotation", "90", "-i", source, "-c:v", "copy", "-c:a", "aac",
+              "-ar", "44100", "-ac", "1", changed)
+    audit = trial.audit_pair(source, changed)
+    assert not audit["strict_match"]
+    checks = audit["checks"]
+    assert checks["video"]["profile"] and checks["video"]["color_space"]
+    assert not checks["video"]["rotation"] and not checks["video"]["displaymatrix"]
+    assert not checks["audio"]["channels"] and not checks["audio"]["sample_rate"]
+    assert not checks["audio_packets"]["payload"] and not checks["audio_packets"]["duration"]
+
+
+def test_build_209_collects_real_media_without_device(media, monkeypatch):
+    work, source = media
+    payload = source.read_bytes()
+    rows = sample()
+    digest = hashlib.sha256(payload).hexdigest()
+    monkeypatch.setattr(trial, "SHA", digest)
+    monkeypatch.setattr(trial, "SIZE", len(payload))
+    rows[0].update(bytes=len(payload), sha256=digest)
+    rows[2].update(bytes=len(payload), codedFrames=30, attempts=1, elapsed=0.25, hardware=True)
+    data = b"".join(json.dumps(row).encode() + b"\n" for row in rows)
+
+    async def pull(remote, destination, progress_bar):
+        assert remote.startswith(trial.root_for(209) + "/")
+        Path(destination).write_bytes(payload)
+
+    report = asyncio.run(trial.collect(SimpleNamespace(pull=pull), work, data, build=209))
+    assert report["foreground"]["strict_match"]
+    assert report["foreground"]["checks"]["video"]["coded_frames"]
+    assert report["foreground"]["fps"] == 120 and report["foreground"]["realtime"] == 2
+    assert report["foreground"]["input_bytes"] == len(payload)
+    assert "output" not in report["lock"]
+    assert json.loads(json.dumps(report))["build"] == 209
