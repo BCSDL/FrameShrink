@@ -14,7 +14,7 @@ Android 0.2.3 增加「NPU 辅助首轮码率（实验）」。在麒麟 980 真
 | Linux | Debian 13 使用 `.deb`，其他发行版可通过 wheel 和系统 FFmpeg 安装 | Debian 13 容器内安装后完成四项导出。WSL2 Ubuntu 另有 NVIDIA 硬解硬编实测 |
 | macOS | 将 macOS 包中的 FrameShrink.app 拖入「应用程序」，首次启动安装依赖 | Apple Silicon 运行器挂载 DMG 后通过四项导出。此包未经 Developer ID 签名及公证，Intel Mac 和 VideoToolbox 硬编待实机验证 |
 | Android | 系统编码版使用手机硬编，增强编辑版提供无损像素旋转、限帧和拆分。两个 APK 可以同时安装 | 麒麟 980 真机验证 120 fps 原片加减速、音高、海思硬编和 HDR10 方向标记。增强版首次联网安装引擎后可离线编辑 |
-| iOS／iPadOS | Safari 打开手机本地编辑器，可添加到主屏幕。另有 SwiftUI 原生工程 | 网页通过 WebKit 离线导出验证。原生验证使用 iPhone 模拟器，真机和 TestFlight 分发待完成 |
+| iOS／iPadOS | [下载 0.2.7 未签名 IPA](https://github.com/BCSDL/FrameShrink/releases/download/v0.2.7/FrameShrink-0.2.7-iOS-unsigned.ipa)，按 [Windows 与 Sidelight 安装说明](docs/IOS.md) 自行签名。也可用 Safari 打开手机本地编辑器 | 原生版要求 iOS／iPadOS 16 及以上。iPhone 模拟器测试通过，已通过 Sidelight 无线安装到 iPhone，真机导出待验证。网页版通过 WebKit 离线导出验证 |
 | 原生鸿蒙 | 浏览器可打开编辑器。ArkTS 原生工程提供系统压缩和内置编辑器两个入口 | DevEco 已构建未签名 HAP，包内编辑资源已核对。ArkWeb 的系统选片、导出与保存待真机验证 |
 
 桌面安装所需依赖、命令和日志目录见 [桌面安装说明](docs/DESKTOP.md)。手机本机压缩和远程使用电脑显卡的入口见 [移动端说明](mobile-local/README.md) 和 [手机控制电脑](mobile/README.md)。麒麟 980 真机推理测试、高通、联发科、三星、Google、苹果和原生鸿蒙的媒体及推理接口见 [移动芯片与 NPU](docs/移动芯片与NPU.md)。桌面基准及上游源码对照见 [性能与开源项目](docs/性能与开源项目.md)。
