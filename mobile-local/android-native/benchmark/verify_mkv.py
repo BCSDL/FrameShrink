@@ -3,6 +3,9 @@
 Requires a single paired ARM64 Android 10+ device with USB debugging, JDK 21,
 SDK 36 / NDK 27.3, Gradle 9.1 and FFmpeg. Never updates the installed app,
 changes lock state or accesses an existing document. See benchmark/README.md.
+
+--native-engine requires an actual CPU HEVC Main 10 export with the bundled
+engine. Add --hdr-only for just the initial four-second HDR10 smoke test.
 """
 import argparse
 from contextlib import contextmanager
@@ -10,6 +13,7 @@ from decimal import Decimal
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import shutil
 import subprocess
@@ -18,6 +22,7 @@ import sys
 import build_probe
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parents[2]))
 sys.path.insert(0, str(HERE.parent))
 from package import package_work, stage_project
 from package_tools import android_tools
@@ -37,9 +42,9 @@ def adb(*args):
     return run("adb", *args, timeout=240)
 
 
-def build_pair(work, gradle, offline, package):
+def build_pair(work, gradle, offline, package, *, native_engine=False):
     """Use the real release UI and R8, changing only IDs and test file plumbing."""
-    project = stage_project(work)
+    project = stage_project(work, native_engine=True) if native_engine else stage_project(work)
     test = work / "driver"
     test.mkdir()
     for name in ("ExportBench.java", "FixtureProvider.java", "AndroidManifest.xml"):
@@ -61,7 +66,10 @@ def build_pair(work, gradle, offline, package):
     text = settings.read_text(encoding="utf8").replace(f"applicationId '{APP}'", f"applicationId '{package}'")
     text = text.replace("minSdk 29", "minSdk 29\n        ndk { abiFilters 'arm64-v8a' }")
     settings.write_text(text, encoding="utf8")
-    run(gradle, "--console=plain", *(["--offline"] if offline else []), "assembleLocal", cwd=project)
+    flags = ["--offline"] if offline else []
+    if native_engine:
+        flags += ["-PnativeEngine=true", "-PbenchmarkApp=true"]
+    run(gradle, "--console=plain", *flags, "assembleLocal", cwd=project)
     apk, = (project / "build/outputs/apk/local").glob("*.apk")
     sdk = android_tools(project).parents[1]
     probe = build_probe.build(test, test, sdk, Path.home() / ".android/debug.keystore")
@@ -73,9 +81,9 @@ def build_pair(work, gradle, offline, package):
 
 
 @contextmanager
-def installation(work, gradle, offline):
+def installation(work, gradle, offline, *, native_engine=False):
     package = APP + ".test" + secrets.token_hex(8)
-    apk, probe = build_pair(work, gradle, offline, package)
+    apk, probe = build_pair(work, gradle, offline, package, native_engine=native_engine)
     if adb("shell", "pm", "list", "packages", package).strip():
         raise RuntimeError("Temporary app already exists")
     owned = []
@@ -93,9 +101,9 @@ def installation(work, gradle, offline):
             raise RuntimeError("Test apps were not removed")
 
 
-def make_clip(path, codec, channels):
+def make_clip(path, codec, channels, *, bframes=False, hd=False):
     cmd = ["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i",
-           "testsrc2=size=640x360:rate=30:duration=4"]
+           "testsrc2=size=" + ("1920x1080" if hd else "640x360") + ":rate=30:duration=4"]
     for i in range(6):
         cmd += ["-f", "lavfi", "-i", f"sine=frequency={430+40*i}:sample_rate=48000:duration=4"]
     cmd += ["-map", "0:v"]
@@ -107,11 +115,19 @@ def make_clip(path, codec, channels):
             "-color_primaries", "bt2020" if hdr else "bt709", "-color_trc", "smpte2084" if hdr else "bt709",
             "-vf", ("format=yuv420p10le,setparams=range=tv:color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc"
                     if hdr else "setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709"),
-            "-preset", "ultrafast", "-crf", "3", "-bf", "0", "-g", "30"]
+            "-preset", "ultrafast", "-crf", "3", "-bf", "3" if bframes else "0", "-g", "30"]
     if hdr:
         cmd += ["-x265-params", "repeat-headers=1:master-display=G(13250,34500)B(7500,3000)"
                 "R(34000,16000)WP(15635,16450)L(10000000,1):max-cll=1000,400"]
+        if bframes:
+            cmd[-1] += ":bframes=3:b-adapt=0"
     run(*cmd, "-ac", channels, "-c:a", "pcm_f32le", path)
+    if bframes:
+        pts = run("ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts",
+                  "-of", "csv=p=0", path)
+        stamps = [int(t) for t in pts.splitlines() if t]
+        if stamps == sorted(stamps):
+            raise ValueError("The B-frame fixture did not exercise presentation reordering")
 
 
 def inspect(path):
@@ -132,10 +148,39 @@ def inspect(path):
     return video, audio, size
 
 
-def trial(work, package, session, codec, channels, cap, policy, cpu):
+def engine_evidence(events, session, codec, cpu, output_size):
+    """Require an actual re-encode and identify its path from the completed app export."""
+    end, = [e for e in events if e["event"] == "end" and e["trial"] == 1]
+    ui = end["ui"]
+    if events[-1]["event"] != "complete" or "校验通过" not in ui:
+        raise ValueError(f"{session}: incomplete device receipt")
+    if not cpu and ("系统标记为硬件" not in ui or "libx265" in ui):
+        raise ValueError(f"{session}: expected hardware encoding, got {ui}")
+    if cpu and ("系统标记为硬件" in ui or (codec == "hdr" and "libx265" not in ui)):
+        raise ValueError(f"{session}: unexpected CPU path, got {ui}")
+    # The OS log ring may wrap before the driver reads it. Match the actual
+    # on-screen receipt to the file copied back, including first-attempt size.
+    receipt = re.search(r"校验通过 · ([\d,]+) 字节 · (\d+\.\d{3}) 秒 · (\d+) 轮", ui)
+    if not receipt:
+        raise ValueError(f"{session}: no completed compression receipt")
+    size = int(receipt[1].replace(",", ""))
+    attempts, seconds = int(receipt[3]), Decimal(receipt[2])
+    first = re.search(r"首轮 ([\d,]+) 字节", ui)
+    first_size = int(first[1].replace(",", "")) if first else size
+    if (size != output_size or seconds <= 0 or not 1 <= attempts <= 3 or first_size <= 0
+            or (attempts > 1) != bool(first)):
+        raise ValueError(f"{session}: inconsistent attempts, output size or elapsed time")
+    print(session, ui.splitlines()[0], f"{seconds}s", f"attempts={attempts}",
+          f"first_bytes={first_size}", f"output_bytes={size}", flush=True)
+
+
+def trial(work, package, session, codec, channels, cap, policy, cpu, *, native_engine=False, bframes=False, hd=False):
     remote = f"/sdcard/Android/data/{package}/files/{session}"
     src, out = work / f"{session}.mkv", work / f"{session}-out.mkv"
-    make_clip(src, codec, channels)
+    make_clip(src, codec, channels, bframes=bframes, hd=hd)
+    limit = int(Decimal(cap) * 1048576)
+    if native_engine and src.stat().st_size <= limit:
+        raise ValueError(f"{session}: sample too small to exercise the encoder")
     adb("shell", "mkdir", "-p", remote)
     adb("push", src, remote + "/source.mkv")
     result = adb("shell", "am", "instrument", "-w", "-e", "session", session, "-e", "ext", "mkv",
@@ -144,14 +189,31 @@ def trial(work, package, session, codec, channels, cap, policy, cpu):
     if "result=complete" not in result:
         if ("该格式不支持硬件加速" in result or "CPU 软件编解码器不支持" in result
                 or "当前系统不能保留 HDR" in result):
+            if native_engine and cpu and codec == "hdr":
+                raise RuntimeError(f"{session}: required native HEVC Main 10 export failed: {result[-800:]}")
             print(session, "unsupported", result.splitlines()[0], flush=True)
             return False
         raise RuntimeError(result[-800:])
     adb("pull", remote + "/out-1.mkv", out)
+    if native_engine:
+        events = adb("exec-out", "cat", remote + "/events.jsonl")
+        engine_evidence([json.loads(line) for line in events.splitlines()], session, codec, cpu, out.stat().st_size)
+        if codec == "hdr":
+            from tools.iphone_obs_trial import audit_pair
+            report = audit_pair(src, out, limit)
+            result = report["output"]
+            tracks = result["audio"]
+            if (not report["strict_match"] or result["video"]["decoded_frames"] != 120 or
+                    any(a["channels"] != channels or a["sample_rate"] != "48000" for a in tracks)):
+                raise ValueError(f"{session}: HDR10 / timeline / audio mismatch: {report['checks']}")
+            print(session, f"source_bytes={src.stat().st_size}", f"limit_bytes={limit}",
+                  "120 frames, HDR10 static metadata at 5 points, 6 x 8-channel PCM f32,",
+                  sum(a["packets"]["count"] for a in tracks), "audio packets passed", flush=True)
+            return True
     run("ffmpeg", "-v", "error", "-xerror", "-i", out, "-map", "0", "-f", "null", "-")
     video, audio, size = inspect(src)
     after, tracks, payload = inspect(out)
-    if video != after or len(video[1]) != 120 or out.stat().st_size >= int(Decimal(cap)*1048576):
+    if video != after or len(video[1]) != 120 or out.stat().st_size >= limit:
         raise ValueError(f"{session}: video or size mismatch {video[0]} vs {after[0]}, "
                          f"{len(video[1])} vs {len(after[1])} frames, {out.stat().st_size} bytes")
     if len(tracks) != (1 if policy in (1, 2) else 6):
@@ -170,15 +232,38 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--gradle", default="gradle")
     parser.add_argument("--offline", action="store_true")
+    parser.add_argument("--native-engine", action="store_true",
+                        help="Build and check the bundled CPU engine, including both ordered and reordered HDR10")
+    parser.add_argument("--hdr-only", action="store_true",
+                        help="With --native-engine, run just the first CPU HDR10 fixture")
     opts = parser.parse_args()
+    if opts.hdr_only and not opts.native_engine:
+        parser.error("--hdr-only requires --native-engine")
     if "arm64-v8a" not in adb("shell", "getprop", "ro.product.cpu.abilist"):
         raise RuntimeError("Select one ARM64 device via ANDROID_SERIAL")
-    with package_work("android-mkv") as work, installation(work, opts.gradle, opts.offline) as app:
+    with package_work("android-mkv") as work, installation(
+            work, opts.gradle, opts.offline, native_engine=opts.native_engine) as app:
+        if opts.native_engine:
+            trial(work, app, "hdrSoftware", "hdr", 8, "36", 0, 1, native_engine=True)
+            if opts.hdr_only:
+                return
+            trial(work, app, "hdrSoftwareB", "hdr", 8, "36", 0, 1, native_engine=True, bframes=True)
+            trial(work, app, "hdr1080", "hdr", 8, "40", 0, 1, native_engine=True, bframes=True, hd=True)
         result = adb("shell", "am", "instrument", "-w", "-e", "session", "probe",
                      "-e", "modes", "codecs", app + ".bench/.ExportBench")
         if "result=complete" not in result:
             raise RuntimeError(result[-800:])
         print(result, flush=True)
+        if opts.native_engine:
+            # A hardware export may succeed on other devices. On a phone
+            # lacking a matching encoder, an explicit rejection is expected.
+            for args in [
+                ("hdrHardware", "hdr", 8, "36", 0, 0),
+                ("hevcHardware", "hevc", 8, "36.5", 0, 0),
+                ("avcSoftware", "avc", 2, "9.5", 0, 1),
+            ]:
+                trial(work, app, *args, native_engine=True)
+            return
         passed = 0
         for args in [
             ("hevcHardware", "hevc", 8, "36.5", 0, 0), ("avcHardware", "avc", 2, "9.5", 0, 0),

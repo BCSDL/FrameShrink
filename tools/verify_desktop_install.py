@@ -3,6 +3,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 
@@ -10,6 +11,8 @@ import tempfile
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable", type=Path)
+    parser.add_argument("--without-system-ffmpeg", action="store_true",
+                        help="Remove system FFmpeg from the installed app's PATH during all four tests")
     args = parser.parse_args()
     executable = args.executable.resolve(strict=True)
     with tempfile.TemporaryDirectory(prefix="frameshrink-desktop-smoke-") as temp:
@@ -21,6 +24,12 @@ def main():
                         "-c:a", "aac", str(fixture)], check=True)
         env = dict(os.environ, QT_QPA_PLATFORM="offscreen", FRAMESHRINK_QA_HOME=str(cwd / "settings"),
                    LOCALAPPDATA=str(cwd / "state"), XDG_STATE_HOME=str(cwd / "state"))
+        if args.without_system_ffmpeg:
+            tools = ("ffmpeg", "ffprobe")
+            env["PATH"] = os.pathsep.join(p for p in os.get_exec_path() if p and
+                                          not any(shutil.which(t, path=p) for t in tools))
+            if any(shutil.which(t, path=env["PATH"]) for t in tools):
+                raise RuntimeError("System FFmpeg still available on test PATH")
         jobs = {
             "quality": [],
             "split": ["--bundle-split"],

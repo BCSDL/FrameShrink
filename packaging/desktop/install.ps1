@@ -1,15 +1,12 @@
 param(
     [string]$InstallRoot = (Join-Path $env:LOCALAPPDATA 'FrameShrink'),
-    [string]$ShortcutDirectory = [Environment]::GetFolderPath('Programs')
+    [string]$ShortcutDirectory = [Environment]::GetFolderPath('Programs'),
+    [string]$FFmpegArchive,
+    [switch]$PrivateFFmpeg
 )
 $ErrorActionPreference = 'Stop'
 $taskWheel = @(Get-ChildItem -LiteralPath $PSScriptRoot -Filter 'frameshrink-*-py3-none-any.whl')
 if ($taskWheel.Count -ne 1) { throw 'Extract the complete setup archive and try again.' }
-foreach ($tool in @('ffmpeg.exe', 'ffprobe.exe')) {
-    if (-not (Get-Command $tool -ErrorAction SilentlyContinue)) {
-        throw 'Install FFmpeg 6.1 or newer with ffprobe. Example: winget install --id Gyan.FFmpeg -e. Reopen the installer afterwards.'
-    }
-}
 $python = Get-Command python.exe -ErrorAction SilentlyContinue
 if (-not $python) { throw 'Install Python 3.10 or newer and enable its PATH option.' }
 & $python.Source -c 'import sys; sys.exit(sys.version_info < (3, 10))'
@@ -20,8 +17,16 @@ $taskEnv = Join-Path $appDir 'venv'
 & $python.Source -m venv $taskEnv
 if ($LASTEXITCODE) { throw 'Could not create the private Python environment.' }
 $taskPy = Join-Path $taskEnv 'Scripts\python.exe'
+# A previous build of the same version may lack the media installer.
+& $taskPy -I -m pip install --disable-pip-version-check --no-deps --force-reinstall $taskWheel[0].FullName
+if ($LASTEXITCODE) { throw 'Could not install FrameShrink in the private environment.' }
 & $taskPy -m pip install --disable-pip-version-check --only-binary=:all: "$($taskWheel[0].FullName)[lan]"
 if ($LASTEXITCODE) { throw 'Installing dependencies failed. Check the displayed pip error and network connection.' }
+$options = @()
+if ($PrivateFFmpeg) { $options += '--private' }
+if ($FFmpegArchive) { $options += @('--archive', $FFmpegArchive) }
+& $taskPy -I -X utf8 -m compressor.ffmpeg_setup @options
+if ($LASTEXITCODE) { throw 'FFmpeg setup failed. Check your network or install FFmpeg 6.1+ and ffprobe, then try again.' }
 $null = New-Item -ItemType Directory -Force -Path $ShortcutDirectory
 $shortcutPath = Join-Path $ShortcutDirectory 'FrameShrink.lnk'
 $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcutPath)

@@ -1,15 +1,23 @@
 # 桌面安装
 
-各平台使用同一套压缩、拆分和校验代码。安装包只带帧度自己的代码。FFmpeg 与 ffprobe 至少需要 6.1，建议使用包含 libx264、libx265 的 7.1 或更新版本。图形界面需要桌面会话。
+各平台使用同一套压缩、拆分和校验代码。帧度使用原生 FFmpeg 和 ffprobe 进程。按当前源码新构建的 Windows 和 macOS 安装包会检测现有工具。若缺少任一工具、二者版本不一致或低于 6.1，安装器会联网获取配套工具，只装到帧度自己的 Python 环境，不修改系统 PATH。首次安装仍需 Python、网络和桌面会话。早期发布的安装包仍需预装 FFmpeg。
 
 | 系统 | 安装 | 启动 |
 | --- | --- | --- |
-| Windows 10/11 x64 | 安装 Python 3.10 或更新版本并加入 PATH；安装 FFmpeg，例如 `winget install --id Gyan.FFmpeg -e`。解压 Windows-Setup.zip，双击 `install.cmd`，首次联网安装 Qt 等依赖。 | 开始菜单 → FrameShrink。项目开发机也可双击根目录的「启动帧度.bat」。 |
-| macOS | 准备适合本机架构的 Python 和 FFmpeg，例如 `brew install python ffmpeg`。将压缩包或 DMG 内的 `FrameShrink.app` 拖入「应用程序」。 | 双击打开。首次联网创建用户专用 Python 环境。此构建未使用 Developer ID 签名或公证，启用组织安全限制的 Mac 可能需要用下方源码方式启动。 |
+| Windows 10/11 x64 | 安装 Python 3.10 或更新版本并加入 PATH。解压 Windows-Setup.zip，双击 `install.cmd`，首次联网安装 Qt 等依赖。 | 开始菜单 → FrameShrink。项目开发机也可双击根目录的「启动帧度.bat」。 |
+| macOS | 准备适合本机架构的 Python 3.10 或新版，例如 `brew install python`。将压缩包或 DMG 内的 `FrameShrink.app` 拖入「应用程序」。 | 双击打开。首次联网创建用户专用 Python 环境。此构建未使用 Developer ID 签名或公证，启用组织安全限制的 Mac 可能需要用下方源码方式启动。 |
 | Debian 13 | 在安装包目录运行 `sudo apt install ./frameshrink_*_all.deb`。apt 安装 Qt、FFmpeg 和系统依赖。 | 应用菜单 → 帧度，或运行 `frameshrink`。 |
-| 其他 Linux 桌面 | 通过发行版安装 FFmpeg、Python、venv、Qt 所需 X11/Wayland 运行库和中文字体，然后使用下方 wheel 安装。 | 运行虚拟环境里的 `frameshrink`。 |
+| 其他 Linux 桌面 | 通过发行版安装 Python、venv、Qt 所需 X11/Wayland 运行库和中文字体，然后使用下方 wheel 安装。FFmpeg 可用系统包或以下专用工具。 | 运行虚拟环境里的 `frameshrink`。 |
 
-在 Mac 上需要对 AV1 进行无损像素旋转或无损编码时，可运行 `brew install ffmpeg-full`。应用启动器会优先使用这个带有 `libaom-av1` 编码器的版本。[Homebrew 完整版](https://formulae.brew.sh/formula/ffmpeg-full)
+需要 AV1 无损像素旋转或无损编码时，请在首次启动前准备含 `libaom-av1` 的 FFmpeg。Mac 可用 [Homebrew 完整版](https://formulae.brew.sh/formula/ffmpeg-full) 的 `brew install ffmpeg-full`。专用工具支持的编码器随平台而异，硬编还取决于驱动与实际试编结果。
+
+### 专用工具和离线使用
+
+Windows x64 使用 [Gyan 9.1 Essentials](https://github.com/GyanD/codexffmpeg/releases/tag/9.1)。macOS 和 Linux 的 x86-64、ARM64 使用 [Jellyfin FFmpeg 8.1.3-2](https://github.com/jellyfin/jellyfin-ffmpeg/releases/tag/v8.1.3-2) 的 portable GPL 构建。安装器验证原始压缩包的 SHA-256，只提取两个程序并检查版本。桌面界面与手机控制台优先使用校验通过的专用工具，后续处理无需联网。Windows 解压后的专用工具约 211 MiB。
+
+在帧度虚拟环境中运行 `python -m compressor.ffmpeg_setup` 可补装或修复。指定 `--private` 可忽略现有系统工具。若下载不便，按 [安装脚本中的平台和文件名](https://github.com/BCSDL/FrameShrink/blob/main/compressor/ffmpeg_setup.py) 预先下载对应的完整原始包，用 `--archive 路径` 安装。Windows 的 `install.ps1` 也接受 `-PrivateFFmpeg` 或 `-FFmpegArchive 路径`。这些选项仅用于 FFmpeg，首次安装 Qt 等 Python 包仍需可用的软件源或本地 wheel。
+
+Windows 验证时，从安装器和应用的 PATH 中移除系统 FFmpeg 及 ffprobe，安装到含中文和空格的目录，实际通过 GUI 无损压缩、按大小和时间拆分、0.5 倍保音高变速、旋转镜像校验。可运行 `python tools/verify_desktop_install.py 应用路径 --without-system-ffmpeg` 复测。测试脚本本身用主机 FFmpeg 生成样片。Ubuntu x64 在 WSL 中验证过专用引擎安装、离线复用和 30 帧 H.264 编码及读取。macOS 已核对下载包和启动脚本，此处未验证真机安装。
 
 Windows 安装器依赖 PowerShell 5.1 或更新版本。卸载时可移除开始菜单中的 FrameShrink 快捷方式和 `%LOCALAPPDATA%\FrameShrink\app-版本号` 目录。macOS 可移除应用程序及个人 `~/Library/Application Support/FrameShrink/venv-版本号`。如果安装中断，请先退出安装进程，再移除同目录的对应 `.lock` 空目录并重试。Debian 使用 `sudo apt remove frameshrink`。
 

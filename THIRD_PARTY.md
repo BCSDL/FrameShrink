@@ -20,6 +20,26 @@ bundle is not a claim of completed redistribution/source-offer compliance.
 See upstream sources and component license texts before distributing the
 bundle to third parties.
 
+New desktop setup scripts can obtain a separate pair of command-line tools
+when missing. The pinned upstream builds are [Gyan Essentials 9.1](https://github.com/GyanD/codexffmpeg/releases/tag/9.1)
+and [Jellyfin FFmpeg 8.1.3-2 portable GPL](https://github.com/jellyfin/jellyfin-ffmpeg/releases/tag/v8.1.3-2).
+The setup archives do not contain those executables.
+
+## Optional native HEVC builds
+
+The standard Android system-codec APK and standard iOS IPA omit the following
+optional components. Treat combined preview binaries separately from the MIT
+source. Do not publish them without providing the applicable license notices,
+corresponding source and build materials and reviewing distribution terms.
+
+- Android uses [FFmpegKit maintained min-gpl 8.1.9](https://github.com/ffmpegkit-maintained/ffmpeg/tree/469e560b89a9ba4cab357d2c306c676b0c611745)
+  and smart-exception-common/java 0.2.1. The APK includes GPLv3 notices and
+  the [BSD 3-Clause notice](mobile-local/android-native/ENGINE-NOTICE.txt).
+- iOS builds [FFmpeg 8.1.3](https://ffmpeg.org/releases/ffmpeg-8.1.3.tar.xz)
+  with GPL enabled and [x265 4.1](https://download.videolan.org/pub/videolan/x265/x265_4.1.tar.gz)
+  from verified source. See the [iOS notices](mobile-local/ios/ENGINE-NOTICE.txt)
+  and [build recipe](mobile-local/ios/native_engine.py).
+
 ## Mobile local browser and Android builds
 
 The browser and Android builds use @ffmpeg/ffmpeg 0.12.15 (Jerome Wu, MIT)

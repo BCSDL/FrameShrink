@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 import hmac
 import ipaddress
 import math
+import os
 from pathlib import Path
 import secrets
 import shutil
@@ -17,6 +18,7 @@ from aiohttp import web
 
 from compressor.control import TaskControl
 from compressor.engine import capabilities, run_job
+from compressor.ffmpeg_setup import private_bin
 from compressor.media import probe
 from compressor.pipeline import codec_summary
 from compressor.planner import Settings, build_plan, positive_ratio
@@ -305,6 +307,9 @@ def main():
         tls = listener(args.bind, args.cert, args.key)
         if not 1 <= args.port <= 65535:
             raise ValueError("端口须在 1–65535 之间。")
+        installed = private_bin()
+        if installed:
+            os.environ["PATH"] = str(installed) + os.pathsep + os.environ.get("PATH", "")
         if not all(shutil.which(tool) for tool in ("ffmpeg", "ffprobe")):
             raise ValueError("请把 FFmpeg 与 FFprobe 加入 PATH。")
         code = secrets.token_hex(10)

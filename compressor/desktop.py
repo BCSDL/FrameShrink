@@ -2,6 +2,7 @@
 import os
 import sys
 from pathlib import Path
+from .ffmpeg_setup import private_bin
 
 
 def main():
@@ -9,6 +10,9 @@ def main():
     # Bundled tools take precedence; a source checkout can use PATH.
     base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[1]))
     directories = [str(base / "bin")] if (base / "bin").is_dir() else []
+    installed = private_bin()
+    if installed:
+        directories.append(str(installed))
     directories.extend(os.get_exec_path())
     if sys.platform == "darwin":
         # Finder starts apps outside the user's login shell.

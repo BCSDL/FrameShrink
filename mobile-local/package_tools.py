@@ -75,8 +75,10 @@ def android_tools(project: Path) -> Path:
 def publish_apks(project: Path, variants: list[tuple[Path, str]], family: str, edition: str) -> None:
     tools = android_tools(project)
     aapt = tools / ("aapt.exe" if os.name == "nt" else "aapt")
-    native = edition == "system-"
+    native = edition in ("system-", "engine-")
     package = "org.frameshrink.systemcodec" if native else "org.frameshrink.local"
+    if edition == "engine-":
+        package += ".engine"
     version_file = (project if native else project.parent) / "VERSION"
     version = version_file.read_text(encoding="utf-8").strip()
     if not re.fullmatch(r"\d+\.\d+\.\d+", version):
@@ -90,6 +92,13 @@ def publish_apks(project: Path, variants: list[tuple[Path, str]], family: str, e
             raise ValueError("Unexpected Android package metadata.")
         with ZipFile(apk) as archive:
             required = {"classes.dex", "AndroidManifest.xml"}
+            if edition == "engine-":
+                required.update({"assets/ENGINE-NOTICE.txt", "assets/license.txt", "assets/license_x265.txt"})
+                required.update(f"lib/{abi}/{lib}.so" for abi in ("arm64-v8a", "x86_64")
+                                for lib in ("libavcodec", "libffmpegkit", "libframeshrink_mkv"))
+                permissions = subprocess.check_output([aapt, "dump", "permissions", apk], encoding="utf-8")
+                if "android.permission.INTERNET" in permissions:
+                    raise ValueError("Offline engine APK unexpectedly requests internet access")
             if not native:
                 required.add("assets/index.html")
                 if not edition:

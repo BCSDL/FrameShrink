@@ -74,13 +74,14 @@ public final class MainActivity extends Activity {
         final File temp;
         File editFile, audioFile, audioInput;
         MkvJob mkv;
+        NativeEngine nativeEngine;
         final int policy;
         final boolean cpu;
         AudioPolicy planned;
         long reserved;
         int audioRate;
         MediaCheck before;
-        long inputBytes, analysisStart, roundStart;
+        long inputBytes, analysisStart, roundStart, firstBytes;
         int bitrate, attempt;
         final boolean usePlanner;
         String backend = "off";
@@ -106,7 +107,7 @@ public final class MainActivity extends Activity {
                     i.getSystemWindowInsetRight(),i.getSystemWindowInsetBottom()); return i;
         });
         setContentView(scroll);
-        TextView title = text(layout, "帧度 · 系统编码"); title.setTextSize(26);
+        TextView title = text(layout, NativeEngine.INCLUDED ? "帧度 · 原生增强" : "帧度 · 系统编码"); title.setTextSize(26);
         operation = choice(layout, "处理方式", "指定大小压缩", "仅变速", "旋转与镜像", "压缩并变速");
         description = text(layout, "");
         pick = button(layout,"选择原视频", v -> {
@@ -127,6 +128,8 @@ public final class MainActivity extends Activity {
         audioPolicy=choice(sizeOptions,"音频策略",AudioPolicy.LABELS);
         text(sizeOptions,"自动判断可能仅保留默认音轨。MKV 降码率支持浮点 PCM 转 AAC，MP4 支持一条 AAC。");
         cpu=new CheckBox(this);cpu.setText("CPU 软解软编");layout.addView(cpu);
+        if (NativeEngine.INCLUDED)
+            text(layout, "勾选后，MKV 中的 HEVC Main 10 由内置 FFmpeg 软件处理，其他规格使用系统软件编解码器。CPU 压缩可能较慢。");
         cpu.setOnCheckedChangeListener((view,checked)->updateControls());
         TextView profile=new TextView(this);
         profile.setVisibility(View.GONE);
@@ -137,7 +140,7 @@ public final class MainActivity extends Activity {
             v.setEnabled(false);
             worker.execute(()->{
                 String capabilities;
-                try {capabilities=DeviceCodecs.report();}
+                try {capabilities=DeviceCodecs.report()+NativeEngine.report();}
                 catch(RuntimeException e){capabilities="无法读取系统编解码器列表。";}
                 String text=capabilities;
                 main.post(()->{
@@ -334,7 +337,10 @@ public final class MainActivity extends Activity {
         main.post(()->{if(active(j))status.setText(text);});
     }
     private void prepareCompression(Job j)throws IOException {
-        DeviceCodecs.requireVideo(j.before,j.cpu);
+        if (NativeEngine.INCLUDED && j.cpu && j.mkv != null && j.before.tenBit && "video/hevc".equals(j.before.videoMime)) {
+            j.nativeEngine = new NativeEngine();
+            j.backend = "ffmpeg_cpu";
+        } else DeviceCodecs.requireVideo(j.before,j.cpu);
         if(j.mkv!=null){
             j.mkv.prepare(j.policy,j.cap,msg->report(j,msg));
             j.reserved=j.mkv.reserved();
@@ -465,6 +471,11 @@ public final class MainActivity extends Activity {
                 Log.i(EXPORT_LOG, "encoding attempt=" + j.attempt + " bitrate=" + j.bitrate);
                 status.setText("系统编码 · 第 " + j.attempt + " 轮 · " + j.bitrate/1000 + " kb/s · " + j.backend);
             }
+            if (j.nativeEngine != null) {
+                if (trial || !j.cpu || j.mkv == null) throw new IOException("原生编码任务配置无效。");
+                encodeNative(j);
+                return;
+            }
             // VBR on Android may enforce a quality floor that ignores a small byte budget.
             // Prefer CBR only when a preferred encoder advertises it for this MIME type.
             VideoEncoderSettings.Builder requested = new VideoEncoderSettings.Builder().setBitrate(j.bitrate).setMaxBFrames(0);
@@ -522,10 +533,30 @@ public final class MainActivity extends Activity {
             transformer.start(item.build(),target.toString()); updateProgress(j, transformer);
         } catch(Exception e) { if (trial) trialFailed(j, e); else fail(j,e); }
     }
+    private void encodeNative(Job j) {
+        int attempt = j.attempt;
+        String heading = "FFmpeg · CPU · HEVC 10 位 · 第 " + attempt + " 轮";
+        status.setText(heading);
+        worker.execute(() -> {
+            try {
+                j.nativeEngine.encode(j.mkv, j.before, j.bitrate, j.stopped::get, frames -> main.post(() -> {
+                    if (!active(j) || j.attempt != attempt) return;
+                    bar.setProgress((int)Math.min(99, frames * 100L / j.before.videoCount));
+                    status.setText(heading + "\n" + frames + " / " + j.before.videoCount + " 帧");
+                }));
+                report(j, "核对帧数、位深和色彩…");
+                MediaCheck after = MediaCheck.inspect(j.mkv.encoded, j.stopped::get);
+                j.before.verify(after, false);
+                j.mkv.remux(j.temp, msg -> report(j, msg));
+                main.post(() -> checkSize(j, "FFmpeg · libx265（CPU 软解软编）", after));
+            } catch (Exception e) { main.post(() -> fail(j, e)); }
+        });
+    }
     private void checkSize(Job j,String encoder,MediaCheck after) {
         if(!active(j))return;
         try {
             long size=j.temp.length();
+            if (j.attempt == 1) j.firstBytes = size;
             Log.i(EXPORT_LOG,"round_result attempt="+j.attempt+" bytes="+size+" bitrate="+j.bitrate+
                     " elapsed_ms="+(SystemClock.elapsedRealtime()-j.roundStart)+" encoder="+encoder);
             if(size<=0)throw new IOException("系统未生成有效文件。");
@@ -569,8 +600,11 @@ public final class MainActivity extends Activity {
         cleanInputs(j);verified=j.temp; job=null; busy=false;
         Log.i(EXPORT_LOG, "verified bytes=" + verified.length() + " attempts=" + j.attempt + " total_ms="
                 + (SystemClock.elapsedRealtime()-j.start) + " " + message);
-        status.setText(String.format(Locale.ROOT,"%s\n校验通过 · %,d 字节 · %.1f 秒",message,verified.length(),
-                (SystemClock.elapsedRealtime()-j.start)/1000.0));
+        long elapsed = SystemClock.elapsedRealtime() - j.start;
+        String timing = String.format(Locale.ROOT,"校验通过 · %,d 字节 · %.3f 秒", verified.length(),elapsed/1000.0);
+        String rounds = j.attempt > 0 ? " · " + j.attempt + " 轮" : "";
+        if (j.attempt > 1) rounds += String.format(Locale.ROOT,"\n首轮 %,d 字节",j.firstBytes);
+        status.setText(message + "\n" + timing + rounds);
         if (automatic != null) {
             FolderWatch.Item item = automatic;
             File product = verified;
@@ -604,6 +638,7 @@ public final class MainActivity extends Activity {
     private void stopJob() {
         Job j = job; if(j == null) return;
         j.stopped.set(true); if(transformer!=null) transformer.cancel();
+        if (j.nativeEngine != null) j.nativeEngine.cancel();
         transformer=null; job=null; busy=false; worker.execute(()->{j.temp.delete();cleanInputs(j);});
         if (automatic != null && !isFinishing() && !isDestroyed()) watchFailed("已取消");
         status.setText("已取消。"); updateControls();

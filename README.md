@@ -4,6 +4,8 @@
 
 ## 下载与平台状态
 
+开发分支新增 [Android 与 iOS 的原生 FFmpeg 试用版](docs/native-engine.md)。勾选「CPU 软解软编」后可在缺少 HEVC Main 10 编码器时压缩符合条件的 MKV。已发布的标准版不含这套引擎。新版[桌面安装器](docs/DESKTOP.md)可在 Windows 和 macOS 缺少 FFmpeg 时为帧度安装专用副本。
+
 **[移动端 0.2.11 预发布](https://github.com/BCSDL/FrameShrink/releases/tag/v0.2.11)** 支持 MKV 指定大小压缩，默认原样复制音轨。可查看设备音视频能力，也可强制使用 CPU 软解软编。iPhone 锁屏测试中，120 秒 HDR10 样片首轮用时 60.20 秒，压到 1,210.48 MiB，上限 1,216 MiB。六条八声道浮点 PCM 逐包一致。[iOS 使用说明和测试范围](docs/IOS.md) · [真机记录](docs/iphone-0.2.11-obs-test.json) · [Android 麒麟 980 测试和限制](mobile-local/android-native/README.md)
 
 0.2.7 新增「监视文件夹」。桌面版能按保存的预设自动处理新录屏，游戏占用硬件时可选择暂停或降到最低资源档。Android 系统编码版和 iOS 原生工程支持前台监视；iPhone 安装需自行签名。Android 增强编辑版与手机网页版提供无损像素旋转、限帧和拆分。[0.2.7 下载](https://github.com/BCSDL/FrameShrink/releases/tag/v0.2.7) · [手机端说明](mobile-local/README.md) · [Android 增强编辑版](https://github.com/BCSDL/FrameShrink/releases/tag/v0.2.6) · [打开手机本地编辑器](https://bcsdl.github.io/FrameShrink/)
