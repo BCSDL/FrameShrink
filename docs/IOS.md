@@ -5,7 +5,7 @@
 ## 第一次安装
 
 1. 安装 [Sidelight 官方 Windows 版](https://github.com/second-light/Sidelight/releases)。首次连接请用 USB 数据线，解锁手机，核实电脑后在手机上确认信任。若电脑看不到手机，先检查 Apple Devices 和 USB 驱动。Sidelight 可能在配对后自动启用[无线同步](https://github.com/second-light/Sidelight/blob/v1.0.2/docs/without-the-cable.md)。
-2. 打开 [0.2.10 下载页](https://github.com/BCSDL/FrameShrink/releases/tag/v0.2.10)，下载 `FrameShrink-0.2.10-iOS-unsigned.ipa` 和相邻的 `.ipa.sha256`。用 PowerShell 的 `Get-FileHash` 核对 SHA-256，或使用下方助手自动校验。
+2. 打开 [0.2.11 下载页](https://github.com/BCSDL/FrameShrink/releases/tag/v0.2.11)，下载 `FrameShrink-0.2.11-iOS-unsigned.ipa` 和相邻的 `.ipa.sha256`。用 PowerShell 的 `Get-FileHash` 核对 SHA-256，或使用下方助手自动校验。
 3. 点击 Sidelight 中央的 **Drop an app here** 选择 IPA，也可以拖入。核对左上角目标设备、应用名「帧度」、原始标识 `org.frameshrink.mobile` 和版本。在 Sidelight 本机登录自己的 Apple 账户。遇到要求撤销现有证书的提示，先取消，以免影响同一账户下其他应用。
 4. 只安装时保持 **Auto Refresh** 关闭，点击 **Install**。如需自动续签，在点击安装前打开该开关，首次启用可能会让 Sidelight 随 Windows 登录启动。等到 **Finished!** 后在手机上打开帧度。若系统要求，请在设备上核对开发者身份，按 [Apple 开发者模式说明](https://developer.apple.com/documentation/xcode/enabling-developer-mode-on-a-device) 自行操作。
 5. 先用一段短视频试导出，检查文件可播放、画面方向、声音同步和目标体积。原生版监视文件夹需保持应用在前台。确认外部保存的文件可用后再清理测试副本。
@@ -67,7 +67,7 @@ $py = "$env:LOCALAPPDATA\Programs\Sidelight-CLI\device-tools\Scripts\python.exe"
 .\用Sidelight安装帧度.bat --local-only --signed-bundle org.frameshrink.mobile.XXXXXXXXXX
 ```
 
-## 0.2.11 测试分支
+## 0.2.11 设备能力与 MKV 压缩
 
 指定大小压缩新增 MKV 输入和原封装输出，面向单视频轨的 H.264 或 HEVC 录屏。变速和显示方向仍使用各自原有的封装范围。设备支持某个编解码器不保证能处理任意位深、声道数、分辨率或封装组合。
 
@@ -81,9 +81,24 @@ $py = "$env:LOCALAPPDATA\Programs\Sidelight-CLI\device-tools\Scripts\python.exe"
 | 单轨应急 | 保留默认轨，未设默认轨则保留第一轨。超过预算时再尝试 AAC。其他音轨会被删除。 |
 | 保持原音频体积占比 | 保留全部音轨，按原片音频占比分配空间并核对成品。 |
 
-MKV 降码率目前限单声道或立体声 32 位浮点 PCM 转 AAC。录制了六条八声道浮点 PCM 时请保留默认复制。测试分支的 MKV 真机锁屏表现尚未确认。下文 0.2.10 的 MP4 实测数据仅适用于旧版测试配置。
+MKV 降码率目前限单声道或立体声 32 位浮点 PCM 转 AAC。录制了六条八声道浮点 PCM 时请保留默认复制。
 
 ### 六轨 OBS 验收
+
+2026-12-17，在 iPhone18,2（iOS 27.0.1）通过 USB 测试。以本地 PQ 录屏生成 120 秒有限范围 HEVC Main 10 样片，加入已知的 HDR10 静态元数据，音频取自 OBS 实录。以下结果按测试用 MKV 对比。用户原片、样片、成品均未上传。
+
+| 检查 | 真机结果 |
+| --- | --- |
+| 体积 | 输入 1,495,086,198 字节。上限 1,216 MiB。首轮成品 1,269,275,784 字节，约 1,210.48 MiB，占上限的 99.55%。 |
+| 性能 | VideoToolbox 硬解硬编。编码、封装和应用内校验共 60.20 秒，平均 119.60 帧/秒，不计 USB 传输和电脑复核。 |
+| 锁屏 | 系统批准持续后台任务后锁屏。受保护数据不可用期间，编码计数从 1,592 增至 7,200，共 94 次进度记录，直到完成都处于后台。 |
+| 视频 | 输入和输出均完整解码，2560×1600、60 fps、7,200 帧的播放时间一致。保留 10 位 4:2:0、BT.2020、PQ、有限范围。视频有损重编，未断言像素一致。 |
+| HDR10 | 在 0、30、60、90、119 秒附近比对，母版显示信息、MaxCLL 1000 和 MaxFALL 400 一致。 |
+| 音频 | 保留六条 48 kHz 八声道 32 位浮点 PCM。合计 33,750 包、1,105,920,000 字节，逐包内容、时间、时长、轨道属性一致。 |
+
+本轮未覆盖 iPad、强制 CPU 导出、动态 HDR、长时间电池供电或系统中途终止任务。[验收摘要](iphone-0.2.11-obs-test.json) · [真机包构建](https://github.com/BCSDL/FrameShrink/actions/runs/50173378170) · [模拟器和键盘回归](https://github.com/BCSDL/FrameShrink/actions/runs/50173378237)
+
+### 复测方法
 
 在已配对的单台设备上安装对应的 211 测试构建，沿用下文的 Python 环境。样片需包含一条 HEVC Main 10 BT.2020 PQ 视频、两类 HDR10 静态元数据和六条 32 位浮点 PCM。只在本机和已配对设备之间传输。直接使用已有 MKV，或用全范围 BT.2020 PQ 视频及含六轨音频的 OBS 录屏生成 120 秒样片。
 
@@ -100,7 +115,7 @@ $py = "$env:LOCALAPPDATA\Programs\Sidelight-CLI\device-tools\Scripts\python.exe"
 
 打开帧度，点「开始 OBS 六轨锁屏测试」，等到编码进度开始增长再锁屏。手动启动无需挂载开发者镜像。脚本只接受锁屏后仍有编码进度、结束时受保护数据仍不可读且保持后台的记录。还会核对实际硬编、严格小于大小上限、全片解码、画面时刻、六条音轨的逐包摘要和五处 HDR10 静态信息。手机完成传输并核对目录后回收本次测试文件，电脑只在终端打印摘要。
 
-## 音频格式与音轨
+## 0.2.10 音频格式与音轨记录
 
 | 操作 | 0.2.10 iOS 原生版 | 验证范围 |
 | --- | --- | --- |

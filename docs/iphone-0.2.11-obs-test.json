@@ -1,0 +1,113 @@
+{
+  "version": "0.2.11",
+  "build": 211,
+  "date": "2026-12-17",
+  "device": "iPhone18,2",
+  "os": "iOS 27.0.1",
+  "source_commit": "81916b93580c8856a83d6c845e1291f5efad4421",
+  "unsigned_ipa_sha256": "417f0256ee7ee3810d02afb1dfd41a6dae3309b84b25d93950fad0360983ecc8",
+  "transport": "USB",
+  "signer": "Sidelight CLI",
+  "test": "120 s local MKV fixture made from a PQ screen capture with added HDR10 static metadata and six audio streams from an OBS recording. No media included.",
+  "input_bytes": 1495086198,
+  "cap_bytes": 1275068416,
+  "output_bytes": 1269275784,
+  "attempts": 1,
+  "seconds": 60.199142667,
+  "fps": 119.603,
+  "timing": "On-device export with mux and app checks. Excludes USB transfer and host verification.",
+  "hardware_encoder": true,
+  "encoder": "HEVC",
+  "hardware_decode_verified_by": "FrameDecoder VT session hardware property check on device",
+  "background_mode": "continued",
+  "screen_locked_at_completion": true,
+  "locked_frames": {
+    "samples": 94,
+    "first": [
+      [
+        12.46988,
+        1592
+      ]
+    ],
+    "last": [
+      [
+        60.171734125,
+        7200
+      ]
+    ],
+    "progress_increased": true,
+    "at_end": true,
+    "longest_observed_increase": {
+      "first": [
+        12.46988,
+        1592
+      ],
+      "attempt": 1,
+      "last": [
+        60.171734125,
+        7200
+      ]
+    },
+    "observed_seconds": 47.701854125
+  },
+  "video": {
+    "codec_name": "hevc",
+    "profile": "Main 10",
+    "width": 2560,
+    "height": 1600,
+    "pix_fmt": "yuv420p10le",
+    "color_range": "tv",
+    "color_transfer": "smpte2084",
+    "color_space": "bt2020nc",
+    "color_primaries": "bt2020",
+    "chroma_location": "left",
+    "avg_frame_rate": "60/1",
+    "decoded_frames": 7200
+  },
+  "audio": {
+    "tracks": 6,
+    "channels_per_track": 8,
+    "sample_rate": 48000,
+    "format": "pcm_f32le",
+    "packets": 33750,
+    "payload_bytes": 1105920000
+  },
+  "hdr10": {
+    "sample_offsets_seconds": [
+      0,
+      30,
+      60,
+      90,
+      119
+    ],
+    "mastering_display": {
+      "red_x": "17/25",
+      "red_y": "8/25",
+      "green_x": "53/200",
+      "green_y": "69/100",
+      "blue_x": "3/20",
+      "blue_y": "3/50",
+      "white_point_x": "3127/10000",
+      "white_point_y": "329/1000",
+      "min_luminance": "1/10000",
+      "max_luminance": "1000"
+    },
+    "content_light": {
+      "max_content": "1000",
+      "max_average": "400"
+    }
+  },
+  "checks": {
+    "full_decode_all_streams": true,
+    "video_fields_and_presentation_times_equal": true,
+    "audio_stream_fields_and_packet_digests_equal": [
+      true,
+      true,
+      true,
+      true,
+      true,
+      true
+    ],
+    "hdr10_static_samples_equal": true
+  }
+}
