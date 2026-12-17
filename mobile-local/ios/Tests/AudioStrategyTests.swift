@@ -51,6 +51,19 @@ final class AudioStrategyTests: XCTestCase {
         XCTAssertEqual(frames, 60, accuracy: 0.01)
     }
 
+    func testCopyNeedsNoCodecOrTemporaryFiles() async throws {
+        let clip = try XCTUnwrap(Bundle(for: type(of: self)).url(forResource: "strict", withExtension: "mp4"))
+        let unused = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        for policy in [AudioPolicy.copy, .auto] {
+            for system in [true, false] {
+                let output = try await AudioStrategy.prepareMovie(source: clip, folder: unused, cap: 2_000_000,
+                                                                 policy: policy, allowSystemAudio: system)
+                XCTAssertEqual(output, clip)
+            }
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: unused.path))
+    }
+
     func testCPUAudioAndCompressedTrackExtraction() async throws {
         let clip = try XCTUnwrap(Bundle(for: type(of: self)).url(forResource: "strict", withExtension: "mp4"))
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -60,6 +73,13 @@ final class AudioStrategyTests: XCTestCase {
         let isolated = folder.appendingPathComponent("isolated.m4a")
         try MovieTimeline.extractAudio(clip, id: original.id, output: isolated)
         XCTAssertEqual(try MovieTimeline.audioIndex(isolated).first?.bytes, original.bytes)
+        var frames = 0
+        try AudioStrategy.decodeAudio(isolated, rate: 48000, channels: 2, hardware: false) { chunk in
+            XCTAssertEqual(chunk.count % 8, 0)
+            frames += chunk.count / 8
+        }
+        XCTAssertGreaterThanOrEqual(frames, 240_000)
+        XCTAssertLessThan(frames, 240_000 + 2048)
         let result = try await AudioStrategy.prepareMovie(source: clip, folder: folder, cap: 320_000,
                                                          policy: .emergency, allowSystemAudio: false)
         XCTAssertNotEqual(result, clip)

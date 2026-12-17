@@ -3,9 +3,55 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
+from zipfile import ZipFile
+
+from package_tools import build_editor, package_work
+from artifact_cleanup import publish_files, publish_lock
+
+
+def hap_version(path):
+    with ZipFile(path) as archive:
+        app = json.loads(archive.read("module.json"))["app"]
+        version = app["versionName"]
+        required = {"ets/modules.abc", "resources/rawfile/editor/index.html",
+                    "resources/rawfile/editor/vendor/ffmpeg-core.wasm"}
+        if tuple(map(int, version.split("."))) >= (0, 2, 11):
+            required.update({"libs/arm64-v8a/libfscodecs.so", "libs/x86_64/libfscodecs.so"})
+        if (app["bundleName"] != "org.frameshrink.mobile" or not re.fullmatch(r"\d+\.\d+\.\d+", version)
+                or not required.issubset(archive.namelist()) or archive.testzip() is not None):
+            raise ValueError("Failed to validate the FrameShrink HAP.")
+        return version
+
+
+def publish_hap(result, work):
+    version = hap_version(result)
+    dist = ROOT.parent / "dist"
+    alias = dist / "mobile/FrameShrink-HarmonyOS-unsigned.hap"
+    staged = work / alias.name
+    result.replace(staged)
+    published, = publish_files([staged], dist / version / "HarmonyOS",
+                               family="harmony-unsigned", version=version)
+    # Keep the original download path usable without storing another large copy.
+    with publish_lock():
+        if alias.parent.resolve() != alias.parent or alias.is_symlink():
+            raise ValueError("Unexpected link in the HarmonyOS output path.")
+        alias.parent.mkdir(parents=True, exist_ok=True)
+        if alias.exists():
+            current = hap_version(alias)
+            if tuple(map(int, current.split("."))) > tuple(map(int, version.split("."))):
+                return published
+        with tempfile.TemporaryDirectory(dir=alias.parent) as temp:
+            link = Path(temp) / alias.name
+            try:
+                os.link(published, link)
+            except OSError:
+                shutil.copy2(published, link)
+            link.replace(alias)
+    return alias
 
 ROOT = Path(__file__).resolve().parent
 parser = argparse.ArgumentParser()
@@ -16,25 +62,20 @@ studio = Path(args.studio).resolve()
 env = {**os.environ, "DEVECO_STUDIO_HOME": str(studio), "DEVECO_SDK_HOME": str(studio / "sdk"),
        "NODE_HOME": str(studio / "tools/node"), "JAVA_HOME": str(studio / "jbr")}
 hvigor = studio / ("tools/hvigor/bin/hvigorw.bat" if os.name == "nt" else "tools/hvigor/bin/hvigorw")
-if not hvigor.is_file():
+ohpm = studio / ("tools/ohpm/bin/ohpm.bat" if os.name == "nt" else "tools/ohpm/bin/ohpm")
+if not hvigor.is_file() or not ohpm.is_file():
     parser.error("DevEco Studio missing; specify --studio")
-npm = shutil.which("npm.cmd" if os.name == "nt" else "npm")
-if not npm:
-    parser.error("Install Node.js and npm to build the offline editor")
-if not (ROOT / "node_modules/@ffmpeg/core/dist/esm/ffmpeg-core.wasm").is_file():
-    subprocess.run([npm, "ci", "--ignore-scripts"], cwd=ROOT, check=True)
-subprocess.run([npm, "run", "build"], cwd=ROOT, check=True)
-with tempfile.TemporaryDirectory(prefix="frameshrink_harmony_", dir=args.temp) as temp:
-    project = Path(temp) / "app"
+with package_work("harmony", args.temp) as work:
+    editor = build_editor(work)
+    project = work / "app"
     shutil.copytree(ROOT / "harmony", project, ignore=shutil.ignore_patterns("build", ".hvigor", ".idea", "local.properties", "oh_modules"))
     resources = project / "entry/src/main/resources/rawfile"
     resources.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(ROOT.parent / "LICENSE", resources / "LICENSE.txt")
-    shutil.copytree(ROOT.parent / "dist/mobile-local", resources / "editor")
+    shutil.copytree(editor, resources / "editor")
     print("SDK", json.loads((studio / "sdk/default/sdk-pkg.json").read_text(encoding="utf-8"))["data"]["displayName"], flush=True)
+    # Resolve the native module's local ArkTS declarations only in staging.
+    subprocess.run([str(ohpm), "install"], cwd=project, env=env, check=True)
     subprocess.run([str(hvigor), "assembleHap", "--mode", "module", "-p", "product=default", "-p", "buildMode=debug", "--no-daemon"], cwd=project, env=env, check=True)
     result, = (project / "entry/build").rglob("*-unsigned.hap")
-    out = ROOT.parent / "dist/mobile/FrameShrink-HarmonyOS-unsigned.hap"
-    out.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(result, out)
-    print(out)
+    print(publish_hap(result, work))

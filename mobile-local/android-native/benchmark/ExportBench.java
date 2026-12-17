@@ -85,8 +85,14 @@ public final class ExportBench extends Instrumentation {
         Intent i=new Intent().setClassName(APP,APP+".MainActivity").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         i.putExtra("frameshrink_cpu_reference",cpu);
         app=startActivitySync(i);
-        runOnMainSync(()->{ activityResult(1,"source.mp4"); find(EditText.class,null).setText(args.getString("cap","55")); });
+        runOnMainSync(()->{
+            activityResult(1,"source."+extension());
+            find(EditText.class,null).setText(args.getString("cap","55"));
+            described(Spinner.class,"音频策略").setSelection(Integer.parseInt(args.getString("audio","0")));
+            find(CheckBox.class,"CPU 软解软编").setChecked("1".equals(args.getString("software")));
+        });
     }
+    private String extension(){return "mkv".equals(args.getString("ext"))?"mkv":"mp4";}
     private String status() {
         AtomicReference<String> text=new AtomicReference<>("");
         runOnMainSync(()->{
@@ -170,7 +176,7 @@ public final class ExportBench extends Instrumentation {
                     event("trace",new JSONObject().put("trial",trial).put("line",line));
         }
         log.waitFor();
-        runOnMainSync(()->activityResult(2, "out-"+trial+".mp4"));
+        runOnMainSync(()->activityResult(2, "out-"+trial+"."+extension()));
         for(int i=0;i<120;i++){
             Thread.sleep(250);
             String saved=status();
@@ -193,6 +199,20 @@ public final class ExportBench extends Instrumentation {
             data=new PrintWriter(new OutputStreamWriter(getTargetContext().getContentResolver().openOutputStream(uri("events.jsonl")),"UTF-8"));
             event("ready",battery());
             String[] modes=args.getString("modes","probe").split(",");
+            if("codecs".equals(modes[0])) {
+                selectActivity(false);
+                runOnMainSync(()->find(Button.class,"查看本机音视频编解码能力").performClick());
+                long deadline=now()+15000;
+                AtomicReference<String> details=new AtomicReference<>("");
+                while(details.get().isEmpty()&&now()<deadline) {
+                    runOnMainSync(()->details.set(described(TextView.class,"编解码能力详情").getText().toString()));
+                    Thread.sleep(100);
+                }
+                if(!details.get().contains("HEVC Main 10")||!details.get().contains("AAC"))
+                    throw new IllegalStateException("Missing video or audio probe");
+                result.putString("codecs",details.get());
+                modes=new String[]{"probe"};
+            }
             if(!modes[0].equals("probe")) {
                 boolean wait="1".equals(args.getString("unplug"));
                 if(wait) {

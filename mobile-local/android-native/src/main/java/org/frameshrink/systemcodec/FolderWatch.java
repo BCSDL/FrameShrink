@@ -122,7 +122,7 @@ final class FolderWatch {
         box.setPadding(padding,0,padding,0);
         ScrollView scroll = new ScrollView(app); scroll.addView(box);
         TextView info = new TextView(app);
-        info.setText("前台监视直属 MP4 文件。启用时跳过已有文件，之后依次处理写入稳定的新视频。退到后台后停止扫描，再次打开时继续检查。");
+        info.setText("前台监视直属 MP4 文件。新建指定大小预设还支持 MKV。启用时跳过已有文件，之后依次处理写入稳定的新视频。退到后台后停止扫描，再次打开时继续检查。");
         box.addView(info);
         String input=rule.getString("source",""), output=rule.getString("output","");
         AlertDialog dialog = new AlertDialog.Builder(app).setTitle("自动队列").setView(scroll)
@@ -159,6 +159,9 @@ final class FolderWatch {
         String[] modes={"指定大小","仅变速","旋转与镜像","压缩并变速"};
         String summary=op>=0 && op<modes.length ? modes[op] : "主界面的大小或倍速无效";
         if (op==0||op==3) summary+=" · "+preset.optString("limit")+" MiB";
+        int audio=preset.optInt("audio",0);
+        if((op==0||op==3)&&audio>=0&&audio<AudioPolicy.LABELS.length)summary+=" · "+AudioPolicy.LABELS[audio];
+        if(op!=2)summary+=preset.optBoolean("cpu")?" · CPU 软解软编":" · 硬件编解码";
         if (op==1||op==3) summary+=" · "+preset.optString("factor")+"×";
         if (op==2) summary+=" · "+preset.optInt("angle")+"° · "+new String[]{"无镜像","左右镜像","上下镜像"}[preset.optInt("mirror")];
         presetLabel.setText("处理预设 · "+summary);
@@ -250,11 +253,16 @@ final class FolderWatch {
         });
     }
     private void assess(List<Item> entries,boolean baseline) {
+        boolean mkv=false;
+        try {
+            JSONObject saved=new JSONObject(rule.getString("preset","{}"));
+            mkv=saved.has("audio")&&saved.optInt("op",-1)==0;
+        } catch(Exception ignored){}
         List<Item> files=new ArrayList<>();
         for(Item item:entries){
             String n=item.name==null?"":item.name.toLowerCase(Locale.ROOT);
-            if(!item.directory && n.endsWith(".mp4") && !n.startsWith(".") &&
-                    !n.matches(".*[._-](part|partial|tmp|temp|inprogress)\\.mp4")) files.add(item);
+            if(!item.directory && (n.endsWith(".mp4")||mkv&&n.endsWith(".mkv")) && !n.startsWith(".") &&
+                    !n.matches(".*[._-](part|partial|tmp|temp|inprogress)\\.(mp4|mkv)")) files.add(item);
         }
         if(baseline) {
             SharedPreferences.Editor state=journal.edit();
@@ -323,7 +331,7 @@ final class FolderWatch {
         Uri dest=publishDir();
         String stem=item.name.substring(0,item.name.length()-4);
         if(stem.length()>60)stem=stem.substring(0,60);
-        String target=stem+"_export_"+item.key.substring(0,12)+".mp4";
+        String target=stem+"_export_"+item.key.substring(0,12)+(product.getName().endsWith(".mkv")?".mkv":".mp4");
         String digest;
         try(InputStream in=new FileInputStream(product)){digest=transfer(in,null);}
         for(Item child:children(dest)){

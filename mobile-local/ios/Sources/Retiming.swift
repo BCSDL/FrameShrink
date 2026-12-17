@@ -26,7 +26,7 @@ extension Exporter {
         guard encoder.status == .completed else { throw encoder.error ?? mediaError("系统导出失败") }
     }
 
-    func retime(_ source: URL, to output: URL, rate: Double, changePitch: Bool) async throws {
+    func retime(_ source: URL, to output: URL, rate: Double, changePitch: Bool, cpu: Bool = false) async throws {
         guard rate.isFinite, rate > 0 else { throw mediaError("请输入大于零的倍数") }
         if rate == 1 {
             try await Task.detached { try FileManager.default.copyItem(at: source, to: output) }.value
@@ -49,16 +49,34 @@ extension Exporter {
                 }
                 status = "正在调整音轨 " + String(index + 1)
                 let range = try await track.load(.timeRange)
-                let audio = AVMutableComposition()
-                guard let lane = audio.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) else { throw mediaError("无法创建音轨") }
-                try lane.insertTimeRange(range, of: track, at: .zero)
-                lane.scaleTimeRange(CMTimeRange(start: .zero, duration: range.duration),
-                                    toDuration: try scaledTime(range.duration, rate: rate))
                 guard let sourceFormat = CMAudioFormatDescriptionGetStreamBasicDescription(formats[0])?.pointee,
                       (1...2).contains(sourceFormat.mChannelsPerFrame) else { throw mediaError("本机 AAC 变速支持单声道或立体声") }
                 let audioURL = output.deletingLastPathComponent().appendingPathComponent("audio-" + String(index) + ".m4a")
-                try await renderAudio(audio, lane: lane, sourceFormat: sourceFormat,
-                                      changePitch: changePitch, to: audioURL)
+                #if targetEnvironment(simulator)
+                let explicit = cpu
+                #else
+                let explicit = true
+                #endif
+                if explicit {
+                    let id = track.trackID
+                    let task = Task.detached {
+                        try await SelectedAudioRetime.render(source: source, id: id, output: audioURL,
+                            sourceFormat: sourceFormat, duration: range.duration, speed: rate,
+                            changePitch: changePitch, cpu: cpu)
+                    }
+                    cancelTimeline = { task.cancel() }
+                    defer { cancelTimeline = nil }
+                    try await withTaskCancellationHandler(operation: { try await task.value },
+                                                           onCancel: { task.cancel() })
+                } else {
+                    let audio = AVMutableComposition()
+                    guard let lane = audio.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) else { throw mediaError("无法创建音轨") }
+                    try lane.insertTimeRange(range, of: track, at: .zero)
+                    lane.scaleTimeRange(CMTimeRange(start: .zero, duration: range.duration),
+                                        toDuration: try scaledTime(range.duration, rate: rate))
+                    try await renderAudio(audio, lane: lane, sourceFormat: sourceFormat,
+                                          changePitch: changePitch, to: audioURL)
+                }
                 let rendered = AVURLAsset(url: audioURL)
                 guard let first = try await rendered.loadTracks(withMediaType: .audio).first else { throw mediaError("变速音轨为空") }
                 let renderedRange = try await first.load(.timeRange)

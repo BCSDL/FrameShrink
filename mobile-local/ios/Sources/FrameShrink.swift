@@ -144,13 +144,7 @@ final class Exporter: ObservableObject {
                 compress = withCap
                 guard ["mp4","mov","m4v"].contains(ext) else { throw ExportError.message("本机变速支持 MP4、MOV 和 M4V") }
                 let staged = withCap ? dir.appendingPathComponent("retimed").appendingPathExtension(ext) : sameFormat
-                if cpu {
-                    let sounds = try await AVURLAsset(url: source).loadTracks(withMediaType: .audio)
-                    if !sounds.isEmpty && !CodecSupport.softwareAACOnly {
-                        throw ExportError.message("此设备不能保证变速音轨仅使用 CPU，未开始转码")
-                    }
-                }
-                try await retime(source, to: staged, rate: rate, changePitch: changePitch)
+                try await retime(source, to: staged, rate: rate, changePitch: changePitch, cpu: cpu)
                 input = staged
             }
             if compress {

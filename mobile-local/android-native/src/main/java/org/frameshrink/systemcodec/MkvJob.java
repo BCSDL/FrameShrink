@@ -1,0 +1,142 @@
+package org.frameshrink.systemcodec;
+
+import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileReader;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
+
+/** Owns a newly created cache subdirectory for one Matroska export. The final
+ * output is always outside this directory and is published only after checks. */
+final class MkvJob {
+    private static native void process(String src,String dir,int index,String encoded,String out) throws IOException;
+    final File source,folder,video,encoded;
+    private final BooleanSupplier stopped;
+    private final boolean cpu;
+    private Track[] tracks;
+    private int primary;
+    private AudioPolicy policy;
+    private long overhead,audio;
+    private int changed,kept;
+    private static final class Track {
+        int rate,channels;
+        long bytes;
+        boolean float32;
+    }
+
+    MkvJob(File cache, boolean cpu, BooleanSupplier stopped) throws IOException {
+        try { System.loadLibrary("frameshrink_mkv"); }
+        catch(LinkageError e) {throw new IOException("此设备无法载入 MKV 封装模块。",e);}
+        this.stopped=stopped;
+        this.cpu=cpu;
+        folder=Files.createTempDirectory(cache.toPath(),"fs-mkv-").toFile();
+        source=new File(folder,"source.mkv");
+        video=new File(folder,"video.mp4");
+        encoded=new File(folder,"encoded.mp4");
+    }
+    private void check() throws IOException { if(stopped.getAsBoolean())throw new IOException("已取消。"); }
+    void close() {
+        File[] temps=folder.listFiles();
+        if(temps!=null)for(File f:temps)f.delete();
+        folder.delete();
+    }
+    private static long[] numbers(BufferedReader r,int n) throws IOException {
+        String line=r.readLine();
+        if(line==null)throw new IOException("读取轨道信息失败。");
+        String[] items=line.trim().split("\\s+");
+        if(items.length!=n)throw new IOException("轨道索引不完整。");
+        long[] result=new long[n];
+        for(int i=0;i<n;i++) {
+            result[i]=Long.parseLong(items[i]);
+            if(result[i]<0)throw new IOException("轨道数据无效。");
+        }
+        return result;
+    }
+    void extract() throws IOException {
+        check();
+        process(source.getPath(),folder.getPath(),-1,null,null);
+        check();
+    }
+    void prepare(int requested,long cap,Consumer<String> report) throws IOException {
+        try(BufferedReader r=new BufferedReader(new FileReader(new File(folder,"info.txt")))) {
+            long[] info=numbers(r,4);
+            if(info[0]==0||info[1]==0||info[1]>source.length()||info[2]>source.length()-info[1]||info[3]>256)
+                throw new IOException("无法核对 MKV 轨道体积。");
+            tracks=new Track[(int)info[3]];
+            long sum=0;
+            primary=-1;
+            for(int i=0;i<tracks.length;i++) {
+                long[] fields=numbers(r,6);
+                if(fields[0]!=i||fields[1]<=0)throw new IOException("缺少完整音频包。");
+                Track a=tracks[i]=new Track();
+                a.bytes=fields[1]; sum=Math.addExact(sum,a.bytes);
+                a.rate=Math.toIntExact(fields[2]);a.channels=Math.toIntExact(fields[3]);
+                if(fields[4]!=0&&primary<0)primary=i;
+                a.float32=fields[5]!=0;
+            }
+            if(primary<0)primary=0;
+            if(sum!=info[2])throw new IOException("音频数据量不符。");
+            overhead=Math.max(4096,source.length()-info[1]-sum);
+            policy=new AudioPolicy(requested,sum,source.length(),cap,overhead);
+        }
+        prepareAudio(policy.budget, report);
+    }
+    private void prepareAudio(long target,Consumer<String> report) throws IOException {
+        audio=changed=kept=0;
+        for(int i=0;i<tracks.length;i++) {
+            check();
+            Track a=tracks[i];
+            if(policy.mode==AudioPolicy.EMERGENCY&&i!=primary) {
+                if(!new File(folder,i+".drop").createNewFile())throw new IOException("无法设置保留音轨。");
+                continue;
+            }
+            kept++;
+            long allowance=policy.mode==AudioPolicy.PROPORTIONAL?
+                    AudioPolicy.share(target,a.bytes,policy.original):target;
+            if(a.bytes<=allowance) {audio+=a.bytes;continue;}
+            if(!a.float32||a.channels<1||a.channels>6||a.rate<8000||a.rate>96000)
+                throw new IOException("此音轨仅支持原样保留，当前 MKV 仅可将 32 位浮点 PCM 转为 AAC。请提高上限。");
+            DeviceCodecs.aacEncoder(a.rate,a.channels,cpu);
+            report.accept("音轨 "+(i+1)+" / "+tracks.length+" · 32 位浮点 PCM → AAC");
+            File pcm=new File(folder,i+".pcm");
+            File m4a=new File(folder,i+".m4a");
+            Files.deleteIfExists(m4a.toPath());
+            process(source.getPath(),folder.getPath(),i,null,null);
+            if(pcm.length()!=a.bytes)throw new IOException("音频样本不完整。");
+            long duration=(long)(pcm.length()*250000d/a.channels/a.rate);
+            int bitrate=AudioPolicy.bitrate(allowance,duration,a.rate,a.channels);
+            long actual=0;
+            for(int round=0;round<3;round++) {
+                check();
+                Files.deleteIfExists(m4a.toPath());
+                actual=PcmEncoder.encode(pcm,m4a,a.rate,a.channels,bitrate,cpu,stopped);
+                if(actual<=allowance)break;
+                bitrate=AudioPolicy.bitrate(AudioPolicy.share(allowance,allowance,actual),duration,a.rate,a.channels);
+            }
+            Files.delete(pcm.toPath());
+            if(actual>allowance)throw new IOException("AAC 实测超过分配预算。");
+            changed++;
+            audio+=actual;
+        }
+    }
+    long reserved() { return overhead+audio; }
+    String summary() {
+        return "MKV · 保留 "+kept+" / "+tracks.length+" 轨 · "+(changed>0?changed+" 轨转 AAC":"音频原样复制");
+    }
+    void remux(File output,Consumer<String> report) throws IOException {
+        report.accept("正在封装，核对 MKV 时间轴…");
+        for(int attempt=0;attempt<3;attempt++) {
+            check();
+            Files.deleteIfExists(output.toPath());
+            process(source.getPath(),folder.getPath(),-1,encoded.getPath(),output.getPath());
+            check();
+            long allowed=policy.finalLimit(output.length());
+            if(audio<=allowed)break;
+            if(attempt==2||policy.mode!=AudioPolicy.PROPORTIONAL)break;
+            prepareAudio((long)(allowed*.94),report);
+        }
+        policy.verify(output.length(),audio);
+    }
+}

@@ -23,16 +23,12 @@ import androidx.media3.common.MimeTypes;
 import androidx.media3.common.C;
 import androidx.media3.common.SpeedParameters;
 import androidx.media3.common.audio.SpeedProvider;
-import androidx.media3.common.util.Clock;
 import androidx.media3.common.util.UnstableApi;
-import androidx.media3.exoplayer.mediacodec.MediaCodecSelector;
 import androidx.media3.transformer.*;
 
 import java.io.*;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
-import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.Locale;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
@@ -46,7 +42,8 @@ public final class MainActivity extends Activity {
     private TextView selected, status;
     private EditText cap;
     private CheckBox npu;
-    private Spinner operation, rotation, mirror;
+    private Spinner operation, rotation, mirror, audioPolicy;
+    private CheckBox cpu;
     private LinearLayout sizeOptions, speedOptions, turnOptions, advanced;
     private EditText factor;
     private CheckBox changePitch;
@@ -76,15 +73,25 @@ public final class MainActivity extends Activity {
         final long cap, start = SystemClock.elapsedRealtime();
         final File temp;
         File editFile, audioFile, audioInput;
+        MkvJob mkv;
+        final int policy;
+        final boolean cpu;
+        AudioPolicy planned;
+        long reserved;
+        int audioRate;
         MediaCheck before;
         long inputBytes, analysisStart, roundStart;
         int bitrate, attempt;
         final boolean usePlanner;
         String backend = "off";
         long trialStartMs;
-        Job(Uri src, long limit, File tmp, boolean usePlanner) {
-            source = src; cap = limit; temp = tmp; this.usePlanner = usePlanner;
+        Job(Uri src, long limit, File tmp, JSONObject settings) {
+            source = src; cap = limit; temp = tmp;
+            policy=settings.optInt("audio",AudioPolicy.COPY);
+            cpu=settings.optBoolean("cpu",false);
+            usePlanner=settings.optBoolean("npu",false)&&!cpu;
         }
+        File encodingTarget(){return mkv==null?temp:mkv.encoded;}
     }
     @Override public void onCreate(Bundle b) {
         super.onCreate(b);
@@ -103,7 +110,8 @@ public final class MainActivity extends Activity {
         operation = choice(layout, "处理方式", "指定大小压缩", "仅变速", "旋转与镜像", "压缩并变速");
         description = text(layout, "");
         pick = button(layout,"选择原视频", v -> {
-            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("video/mp4");
+            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("video/*")
+                    .putExtra(Intent.EXTRA_MIME_TYPES,new String[]{"video/mp4","video/x-matroska","video/matroska"});
             startActivityForResult(intent,1);
         });
         selected = text(layout,"尚未选择文件");
@@ -116,6 +124,31 @@ public final class MainActivity extends Activity {
         npu.setText(cpuReference ? "CPU 参考算法（实验对照）" : "NPU 辅助首轮码率（实验）");
         npu.setChecked(NPU_DEFAULT_ON && kirin980() && !cpuReference);
         sizeOptions.addView(npu);
+        audioPolicy=choice(sizeOptions,"音频策略",AudioPolicy.LABELS);
+        text(sizeOptions,"自动判断可能仅保留默认音轨。MKV 降码率支持浮点 PCM 转 AAC，MP4 支持一条 AAC。");
+        cpu=new CheckBox(this);cpu.setText("CPU 软解软编");layout.addView(cpu);
+        cpu.setOnCheckedChangeListener((view,checked)->updateControls());
+        TextView profile=new TextView(this);
+        profile.setVisibility(View.GONE);
+        profile.setTextSize(15);
+        profile.setContentDescription("编解码能力详情");
+        button(layout,"查看本机音视频编解码能力",v->{
+            if(profile.getVisibility()==View.VISIBLE){profile.setVisibility(View.GONE);return;}
+            v.setEnabled(false);
+            worker.execute(()->{
+                String capabilities;
+                try {capabilities=DeviceCodecs.report();}
+                catch(RuntimeException e){capabilities="无法读取系统编解码器列表。";}
+                String text=capabilities;
+                main.post(()->{
+                    if(isDestroyed()||isFinishing())return;
+                    v.setEnabled(true);
+                    profile.setText(text);
+                    profile.setVisibility(View.VISIBLE);
+                });
+            });
+        });
+        layout.addView(profile);
         speedOptions = group(layout);
         text(speedOptions, "播放倍数");
         factor = new EditText(this); factor.setSingleLine(); factor.setText("2"); factor.setContentDescription("播放倍数"); speedOptions.addView(factor);
@@ -130,8 +163,10 @@ public final class MainActivity extends Activity {
         bar = new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal); bar.setMax(100); layout.addView(bar);
         status = text(layout,"原片小于上限时按字节复制。");
         save = button(layout,"选择保存位置",v -> {
+            boolean mkv=verified!=null&&verified.getName().endsWith(".mkv");
             Intent create = new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-                    .setType("video/mp4").putExtra(Intent.EXTRA_TITLE,name.replaceFirst("(?i)\\.mp4$", "") + "_export.mp4");
+                    .setType(mkv?"video/x-matroska":"video/mp4").putExtra(Intent.EXTRA_TITLE,
+                    name.replaceFirst("(?i)\\.(mp4|mkv)$", "") + "_export."+(mkv?"mkv":"mp4"));
             startActivityForResult(create,2);
         });
         watch = new FolderWatch(this, layout);
@@ -165,14 +200,15 @@ public final class MainActivity extends Activity {
         sizeOptions.setVisibility(op==0||op==3?View.VISIBLE:View.GONE);
         speedOptions.setVisibility(op==1||op==3?View.VISIBLE:View.GONE);
         turnOptions.setVisibility(op==2?View.VISIBLE:View.GONE);
-        for(View v:new View[]{operation,rotation,mirror,factor,changePitch,advancedButton})v.setEnabled(!busy);
+        cpu.setVisibility(op==2?View.GONE:View.VISIBLE);
+        for(View v:new View[]{operation,rotation,mirror,factor,changePitch,advancedButton,audioPolicy,cpu})v.setEnabled(!busy);
         start.setText(op==0?"开始兼容导出":"开始导出");
         description.setText(op==2?"修改 MP4 显示方向标记。原视频、HDR、音轨、字幕和章节保留。显示效果取决于播放器。":
                 op==1?"按原片播放速度变速。原视频包全部保留，AAC 跟随变速并默认保持音高。支持普通 MP4 文本字幕及章节。":
-                op==3?"先变速，再使用系统编码器压缩至大小上限。兼容压缩支持一条 H.264 SDR 视频和最多一条 AAC。":
-                "系统硬件兼容导出 · H.264 SDR，可带一条 AAC。编码器可能重写视频配置与容器标签。");
+                op==3?"先变速，再压缩 MP4。支持一条 H.264 或 HEVC 视频和最多一条 AAC。":
+                "MKV 或 MP4，支持 H.264 和 HEVC。默认仅使用硬件编解码。MKV 保留多轨，MP4 支持一条 AAC。");
         pick.setEnabled(!busy); cap.setEnabled(!busy); start.setEnabled(source != null && !busy);
-        npu.setEnabled(!busy && (kirin980() || cpuReference));
+        npu.setEnabled(!busy && !cpu.isChecked() && (kirin980() || cpuReference));
         cancel.setVisibility(job == null ? View.GONE : View.VISIBLE);
         bar.setVisibility(job == null ? View.GONE : View.VISIBLE);
         save.setVisibility(verified == null ? View.GONE : View.VISIBLE); save.setEnabled(!busy);
@@ -227,6 +263,7 @@ public final class MainActivity extends Activity {
         return new JSONObject().put("op", op).put("limit", cap.getText().toString())
                 .put("factor", factor.getText().toString()).put("angle", rotation.getSelectedItemPosition()*90)
                 .put("mirror", mirror.getSelectedItemPosition()).put("pitch", changePitch.isChecked())
+                .put("audio",audioPolicy.getSelectedItemPosition()).put("cpu",cpu.isChecked())
                 .put("npu", npu.isChecked());
     }
     boolean watchReady() { return foreground && !busy && automatic == null && verified == null && !isDestroyed(); }
@@ -247,7 +284,10 @@ public final class MainActivity extends Activity {
             int op=settings.getInt("op");
             long bytes = (op==0||op==3)?capBytes(settings.getString("limit")):Long.MAX_VALUE;
             Mp4Edit.Rate speed=(op==1||op==3)?Mp4Edit.Rate.parse(settings.getString("factor")):new Mp4Edit.Rate(1,1);
-            clearVerified(); job = new Job(input,bytes,File.createTempFile("fs-native-", ".mp4", getCacheDir()), settings.getBoolean("npu"));
+            String sourceName=automated?automatic.name:name;
+            boolean mkv=sourceName.toLowerCase(Locale.ROOT).endsWith(".mkv");
+            if(mkv&&op!=0)throw new IOException("MKV 目前仅支持指定大小压缩。");
+            clearVerified(); job = new Job(input,bytes,File.createTempFile("fs-native-",mkv?".mkv":".mp4", getCacheDir()),settings);
             if(op!=0) {
                 startEdit(job,op,speed,settings.getInt("angle"),settings.getInt("mirror"),settings.getBoolean("pitch"));
                 return;
@@ -260,6 +300,22 @@ public final class MainActivity extends Activity {
         worker.execute(() -> {
             try {
                 j.inputBytes = reportedBytes;
+                if(j.temp.getName().endsWith(".mkv")) {
+                    j.mkv=new MkvJob(getCacheDir(),j.cpu,j.stopped::get);
+                    try(InputStream in=getContentResolver().openInputStream(j.source);OutputStream out=new FileOutputStream(j.mkv.source)) {
+                        j.inputBytes=copy(in,out,j.stopped::get);
+                    }
+                    if(j.inputBytes==0)throw new IOException("原文件为空。");
+                    if(j.inputBytes<j.cap) {
+                        java.nio.file.Files.move(j.mkv.source.toPath(),j.temp.toPath(),java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                        main.post(()->finish(j,"原片已低于上限，按字节复制"));return;
+                    }
+                    j.mkv.extract();
+                    j.source=Uri.fromFile(j.mkv.video);
+                    j.before=MediaCheck.inspect(j.mkv.video,j.stopped::get);
+                    prepareCompression(j);
+                    return;
+                }
                 if (j.inputBytes < 0 || j.inputBytes < j.cap) {
                     // Providers can omit or misreport size; count the actual stream before accepting it.
                     try (InputStream in=getContentResolver().openInputStream(j.source); OutputStream out=new FileOutputStream(j.temp)) {
@@ -270,12 +326,31 @@ public final class MainActivity extends Activity {
                     if (j.inputBytes < j.cap) { main.post(() -> finish(j,"原片已低于上限，按字节复制")); return; }
                 }
                 j.before = MediaCheck.inspect(this,j.source,j.stopped::get);
-                double budget = Math.floor(j.cap * .978) - 4096 - j.before.audioBytes;
-                j.bitrate = (int)Math.min(Integer.MAX_VALUE,Math.floor(budget * 8000000d / j.before.durationUs));
-                if (j.bitrate < 8000) throw new IOException("保留音轨后留给视频的空间不足。");
-                prepareFirstRound(j);
+                prepareCompression(j);
             } catch(Exception e) { main.post(() -> fail(j,e)); }
         });
+    }
+    private void report(Job j,String text) {
+        main.post(()->{if(active(j))status.setText(text);});
+    }
+    private void prepareCompression(Job j)throws IOException {
+        DeviceCodecs.requireVideo(j.before,j.cpu);
+        if(j.mkv!=null){
+            j.mkv.prepare(j.policy,j.cap,msg->report(j,msg));
+            j.reserved=j.mkv.reserved();
+        }
+        else {
+            j.planned=new AudioPolicy(j.policy,j.before.audioBytes,j.inputBytes,j.cap,4096);
+            j.reserved=4096+Math.min(j.before.audioBytes,j.planned.budget);
+            if(j.before.audioBytes>j.planned.budget) {
+                DeviceCodecs.requireAac(j.before.sampleRate,j.before.channels,j.cpu);
+                j.audioRate=AudioPolicy.bitrate(j.planned.budget,j.before.durationUs,j.before.sampleRate,j.before.channels);
+            }
+        }
+        double videoBudget=Math.floor((j.cap-j.reserved)*.978);
+        j.bitrate=(int)Math.min(Integer.MAX_VALUE,Math.floor(videoBudget*8000000d/j.before.durationUs));
+        if(j.bitrate<8000)throw new IOException("保留音轨后视频空间不足。");
+        prepareFirstRound(j);
     }
     private void startEdit(Job j,int op,Mp4Edit.Rate speed,int degrees,int mirrorMode,boolean pitch) {
         busy=true;updateControls();bar.setIndeterminate(true);status.setText("读取原片，准备本机处理…");
@@ -292,6 +367,7 @@ public final class MainActivity extends Activity {
                 boolean audio=movie.prepare(speed,j.stopped::get);
                 if(audio && (speed.value()<0.1 || speed.value()>8))throw new IOException("系统音频处理支持 0.1 至 8 倍。");
                 if(audio) {
+                    MediaCheck.requireEditableAac(j.temp,j.cpu);
                     if(movie.hasDelayedAudio()){
                         j.audioInput=File.createTempFile("fs-native-aac-input-",".mp4",getCacheDir());
                         movie.writeUndelayedAudio(j.audioInput,j.stopped::get);
@@ -314,7 +390,9 @@ public final class MainActivity extends Activity {
             MediaItem.Builder sourceItem=new MediaItem.Builder().setUri(Uri.fromFile(j.audioInput==null?j.temp:j.audioInput));
             EditedMediaItem item=new EditedMediaItem.Builder(sourceItem.build()).setRemoveVideo(true)
                     .setSpeed(new SpeedParameters(provider,!pitch)).build();
-            transformer=new Transformer.Builder(this).setAudioMimeType(MimeTypes.AUDIO_AAC).addListener(new Transformer.Listener(){
+            Transformer.Builder builder=new Transformer.Builder(this).setAudioMimeType(MimeTypes.AUDIO_AAC);
+            DeviceCodecs.configure(this,builder,j.cpu,null,0);
+            transformer=builder.addListener(new Transformer.Listener(){
                 public void onCompleted(Composition c,ExportResult r){
                     if(!active(j))return;transformer=null;
                     if(r.audioEncoderName==null){fail(j,new IOException("系统未执行音频变速编码。"));return;}
@@ -334,12 +412,10 @@ public final class MainActivity extends Activity {
         if(!j.temp.renameTo(j.editFile))throw new IOException("无法暂存变速文件。");
         j.source=Uri.fromFile(j.editFile);
         j.before=MediaCheck.inspect(j.editFile,j.stopped::get);
-        double videoBudget=Math.floor(j.cap*.978)-4096-j.before.audioBytes;
-        j.bitrate=(int)Math.min(Integer.MAX_VALUE,Math.floor(videoBudget*8000000d/j.before.durationUs));
-        if(j.bitrate<8000)throw new IOException("保留音轨后视频空间不足。");
-        prepareFirstRound(j);
+        j.inputBytes=j.editFile.length();
+        prepareCompression(j);
     }
-    private static void cleanInputs(Job j){if(j.editFile!=null)j.editFile.delete();if(j.audioFile!=null)j.audioFile.delete();if(j.audioInput!=null)j.audioInput.delete();}
+    private static void cleanInputs(Job j){if(j.mkv!=null)j.mkv.close();if(j.editFile!=null)j.editFile.delete();if(j.audioFile!=null)j.audioFile.delete();if(j.audioInput!=null)j.audioInput.delete();}
     private boolean active(Job j) { return job == j && !j.stopped.get() && !isDestroyed(); }
     private static boolean kirin980() {
         return Build.VERSION.SDK_INT == 29 && "LYA-AL10".equalsIgnoreCase(Build.MODEL) &&
@@ -379,7 +455,8 @@ public final class MainActivity extends Activity {
     private void encode(Job j, boolean trial) {
         if (!active(j)) return;
         try {
-            if (j.temp.exists() && !j.temp.delete()) throw new IOException("无法创建编码目标。");
+            File target=j.encodingTarget();
+            if (target.exists() && !target.delete()) throw new IOException("无法创建编码目标。");
             bar.setIndeterminate(false); bar.setProgress(0);
             if (trial) {
                 status.setText("试编 10 秒样片以校准首轮码率…");
@@ -390,40 +467,27 @@ public final class MainActivity extends Activity {
             }
             // VBR on Android may enforce a quality floor that ignores a small byte budget.
             // Prefer CBR only when a preferred encoder advertises it for this MIME type.
-            VideoEncoderSettings.Builder requested = new VideoEncoderSettings.Builder().setBitrate(j.bitrate);
-            List<MediaCodecInfo> encoders = EncoderSelector.DEFAULT.selectEncoderInfos(MimeTypes.VIDEO_H264);
-            if (!encoders.isEmpty() && encoders.get(0).getCapabilitiesForType(MimeTypes.VIDEO_H264)
+            VideoEncoderSettings.Builder requested = new VideoEncoderSettings.Builder().setBitrate(j.bitrate).setMaxBFrames(0);
+            String mime=j.before.videoMime;
+            List<MediaCodecInfo> encoders = DeviceCodecs.videoEncoders(mime,j.cpu);
+            if (!encoders.isEmpty() && encoders.get(0).getCapabilitiesForType(mime)
                     .getEncoderCapabilities().isBitrateModeSupported(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR))
                 requested.setBitrateMode(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR);
             VideoEncoderSettings settings = requested.build();
-            DefaultEncoderFactory factory = new DefaultEncoderFactory.Builder(this)
-                    .setRequestedVideoEncoderSettings(settings).setEnableFallback(true).build();
-            Transformer.Builder builder = new Transformer.Builder(this)
-                    .setVideoMimeType(MimeTypes.VIDEO_H264).setEncoderFactory(factory);
-            // The LYA-AL10 API 29 AVC decoder lost four frames on a 180-frame file.
-            // Select a platform software decoder on the verified configuration. Encoding still uses the hardware.
-            if (kirin980()) {
-                DefaultDecoderFactory decoder = new DefaultDecoderFactory.Builder(this)
-                        .setMediaCodecSelector((mime, secure, tunneling) -> {
-                            List<androidx.media3.exoplayer.mediacodec.MediaCodecInfo> infos =
-                                    new ArrayList<>(MediaCodecSelector.DEFAULT.getDecoderInfos(mime, secure, tunneling));
-                            if (MimeTypes.VIDEO_H264.equals(mime))
-                                infos.sort(Comparator.comparing(info -> !info.softwareOnly));
-                            return infos;
-                        }).build();
-                builder.setAssetLoaderFactory(new ExoPlayerAssetLoader.Factory(this, decoder, Clock.DEFAULT));
-            }
+            Transformer.Builder builder = new Transformer.Builder(this).setVideoMimeType(mime);
+            if(j.audioRate>0)builder.setAudioMimeType(MimeTypes.AUDIO_AAC);
+            DeviceCodecs.configure(this,builder,j.cpu,settings,j.audioRate);
             transformer = builder
                     .addListener(new Transformer.Listener() {
                         @Override public void onCompleted(Composition comp,ExportResult result) {
                             if (!active(j)) return;
-                            transformer=null; long size=j.temp.length();
+                            transformer=null;
                             if (trial) {
                                 worker.execute(() -> {
                                     try {
                                         if (result.videoEncoderName == null) throw new IOException("样片未重新编码");
                                         int base = j.bitrate;
-                                        j.bitrate = NpuPlanner.calibratedRate(j.temp, base, j.stopped::get);
+                                        j.bitrate = NpuPlanner.calibratedRate(target, base, j.stopped::get);
                                         Log.i(EXPORT_LOG, "trial_encoder=" + result.videoEncoderName);
                                         logPlan(j, base, NpuPlanner.WINDOWS * 2);
                                         main.post(() -> encode(j, false));
@@ -431,28 +495,20 @@ public final class MainActivity extends Activity {
                                 });
                                 return;
                             }
-                            Log.i(EXPORT_LOG, "round_result attempt=" + j.attempt + " bytes=" + size
-                                    + " bitrate=" + j.bitrate + " elapsed_ms=" + (SystemClock.elapsedRealtime()-j.roundStart)
-                                    + " encoder=" + result.videoEncoderName);
-                            if (size <= 0) { fail(j,new IOException("系统未生成有效文件。")); return; }
-                            if (size >= j.cap) {
-                                if (j.attempt >= 3) { fail(j,new IOException("三次测量仍超出上限，最近一次 "+size+" 字节，请提高上限。")); return; }
-                                double allowed = j.cap - (double)j.before.audioBytes - 4096;
-                                // Short clips can overshoot badly even at the codec's lowest supported rate.
-                                // Permit a decisive final correction instead of repeating a near-identical export.
-                                double stepLimit = j.attempt == 1 ? .80 : .25;
-                                j.bitrate = (int)(j.bitrate * Math.min(stepLimit, .95*allowed/Math.max(1,size-j.before.audioBytes)));
-                                if (j.bitrate < 8000) { fail(j,new IOException("当前系统编码器无法满足此上限。")); return; }
-                                encode(j, false); return;
-                            }
                             status.setText("核对帧数、规格和原音轨…");
                             final String actual = codecLabel(result.videoEncoderName);
                             worker.execute(() -> {
                                 try {
-                                    if (result.audioEncoderName != null || result.videoEncoderName == null)
-                                        throw new IOException("系统未采用要求的视频编码与音轨复制路径。");
-                                    j.before.verify(MediaCheck.inspect(j.temp,j.stopped::get));
-                                    main.post(() -> finish(j,"编码器 " + actual));
+                                    if ((result.audioEncoderName!=null)!=(j.audioRate>0) || result.videoEncoderName == null)
+                                        throw new IOException("系统未采用要求的视频或音频处理路径。");
+                                    DeviceCodecs.checkUsed(result.videoEncoderName,j.cpu);
+                                    if(j.audioRate>0)DeviceCodecs.checkUsed(result.audioEncoderName,j.cpu);
+                                    MediaCheck after=MediaCheck.inspect(target,j.stopped::get);
+                                    if(!j.cpu&&j.before.videoCount!=after.videoCount)
+                                        throw new IOException("硬件编解码后帧数改变 "+j.before.videoCount+" → "+after.videoCount+"，已停止交付。可勾选 CPU 软解软编后再试。");
+                                    j.before.verify(after,j.audioRate>0);
+                                    if(j.mkv!=null)j.mkv.remux(j.temp,msg->report(j,msg));
+                                    main.post(()->checkSize(j,actual,after));
                                 } catch(Exception e) { main.post(() -> fail(j,e)); }
                             });
                         }
@@ -463,8 +519,35 @@ public final class MainActivity extends Activity {
             MediaItem.Builder item = new MediaItem.Builder().setUri(j.source);
             if (trial) item.setClippingConfiguration(new MediaItem.ClippingConfiguration.Builder()
                     .setStartPositionMs(j.trialStartMs).setEndPositionMs(j.trialStartMs + NpuPlanner.TRIAL_MS).build());
-            transformer.start(item.build(),j.temp.toString()); updateProgress(j, transformer);
+            transformer.start(item.build(),target.toString()); updateProgress(j, transformer);
         } catch(Exception e) { if (trial) trialFailed(j, e); else fail(j,e); }
+    }
+    private void checkSize(Job j,String encoder,MediaCheck after) {
+        if(!active(j))return;
+        try {
+            long size=j.temp.length();
+            Log.i(EXPORT_LOG,"round_result attempt="+j.attempt+" bytes="+size+" bitrate="+j.bitrate+
+                    " elapsed_ms="+(SystemClock.elapsedRealtime()-j.roundStart)+" encoder="+encoder);
+            if(size<=0)throw new IOException("系统未生成有效文件。");
+            boolean oversized=size>=j.cap;
+            long limit=j.planned==null?Long.MAX_VALUE:j.planned.finalLimit(Math.min(size,j.cap-1));
+            if(oversized||after.audioBytes>limit) {
+                if(j.attempt>=3)throw new IOException("三次测量仍超出体积或音频预算，请提高上限。");
+                if(after.audioBytes>limit) {
+                    DeviceCodecs.requireAac(j.before.sampleRate,j.before.channels,j.cpu);
+                    j.audioRate=AudioPolicy.bitrate((long)(limit*.92),j.before.durationUs,j.before.sampleRate,j.before.channels);
+                }
+                if(oversized) {
+                    double allowed=j.cap-(double)j.reserved;
+                    double stepLimit=j.attempt==1?.80:.25;
+                    j.bitrate=(int)(j.bitrate*Math.min(stepLimit,.95*allowed/Math.max(1,size-j.reserved)));
+                    if(j.bitrate<8000)throw new IOException("当前系统编码器无法满足此上限。");
+                }
+                encode(j,false);return;
+            }
+            String summary=j.mkv!=null?j.mkv.summary():!j.before.audio?"无音轨":j.audioRate>0?"AAC 重新编码":"原音轨保留";
+            finish(j,"编码器 "+encoder+"\n"+summary);
+        } catch(Exception ex){fail(j,ex);}
     }
     private static String codecLabel(String name) {
         if(name == null) return "未知";

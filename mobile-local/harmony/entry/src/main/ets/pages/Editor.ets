@@ -7,6 +7,9 @@ const origin = 'https://frameshrink.invalid/';
 const page = origin + 'index.html';
 const maxOutput = 128 * 1024 * 1024;
 const chunkSize = 64 * 1024;
+interface EditorOptions {
+  cap?: number;
+}
 
 function mime(path: string): string {
   if (path.endsWith('.html')) return 'text/html';
@@ -47,9 +50,13 @@ struct Editor {
     return this.getUIContext().getHostContext() as common.UIAbilityContext;
   }
   private attach(): void {
+    const options = this.getUIContext().getRouter().getParams() as EditorOptions;
+    const cap = options?.cap;
+    const urlWithCap = typeof cap === 'number' && Number.isFinite(cap) && cap >= 0.001 && cap <= 96
+      ? page + '#cap=' + String(cap) : page;
     this.scheme.onRequestStart((req, handler) => {
       const url = req.getRequestUrl();
-      const path = url.slice(origin.length);
+      const path = (url === urlWithCap ? page : url).slice(origin.length);
       const allowed = url.startsWith(origin) && req.getRequestMethod() === 'GET' &&
         /^(?:(?:vendor|licenses)\/)?[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$/.test(path);
       const response = new webview.WebSchemeHandlerResponse();
@@ -72,7 +79,7 @@ struct Editor {
       return true;
     });
     this.controller.setWebSchemeHandler('https', this.scheme);
-    this.controller.loadUrl(page);
+    this.controller.loadUrl(urlWithCap);
   }
   private async select(fileList: FileSelectorResult): Promise<void> {
     try {
@@ -158,7 +165,8 @@ struct Editor {
         .onLoadIntercept((event) => {
           if (!event) return true;
           const url = event.data.getRequestUrl();
-          return url !== page && url !== 'about:blank' && !url.startsWith(origin + 'licenses/');
+          return url !== page && !/^https:\/\/frameshrink\.invalid\/index\.html#cap=[0-9.]+$/.test(url)
+            && url !== 'about:blank' && !url.startsWith(origin + 'licenses/');
         })
         .layoutWeight(1).width('100%')
     }.width('100%').height('100%')

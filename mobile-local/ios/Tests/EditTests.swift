@@ -174,8 +174,9 @@ final class EditTests: XCTestCase {
         XCTAssertEqual(original.count, 240)
         let model = Exporter()
         defer { model.discard() }
-        for (rate, change) in [(0.5,false),(2.0,false),(2.0,true)] {
-            await model.process(source, cap: 0, allowConversion: false, edit: .speed(rate, changePitch: change, compress: false))
+        for (rate, change, cpu) in [(0.5,false,false),(2.0,false,false),(2.0,true,false),(0.5,false,true)] {
+            await model.process(source, cap: 0, allowConversion: false,
+                                edit: .speed(rate, changePitch: change, compress: false), cpu: cpu)
             let out = try XCTUnwrap(model.product?.url, model.status)
             let after = try await samples(out,.video)
             XCTAssertEqual(after.count, original.count)

@@ -26,7 +26,7 @@ public final class FixtureProvider extends ContentProvider {
         } catch (PackageManager.NameNotFoundException e) { throw new SecurityException(e); }
         List<String> path = uri.getPathSegments();
         if (path.size() != 2 || !path.get(0).matches("[a-zA-Z0-9_-]{1,48}")
-                || !path.get(1).matches("source[.]mp4|events[.]jsonl|out-[0-9]+[.]mp4"))
+                || !path.get(1).matches("source[.](mp4|mkv)|events[.]jsonl|out-[0-9]+[.](mp4|mkv)"))
             throw new IllegalArgumentException("Unknown test file");
         return new File(new File(getContext().getExternalFilesDir(null), path.get(0)), path.get(1));
     }
@@ -40,10 +40,10 @@ public final class FixtureProvider extends ContentProvider {
         }
         MatrixCursor c = new MatrixCursor(cs); c.addRow(row); return c;
     }
-    public String getType(Uri uri) { file(uri); return "video/mp4"; }
+    public String getType(Uri uri) { return file(uri).getName().endsWith(".mkv")?"video/x-matroska":"video/mp4"; }
     public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException {
         File f = file(uri);
-        if ("source.mp4".equals(f.getName()) && "r".equals(mode))
+        if (f.getName().matches("source[.](mp4|mkv)") && "r".equals(mode))
             return ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY);
         if ((f.getName().startsWith("out-") || f.getName().equals("events.jsonl")) && mode.contains("w") && !f.exists()) {
             if (!f.getParentFile().isDirectory() && !f.getParentFile().mkdirs()) throw new FileNotFoundException("Test directory unavailable");

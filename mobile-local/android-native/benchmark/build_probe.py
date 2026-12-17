@@ -3,7 +3,11 @@ import argparse
 import os
 from pathlib import Path
 import subprocess
+import sys
 from zipfile import ZipFile, ZIP_DEFLATED
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tools"))
+from artifact_cleanup import scratch
 
 
 def main():
@@ -15,7 +19,12 @@ def main():
     here = Path(__file__).resolve().parent
     dest = args.output.resolve()
     dest.mkdir(parents=True, exist_ok=True)
-    sdk = args.sdk.resolve()
+    with scratch("android-probe", base=dest) as temp:
+        apk = build(here, temp, args.sdk.resolve(), args.keystore.resolve())
+        print(apk.replace(dest / "experiment.apk"))
+
+
+def build(here, dest, sdk, keystore):
     build = sorted((sdk/"build-tools").glob("*"), key=lambda x: tuple(map(int,x.name.split("."))) if all(i.isdigit() for i in x.name.split(".")) else (0,))[-1]
     android = sdk/"platforms/android-36/android.jar"
     def tool(name):
@@ -34,9 +43,10 @@ def main():
     with ZipFile(unsigned, "a", ZIP_DEFLATED) as archive:
         archive.write(dex/"classes.dex", "classes.dex")
     run(tool("zipalign"), "-f", "4", unsigned, dest/"aligned.apk")
-    run(tool("apksigner"), "sign", "--ks", args.keystore, "--ks-key-alias", "androiddebugkey",
+    run(tool("apksigner"), "sign", "--ks", keystore, "--ks-key-alias", "androiddebugkey",
         "--ks-pass", "pass:android", "--key-pass", "pass:android", "--out", dest/"experiment.apk", dest/"aligned.apk")
-    print(dest/"experiment.apk")
+    run(tool("apksigner"), "verify", dest/"experiment.apk")
+    return dest / "experiment.apk"
 
 
 if __name__ == "__main__":

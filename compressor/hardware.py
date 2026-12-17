@@ -41,6 +41,48 @@ _SOFTWARE_CODECS = (
 )
 
 
+def compatible_pixel(source, supported):
+    # Planar and semiplanar storage differ, but preserve chroma and precision.
+    aliases = {"yuv420p10le": ("p010le",), "yuv420p": ("nv12",),
+               "yuv444p10le": ("yuv444p16le",), "yuvj420p": ("yuv420p", "nv12"),
+               "yuvj444p": ("yuv444p",)}
+    return next((p for p in (source, *aliases.get(source, ())) if p in supported), None)
+
+
+def encoder_pixels(executable, encoder):
+    result = _run([executable, "-hide_banner", "-h", f"encoder={encoder}"], timeout=20)
+    match = re.search(r"Supported pixel formats:\s*([^\r\n]+)", result.stdout)
+    return match.group(1).split() if match else []
+
+
+def _codec_metadata(executable, report):
+    # Decoder and pixel-format lists are hints. Never block packet copying
+    # or software execution when an optional inventory query fails.
+    for flag, key in (("-decoders", "decoders"), ("-hwaccels", "hwaccels")):
+        try:
+            result = _run([executable, "-hide_banner", flag], timeout=10)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        if result.returncode:
+            continue
+        if key == "decoders":
+            report[key] = sorted(set(re.findall(r"^\s*[VA][.A-Z]{5}\s+([\w-]+)", result.stdout, re.MULTILINE)))
+        else:
+            report[key] = [line.strip() for line in result.stdout.splitlines() if re.fullmatch(r"\w+", line.strip())]
+    pixels = {}
+    for device in report["devices"]:
+        for encoder in device["encoders"]:
+            if encoder in pixels or device["kind"] == "cpu" and encoder not in ("libx264", "libx265", "libaom-av1"):
+                continue
+            try:
+                formats = encoder_pixels(executable, encoder)
+                if formats:
+                    pixels[encoder] = formats
+            except (OSError, subprocess.TimeoutExpired):
+                continue
+    report["pixel_formats"] = pixels
+
+
 def _run(args: list[str], timeout: float = 12) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -286,7 +328,7 @@ def detect_capabilities(ffmpeg: str = "ffmpeg") -> dict[str, Any]:
     report["encoders"] = encoders
     cpu_codecs = [codec for codec in _SOFTWARE_CODECS if codec in encoders]
     report["devices"].append({
-        "name": "CPU · 软件编码", "kind": "cpu", "index": 0,
+        "name": "CPU · 软解软编", "kind": "cpu", "index": 0,
         "usable": bool(cpu_codecs), "reason": "软件编码器已编译；具体源格式在编码前校验",
         "encoders": cpu_codecs, "encoder_errors": {},
     })
@@ -346,6 +388,7 @@ def detect_capabilities(ffmpeg: str = "ffmpeg") -> dict[str, Any]:
         report["devices"].append(device)
     if psutil is None:
         report["notes"].append("未安装 psutil，无法使用运行时间预算或 CPU 监控。")
+    _codec_metadata(executable, report)
     return report
 
 

@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
 from . import engine
 from . import __version__
 from .hardware import detect_capabilities
+from .pipeline import codec_summary
 from .media import probe
 from .planner import Settings, build_plan
 from .progress import format_eta
@@ -507,10 +508,10 @@ class MainWindow(QMainWindow):
         body.addWidget(self.advanced_button)
         right_layout.addWidget(card)
         card, body = self._card("04   设备与资源")
-        self.device_mode = combo([("自动 · 优先 GPU 硬解硬编", "auto"), ("CPU · 软件编码", "cpu"), ("指定硬件设备", "gpu"), ("混合队列 · 多显卡／可选 CPU", "mixed"), ("单视频并行 · 多显卡／可选 CPU", "parallel")])
+        self.device_mode = combo([("自动 · 优先 GPU 硬解硬编", "auto"), ("强制 CPU 软解软编", "cpu"), ("指定硬件设备", "gpu"), ("混合队列 · 多显卡／可选 CPU", "mixed"), ("单视频并行 · 多显卡／可选 CPU", "parallel")])
         self.device_mode.currentIndexChanged.connect(self._changed)
         body.addWidget(self.device_mode)
-        self.orientation_device = combo([("自动 · 优先可用的无损硬编", "auto"), ("CPU · 无损软件编码", "cpu")])
+        self.orientation_device = combo([("自动 · 优先可用的无损硬编", "auto"), ("强制 CPU 软解软编 · 无损", "cpu")])
         self.orientation_device.setAccessibleName("画面变换编码设备")
         self.orientation_device.currentIndexChanged.connect(self._changed)
         body.addWidget(self.orientation_device)
@@ -544,6 +545,10 @@ class MainWindow(QMainWindow):
         body.addWidget(label("运行百分比是编码进程执行时间预算；实际 CPU/GPU 占用会浮动。", "muted"))
         self.device_note = label("", "muted")
         body.addWidget(self.device_note)
+        self.codec_status = label("", "accent")
+        self.codec_status.setTextFormat(Qt.TextFormat.PlainText)
+        self.codec_status.setVisible(False)
+        body.addWidget(self.codec_status)
         right_layout.addWidget(card)
         card, body = self._card("05   输出位置")
         line = QHBoxLayout()
@@ -601,9 +606,14 @@ class MainWindow(QMainWindow):
     def _detect(self):
         worker = Worker(lambda w: detect_capabilities(), self)
         worker.result.connect(self._hardware_ready)
-        worker.error.connect(lambda e: self.hardware_label.setText("硬件检测失败：" + e))
+        worker.error.connect(self._hardware_failed)
         self.background.append(worker)
         worker.start()
+
+    def _hardware_failed(self, error):
+        self._hardware_ready({"devices": [], "error": error})
+        self.hardware_label.setText("● 硬件检测失败 · 可直接选择 CPU 软解软编")
+        self.log.appendPlainText("硬件检测失败，保留 CPU 路径。" + error)
 
     def _hardware_ready(self, data):
         self.capabilities = data
@@ -613,9 +623,10 @@ class MainWindow(QMainWindow):
         for device in devices:
             self.device_select.addItem(f"{device['name']} · {device['kind'].upper()} #{device['index']}", device)
         self._select_restored_device()
-        self.hardware_label.setText(f"● {len(devices)} 个硬件后端实测可用 · CPU 软件编码")
+        self.hardware_label.setText(f"● {len(devices)} 个硬件后端实测可用 · CPU 软解软编")
         self.hardware_label.setToolTip("\n".join(d.get("reason", "") for d in data.get("devices", [])))
         self.log.appendPlainText("设备检测：" + "；".join(d["name"] + " / " + ", ".join(d.get("encoders", [])) for d in data.get("devices", []) if d.get("usable")))
+        self._preview()
 
     def _choose_files(self):
         paths, _ = QFileDialog.getOpenFileNames(self, "选择源视频", self.preferences.value("input_dir", ""), "视频 (*.mkv *.mp4 *.mov *.m4v *.webm *.avi *.ts *.m2ts);;所有文件 (*)")
@@ -741,6 +752,8 @@ class MainWindow(QMainWindow):
         if value.mode == "orient":
             value.acceleration = self.orientation_device.currentData() if value.orientation_method == "pixels" else "auto"
         value.encoder = "cpu" if value.acceleration == "cpu" else "auto"
+        if value.acceleration == "cpu":
+            value.decode_mode = "cpu"
         return value
 
     def _changed(self, *_):
@@ -816,7 +829,7 @@ class MainWindow(QMainWindow):
         self.budget_label.setText(f"运行时间预算  {self.budget.value()}%" + (" · 尽量全速" if self.budget.value() == 100 else " · 近似节流"))
         if self.busy and self.encoding_worker:
             self.encoding_worker.cancel.set_percent(self.budget.value())
-        self.device_note.setText({"auto": "优先兼容显卡硬解硬编，日志显示实际通路和回退原因。", "cpu": "明确选择 CPU 软件编码。", "gpu": "所选显卡优先自行硬解硬编；不兼容时说明原因。", "mixed": "默认只用显卡处理多个任务，CPU 编码须在高级设置明确勾选。", "parallel": "复用初次分析索引，各显卡从两端领取分段；完成后继续领取，快卡处理更多。短片未必更快。"}.get(mode, ""))
+        self.device_note.setText({"auto": "优先兼容显卡硬解硬编，不支持时自动使用 CPU。", "cpu": "强制使用 CPU 解码和编码。原样复制的音轨无需转码。", "gpu": "所选显卡优先自行硬解硬编，不兼容时可选 CPU。", "mixed": "默认只用显卡处理多个任务，CPU 编码须在高级设置明确勾选。", "parallel": "复用初次分析索引，各显卡从两端领取分段；完成后继续领取，快卡处理更多。短片未必更快。"}.get(mode, ""))
         if splitting:
             self.device_note.setText('拆分以磁盘读写和封装为主，不调用硬件编码器；暂停和运行时间预算仍可使用。')
         elif orienting:
@@ -828,8 +841,9 @@ class MainWindow(QMainWindow):
         self._preview()
 
     def _preview(self, *_):
-        if not hasattr(self, "preview"):
+        if not hasattr(self, "codec_status"):
             return
+        self.codec_status.setVisible(False)
         row = self.table.currentRow()
         if row < 0 or row >= len(self.paths):
             self.preview.setPlainText("拖入视频或点击“添加视频”。程序将读取各音轨、字幕、章节和色彩属性，再自动生成方案。")
@@ -841,12 +855,15 @@ class MainWindow(QMainWindow):
             return
         settings = self._current_settings()
         plan = build_plan(info, settings)
+        summary = codec_summary(plan, self.capabilities, self.device_select.currentData())
+        self.codec_status.setText("\n".join(summary))
+        self.codec_status.setVisible(True)
         v = info.video
         lines = [f"源文件：{Path(info.path).name}", f"体积：{human_bytes(info.size)} · 时长：{info.duration:.3f} 秒",
                  f"视频：{v.get('codec_name', '?')} · {v.get('width', '?')} × {v.get('height', '?')} · {v.get('avg_frame_rate', '?')} fps",
                  f"像素：{v.get('pix_fmt', '?')} · 色域 {v.get('color_primaries', '未标记')} · 传递 {v.get('color_transfer', '未标记')} · 范围 {v.get('color_range', '未标记')}",
                  f"音轨：{len(info.audios)} 条 · 字幕：{sum(s.get('codec_type') == 'subtitle' for s in info.streams)} 条 · 章节：{len(info.raw.get('chapters', []))} 个", "",
-                 f"输出视频：{plan.video_codec} / {plan.output_suffix}"]
+                 f"输出视频：{plan.video_codec} / {plan.output_suffix}", *summary]
         if settings.mode.startswith('split_'):
             if plan.target_bytes:
                 lines.append(f'每段大小严格小于：{plan.target_bytes:,} 字节')
@@ -1089,6 +1106,7 @@ class MainWindow(QMainWindow):
                     "speed_draft": {"factor": self.speed_factor.text(), "checked": self.speed_check.isChecked(),
                                     "max_fps": self.settings.speed_max_fps, "change_pitch": self.settings.speed_change_pitch},
                     "compression_draft": {"resume_segments": self.resume_check.isChecked(),
+                                          "decode_mode": self.settings.decode_mode,
                                           "process_audio": self.audio_check.isChecked(), "frame_rate": self.settings.frame_rate,
                                           "device": self.device_mode.currentData()},
                     "destinations": {p: self.resume_destinations[p] for p in pending if p in self.resume_destinations},
@@ -1115,6 +1133,7 @@ class MainWindow(QMainWindow):
             self.speed_check.setChecked(draft.get("checked", self.settings.speed_enabled))
             compression_draft = snapshot.get("compression_draft", {})
             self.settings.frame_rate = compression_draft.get("frame_rate", self.settings.frame_rate)
+            self.settings.decode_mode = compression_draft.get("decode_mode", self.settings.decode_mode)
             self.resume_destinations = snapshot.get("destinations", {})
             self.restore_device = snapshot.get("selected_device")
             self._select_restored_device()

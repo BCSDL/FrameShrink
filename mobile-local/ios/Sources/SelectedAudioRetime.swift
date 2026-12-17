@@ -1,0 +1,82 @@
+import AVFoundation
+
+/// Explicitly select the AAC components. AVFoundation's time-pitch stage
+/// receives and produces linear PCM only, so it cannot pick a different AAC codec.
+enum SelectedAudioRetime {
+    private static func decode(_ isolated: URL, to output: URL, rate: Int, channels: Int,
+                               hardware: Bool) throws {
+        guard let pcm = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: Double(rate),
+                                      channels: AVAudioChannelCount(channels), interleaved: true) else {
+            throw ExportError.message("无法准备变速所需的浮点 PCM")
+        }
+        let file = try AVAudioFile(forWriting: output, settings: pcm.settings,
+                                   commonFormat: .pcmFormatFloat32, interleaved: true)
+        try AudioStrategy.decodeAudio(isolated, rate: rate, channels: channels, hardware: hardware) { bytes in
+            try Task.checkCancellation()
+            let frames = bytes.count / (channels * 4)
+            guard frames > 0, frames * channels * 4 == bytes.count,
+                  let buffer = AVAudioPCMBuffer(pcmFormat: pcm, frameCapacity: AVAudioFrameCount(frames)) else {
+                throw ExportError.message("变速解码样本未对齐")
+            }
+            buffer.frameLength = AVAudioFrameCount(frames)
+            let storage = buffer.mutableAudioBufferList.pointee.mBuffers
+            guard storage.mDataByteSize >= bytes.count, let pointer = storage.mData else {
+                throw ExportError.message("PCM 音频缓冲区不足")
+            }
+            bytes.copyBytes(to: pointer.assumingMemoryBound(to: UInt8.self), count: bytes.count)
+            try file.write(from: buffer)
+        }
+    }
+
+    static func render(source: URL, id: Int32, output: URL, sourceFormat: AudioStreamBasicDescription,
+                       duration: CMTime, speed: Double, changePitch: Bool, cpu: Bool) async throws {
+        let channels = Int(sourceFormat.mChannelsPerFrame)
+        guard let rate = Int(exactly: sourceFormat.mSampleRate), (8000...96000).contains(rate),
+              (1...2).contains(channels), duration.isNumeric && duration.seconds > 0 else {
+            throw ExportError.message("此 AAC 音轨无法安全变速")
+        }
+        let dir = output.deletingLastPathComponent()
+        let compressed = dir.appendingPathComponent(UUID().uuidString + ".m4a")
+        let pcm = dir.appendingPathComponent(UUID().uuidString + ".caf")
+        defer {
+            try? FileManager.default.removeItem(at: compressed)
+            try? FileManager.default.removeItem(at: pcm)
+        }
+        try MovieTimeline.extractAudio(source, id: id, output: compressed)
+        try decode(compressed, to: pcm, rate: rate, channels: channels, hardware: !cpu)
+        let asset = AVURLAsset(url: pcm)
+        let composition = AVMutableComposition()
+        guard let input = try await asset.loadTracks(withMediaType: .audio).first,
+              let lane = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) else {
+            throw ExportError.message("无法读取已解码的变速音轨")
+        }
+        let range = try await input.load(.timeRange)
+        guard abs(range.duration.seconds - duration.seconds) <= 0.1 else {
+            throw ExportError.message("音频解码后时长不符")
+        }
+        let target = CMTime(seconds: duration.seconds / speed, preferredTimescale: Int32(rate))
+        guard target.isNumeric && target.value > 0 else { throw ExportError.message("无效的变速时长") }
+        try lane.insertTimeRange(range, of: input, at: .zero)
+        lane.scaleTimeRange(CMTimeRange(start: .zero, duration: range.duration), toDuration: target)
+        let reader = try AVAssetReader(asset: composition)
+        let mix = AVAssetReaderAudioMixOutput(audioTracks: [lane], audioSettings: [
+            AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: rate, AVNumberOfChannelsKey: channels,
+            AVLinearPCMBitDepthKey: 32, AVLinearPCMIsFloatKey: true, AVLinearPCMIsBigEndianKey: false,
+            AVLinearPCMIsNonInterleaved: false
+        ])
+        mix.audioTimePitchAlgorithm = changePitch ? .varispeed : .spectral
+        guard reader.canAdd(mix) else { throw ExportError.message("系统不支持当前变速参数") }
+        reader.add(mix)
+        guard reader.startReading() else { throw reader.error ?? ExportError.message("无法开始音频变速") }
+        defer { if reader.status == .reading { reader.cancelReading() } }
+        try AudioStrategy.encodeAAC(output, rate: rate, channels: channels,
+                                    bitrate: min(128000 * channels, rate * channels * 3), hardware: !cpu) {
+            while let sample = mix.copyNextSampleBuffer() {
+                try Task.checkCancellation()
+                if sample.numSamples > 0 { return try AudioStrategy.pcmBlock(sample, rate: rate, channels: channels) }
+            }
+            guard reader.status == .completed else { throw reader.error ?? ExportError.message("音频变速未完成") }
+            return nil
+        }
+    }
+}

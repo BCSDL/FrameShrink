@@ -25,18 +25,17 @@ import tempfile
 import threading
 from typing import Callable
 
-from .hardware import ResourceGovernor, detect_capabilities, device_options
+from .hardware import ResourceGovernor, compatible_pixel, detect_capabilities, device_options, encoder_pixels
 from .media import probe, finite_number
 from .isobmff import chapter_stream_indices
 from .planner import _rate_choice
 from .progress import ProgressEstimator
 from .journal import JobJournal
 from .control import TaskControl, FitControl
-from .pipeline import select_pipeline, decode_options
+from .pipeline import SOFTWARE, select_pipeline, decode_options
 from .calibration import MIN_SECONDS, calibrate, measured_retry_bitrate, vbv_buffer_seconds
 
 CREATE_FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-SOFTWARE = {"h264": "libx264", "hevc": "libx265", "av1": "libaom-av1"}
 _caps = None
 _caps_lock = threading.Lock()
 
@@ -173,23 +172,17 @@ def _hdr_params(info):
 
 
 def _pixel_for(encoder, source):
-    help_text = subprocess.run([_tool("ffmpeg"), "-hide_banner", "-h", f"encoder={encoder}"],
-                               capture_output=True, text=True, encoding="utf-8", errors="replace",
-                               creationflags=CREATE_FLAGS, timeout=20).stdout
-    match = re.search(r"Supported pixel formats:\s*([^\r\n]+)", help_text)
-    supported = match.group(1).split() if match else []
-    # Planar and semi-planar storage differ but decoded chroma and precision do not.
-    aliases = {"yuv420p10le": ["p010le"], "yuv420p": ["nv12"],
-               "yuv444p10le": ["yuv444p16le"], "yuvj420p": ["yuv420p", "nv12"],
-               "yuvj444p": ["yuv444p"]}
-    for pix in [source, *aliases.get(source, [])]:
-        if pix in supported:
-            return pix
+    pixel = compatible_pixel(source, encoder_pixels(_tool("ffmpeg"), encoder))
+    if pixel:
+        return pixel
     raise RuntimeError(f"{encoder} 无法保留 {source} 像素格式／位深，请选择 CPU 或兼容设备。")
 
 
 def choose_encoder(plan, device=None):
-    explicit = plan.settings.encoder
+    explicit = "cpu" if plan.settings.acceleration == "cpu" else plan.settings.encoder
+    if plan.settings.acceleration == "cpu":
+        # A saved GPU identity must never override an explicit software job.
+        device = None
     codec = plan.video_codec
     cpu = SOFTWARE.get(codec)
     if not cpu:
@@ -337,7 +330,7 @@ def build_command(plan, destination, encoder, pixel, device, bitrate, pass_numbe
     device_args = device_options(device) if device and device.get("kind") != "cpu" else {"input_args": [], "encoder_args": []}
     cmd = [_tool("ffmpeg"), "-hide_banner", "-nostdin", "-y", "-loglevel", "warning", "-xerror", "-err_detect", "explode", "-progress", "pipe:1", "-nostats"]
     cmd += device_args.get("input_args", [])
-    cmd += decode_options(device or {})
+    cmd += ["-hwaccel", "none"] if plan.settings.acceleration == "cpu" else decode_options(device or {})
     cmd += ["-noautorotate", "-copyts"]
     # An AAC priming packet may have a negative timestamp while the picture,
     # captions and chapters already start at zero. Preserve that playback clock.
@@ -837,6 +830,15 @@ def _run_job(plan, output_path: str, progress: Callable, cancel=None, device=Non
     chosen_device = select_pipeline(plan, encoder, chosen_device)
     records = []
     warnings = list(plan.notes)
+    if any(a["codec"] not in ("copy", "drop") for a in plan.audio_actions):
+        message = "音频转码 · 该格式不支持硬件加速（当前 FFmpeg 音频路径），使用 CPU 软解软编。"
+        warnings.append(message)
+        progress(0, message)
+    if (chosen_device.get("kind") == "cpu" and plan.settings.acceleration == "auto"
+            and plan.settings.encoder == "auto" and device is None):
+        message = "该格式不支持硬件加速（当前设备及输出规格），自动使用 CPU 软解软编。"
+        warnings.append(message)
+        progress(0, message)
     if _hdr_params(plan.info):
         warnings.append("HDR10 静态元数据按数值校验；Matroska HEVC 分别保留封装与码流元数据。")
     configuration = None
@@ -861,11 +863,11 @@ def _run_job(plan, output_path: str, progress: Callable, cancel=None, device=Non
                 raise
             if plan.settings.encoder != "auto" or device is not None or encoder == SOFTWARE[plan.video_codec]:
                 raise
-            warnings.append(f"硬件无法保持当前格式，自动切换 CPU：{str(exc)[-500:]}")
+            warnings.append(f"该格式不支持硬件加速，自动切换 CPU 软解软编。{str(exc)[-500:]}")
             encoder = SOFTWARE[plan.video_codec]
             pixel = _pixel_for(encoder, plan.info.video["pix_fmt"] if plan.settings.pixel_format == "source" else plan.settings.pixel_format)
             chosen_device = select_pipeline(plan, encoder, {"kind": "cpu", "index": 0})
-            progress(0, f"当前素材切换为 {encoder}，以保留媒体属性")
+            progress(0, f"该格式不支持硬件加速，已切换 CPU 软解软编（{encoder}）")
         warnings.append(chosen_device["decode_reason"])
         finish_stage("prepare_and_preflight")
         if chosen_device.get("split_reason"):
@@ -1130,6 +1132,10 @@ def _run_job(plan, output_path: str, progress: Callable, cancel=None, device=Non
                   "decode_pipeline": chosen_device.get("decode_pipeline", "cpu"),
                   "validation_mode": check_mode, "packets_verified": packets, "decode_samples": windows,
                   "strict": plan.settings.strict, "audio": plan.audio_actions,
+                  "audio_pipeline": [{"index": a["index"], "codec": a["codec"],
+                                      "decode": "none" if a["codec"] in ("copy", "drop") else "cpu",
+                                      "encode": "none" if a["codec"] in ("copy", "drop") else "cpu"}
+                                     for a in plan.audio_actions],
                   "checks": {"size": True, "decode": True, "full_decode": check_mode == "full", "timestamps": True, "properties": not failures,
                              "copied_audio_packets": True, "lossless_pixels": lossless_verified}, "attempts": records, "notes": warnings,
                   "settings": dataclasses.asdict(plan.settings)}

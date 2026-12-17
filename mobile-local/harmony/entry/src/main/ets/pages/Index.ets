@@ -1,6 +1,7 @@
 import { common } from '@kit.AbilityKit';
 import { fileIo as fs, picker } from '@kit.CoreFileKit';
 import { media } from '@kit.MediaKit';
+import { report } from 'libfscodecs.so';
 
 async function inspect(file: fs.File): Promise<media.AVMetadata> {
   const reader = await media.createAVMetadataExtractor();
@@ -19,6 +20,8 @@ struct Index {
   @State message: string = '请选择本机视频';
   @State busy: boolean = false;
   @State allowConversion: boolean = false;
+  @State cpuOnly: boolean = false;
+  @State codecReport: string = '';
   @State percent: number = 0;
   private running?: media.AVTranscoder;
   private stopRequested: boolean = false;
@@ -26,6 +29,23 @@ struct Index {
 
   private context(): common.UIAbilityContext {
     return this.getUIContext().getHostContext() as common.UIAbilityContext;
+  }
+  private showCodecs(): void {
+    if (this.codecReport) { this.codecReport = ''; return; }
+    if (!canIUse('SystemCapability.Multimedia.Media.CodecBase')) {
+      this.codecReport = '系统未提供编解码能力查询';
+      return;
+    }
+    try { this.codecReport = report() || '未收到编解码能力报告'; }
+    catch { this.codecReport = '无法查询编解码能力'; }
+  }
+  private openCpuEditor(): void {
+    const cap = Number(this.capText);
+    if (!Number.isFinite(cap) || cap < 0.001 || cap > 96) {
+      this.message = '本地编辑器大小上限为 0.001 至 96 MiB';
+      return;
+    }
+    this.getUIContext().getRouter().pushUrl({url: 'pages/Editor', params: {cap: cap}});
   }
   private async choose(): Promise<void> {
     try {
@@ -154,22 +174,42 @@ struct Index {
         Button('打开本地编辑器 · 变速、旋转与拆分').enabled(!this.busy).onClick(() => {
           this.getUIContext().getRouter().pushUrl({url: 'pages/Editor'});
         })
-        Button('选择 MP4 原片').enabled(!this.busy).onClick(() => { this.choose(); })
-        Text(this.label).fontSize(15)
+        Row({space:8}) {
+          Checkbox().select(this.cpuOnly).enabled(!this.busy).onChange((yes:boolean) => {
+            this.cpuOnly = yes;
+            this.message = yes ? '请进入本地编辑器选择短片' : (this.source ? '所选视频只在本机处理' : '请选择本机视频');
+          })
+          Text('仅 CPU · 软件解码和编码').layoutWeight(1)
+        }
+        if (!this.cpuOnly) {
+          Button('选择 MP4 原片').enabled(!this.busy).onClick(() => { this.choose(); })
+          Text(this.label).fontSize(15)
+        }
         Text('最终大小上限（MiB）')
         TextInput({text:this.capText}).type(InputType.NUMBER_DECIMAL).enabled(!this.busy)
           .onChange((s:string) => { this.capText = s; })
-        Row({space:8}) {
-          Checkbox().select(this.allowConversion).enabled(!this.busy).onChange((yes:boolean) => { this.allowConversion = yes; })
-          Text('允许系统兼容导出（H.264／AAC）').layoutWeight(1)
+        if (this.cpuOnly) {
+          Text('系统转码器无法指定仅 CPU。将使用内置离线编辑器并带入上限，请在编辑器里选片。支持 96 MiB、10 分钟、1080p 以内的 H.264 8 位 SDR 短片。').fontSize(14)
+          Button('进入 CPU 编辑器选片').onClick(() => { this.openCpuEditor(); })
+        } else {
+          Row({space:8}) {
+            Checkbox().select(this.allowConversion).enabled(!this.busy).onChange((yes:boolean) => { this.allowConversion = yes; })
+            Text('允许系统兼容导出（H.264／AAC）').layoutWeight(1)
+          }
+          Text('原片已达标时逐字节复制。兼容导出由系统选择编解码器，会重新编码画面和声音，HDR、色彩标签及其他元数据可能变化。需要保留这些属性时请用桌面版。').fontSize(14)
+          Button('开始处理').enabled(!this.busy && this.source.length > 0).onClick(() => { this.run(); })
         }
-        Text('原片已达标时逐字节复制。兼容导出会重新编码画面和声音，HDR、色彩标签及其他元数据可能变化。需要保留这些属性时请用桌面版。').fontSize(14)
-        Button('开始处理').enabled(!this.busy && this.source.length > 0).onClick(() => { this.run(); })
         if (this.busy) {
           Progress({value:this.percent,total:100,type:ProgressType.Linear}).width('100%')
           Button('取消').onClick(() => { this.cancelJob(); })
         }
         Text(this.message)
+        Button(this.codecReport ? '收起设备能力' : '查询视频和音频编解码能力')
+          .onClick(() => { this.showCodecs(); })
+        if (this.codecReport) {
+          Text(this.codecReport).fontSize(14).lineHeight(24).width('100%')
+          Text('此表显示系统报告的可用实现。实际使用的编码器、色深和声道支持取决于导出方式和原片。').fontSize(13)
+        }
       }.width('100%').padding(24)
     }.width('100%').height('100%')
   }

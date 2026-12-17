@@ -44,6 +44,23 @@
         <label for="orientationMethod">输出方式</label><select id="orientationMethod">
           <option value="pixels">变换画面像素</option><option value="metadata">只改显示标记</option></select>
       </div>
+      <div id="audioField">
+        <label for="audioPolicy">音频策略</label>
+        <select id="audioPolicy">
+          <option value="auto">自动判断（可能只留一轨）</option>
+          <option value="copy">所有音轨原样复制</option>
+          <option value="emergency">单轨应急 · 逐级降低</option>
+          <option value="proportional">保持原音频体积占比</option>
+        </select>
+      </div>
+      <div id="deviceField">
+        <label for="acceleration">电脑处理设备</label>
+        <select id="acceleration">
+          <option value="auto">自动 · 优先 GPU，不兼容时使用 CPU</option>
+          <option value="cpu">强制 CPU 软解软编</option>
+        </select>
+      </div>
+      <p id="codecInfo" aria-live="polite"></p>
       <p id="description"></p>
       <button id="start">开始压缩</button>
     </form>

@@ -1,1 +1,7 @@
-{"name":"entry","version":"0.2.0","dependencies":{}}
+{
+  "name": "entry",
+  "version": "0.2.11",
+  "dependencies": {
+    "libfscodecs.so": "file:./src/main/cpp/types/libfscodecs"
+  }
+}

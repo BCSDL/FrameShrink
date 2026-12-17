@@ -30,6 +30,8 @@ function modeFields() {
     const compress = mode === "size" || mode === "quality";
     const speed = mode === "speed" || (compress && byId("enableSpeed").checked);
     const orient = mode === "orient";
+    byId("deviceField").hidden = !(compress || (orient && byId("orientationMethod").value === "pixels"));
+    byId("audioField").hidden = mode !== "size";
     byId("orientationFields").hidden = !orient;
     byId("speedToggle").hidden = !compress;
     byId("speedFields").hidden = !speed;
@@ -63,6 +65,7 @@ function showState(data) {
     if (source.length !== data.sources.length || data.sources.some((s, i) =>
             source.options[i].value !== s.id || source.options[i].text !== s.name)) {
         source.replaceChildren(...data.sources.map(s => new Option(s.name, s.id)));
+        requestPreview();
     }
     const job = data.job;
     const running = job && job.state === "running";
@@ -116,9 +119,10 @@ byId("pair").onsubmit = event => {
         byId("code").value = "";
     });
 };
-byId("setup").onsubmit = event => {
-    event.preventDefault();
+function jobRequest() {
     const request = {source: byId("source").value, mode: byId("mode").value};
+    if (!byId("deviceField").hidden) request.acceleration = byId("acceleration").value;
+    if (!byId("audioField").hidden) request.audio_policy = byId("audioPolicy").value;
     if (request.mode === "orient") {
         request.orientation_rotation = Number(byId("rotation").value);
         request.orientation_mirror = byId("mirror").value;
@@ -131,8 +135,28 @@ byId("setup").onsubmit = event => {
         request.speed_max_fps = byId("maxFps").value.trim();
         request.speed_change_pitch = byId("changePitch").checked;
     }
+    return request;
+}
+let previewRevision = 0, previewTimer;
+function requestPreview() {
+    const token = ++previewRevision;
+    clearTimeout(previewTimer);
+    const label = byId("codecInfo");
+    label.textContent = "正在检查电脑的编解码能力…";
+    previewTimer = setTimeout(async () => {
+        try {
+            const data = await api("/api/preview", jobRequest());
+            if (token === previewRevision) label.textContent = data.lines.join("\n");
+        } catch (error) {
+            if (token === previewRevision) label.textContent = error.message;
+        }
+    }, 300);
+}
+byId("setup").addEventListener("change", requestPreview);
+byId("setup").onsubmit = event => {
+    event.preventDefault();
     byId("start").disabled = true;
-    act(() => api("/api/jobs", request));
+    act(() => api("/api/jobs", jobRequest()));
 };
 byId("pause").onclick = () => act(() => api("/api/control", {id: current.id, action: current.paused ? "resume" : "pause"}));
 byId("cancel").onclick = () => {

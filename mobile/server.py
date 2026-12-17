@@ -16,8 +16,9 @@ from urllib.parse import quote
 from aiohttp import web
 
 from compressor.control import TaskControl
-from compressor.engine import run_job
+from compressor.engine import capabilities, run_job
 from compressor.media import probe
+from compressor.pipeline import codec_summary
 from compressor.planner import Settings, build_plan, positive_ratio
 from compressor.progress import format_eta
 
@@ -84,6 +85,16 @@ def _settings(body):
     if not isinstance(mode, str) or mode not in MODES:
         raise web.HTTPBadRequest(text="未知的任务模式。")
     settings = Settings(mode=mode)
+    acceleration = body.get("acceleration", "auto")
+    if acceleration not in ("auto", "cpu"):
+        raise web.HTTPBadRequest(text="请选择自动加速或 CPU 软解软编。")
+    if acceleration == "cpu":
+        settings.acceleration = settings.encoder = settings.decode_mode = "cpu"
+    if "audio_policy" in body:
+        policy = body["audio_policy"]
+        if mode != "size" or policy not in ("copy", "auto", "emergency", "proportional"):
+            raise web.HTTPBadRequest(text="请选择有效的指定大小音频策略。")
+        settings.audio_policy = policy
     if mode == "orient":
         rotation = body.get("orientation_rotation", settings.orientation_rotation)
         mirror = body.get("orientation_mirror", settings.orientation_mirror)
@@ -151,6 +162,8 @@ def app_for(sources, output_dir, pair_code, *, secure=False):
     session = secrets.token_urlsafe(32)
     current = None
     task = None
+    preview_lock = asyncio.Lock()
+    preview_key, preview_info = None, None
 
     @web.middleware
     async def guard(request, handler):
@@ -183,6 +196,28 @@ def app_for(sources, output_dir, pair_code, *, secure=False):
     async def state(request):
         return web.json_response({"sources": [{"id": key, "name": path.name} for key, path in media.items()],
                                   "job": current.snapshot() if current else None})
+
+    async def preview(request):
+        nonlocal preview_key, preview_info
+        body = await _object(request)
+        source = media.get(body.get("source")) if isinstance(body.get("source"), str) else None
+        if source is None:
+            raise web.HTTPBadRequest(text="请选择电脑共享的视频。")
+        settings = _settings(body)
+        try:
+            async with preview_lock:
+                stat = await asyncio.to_thread(source.stat)
+                key = (source, stat.st_size, stat.st_mtime_ns)
+                if key != preview_key:
+                    # Only inspect headers here. The export does its own full
+                    # packet scan and does not depend on preview success.
+                    preview_info = await asyncio.to_thread(probe, source, exact=False)
+                    preview_key = key
+                plan = build_plan(preview_info, settings)
+                inventory = await asyncio.to_thread(capabilities)
+                return web.json_response({"lines": codec_summary(plan, inventory)})
+        except (OSError, RuntimeError, ValueError):
+            raise web.HTTPBadRequest(text="暂时无法读取编解码信息。")
 
     async def start(request):
         nonlocal current, task
@@ -233,6 +268,7 @@ def app_for(sources, output_dir, pair_code, *, secure=False):
         app.router.add_get(path, static)
     app.router.add_post("/api/pair", pair)
     app.router.add_get("/api/state", state)
+    app.router.add_post("/api/preview", preview)
     app.router.add_post("/api/jobs", start)
     app.router.add_post("/api/control", control)
     app.router.add_get(r"/files/{job:[0-9a-f]{16}}/{index:[0-9]{1,5}}", download)

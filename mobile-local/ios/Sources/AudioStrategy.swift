@@ -210,16 +210,25 @@ enum AudioStrategy {
                 replacements[entry.id] = url
                 let isolated = folder.appendingPathComponent(UUID().uuidString + ".m4a")
                 defer { try? FileManager.default.removeItem(at: isolated) }
-                let separateDecoder = !allowSystemAudio && !CodecSupport.softwareOnly(desc.mFormatID, encoding: false)
+                let system = useSystemDefault(allowSystemAudio)
+                if !system {
+                    try requireCodec(kAudioFormatMPEG4AAC, encoding: true, hardware: allowSystemAudio)
+                }
+                let separateDecoder = !system && desc.mFormatID != kAudioFormatLinearPCM &&
+                    (allowSystemAudio || !CodecSupport.softwareOnly(desc.mFormatID, encoding: false))
                 if separateDecoder {
+                    try requireCodec(desc.mFormatID, encoding: false, hardware: allowSystemAudio)
                     guard [kAudioFormatMPEG4AAC, kAudioFormatAppleLossless].contains(desc.mFormatID) else {
-                        throw fail("无法确认此音频格式使用 CPU 解码，请选择原样复制")
+                        throw fail("此封装暂不支持指定音频解码器，请选择原样复制")
                     }
                     try MovieTimeline.extractAudio(source, id: entry.id, output: isolated)
                 }
                 _ = try await render(url, budget: budget, seconds: range.duration.seconds, rate: rate, channels: channels) { bps in
                     if separateDecoder {
-                        try softwareTranscode(isolated, to: url, rate: rate, channels: channels, bitrate: bps)
+                        try withAudioReader(isolated, rate: rate, channels: channels, hardware: allowSystemAudio) { read in
+                            try encodeAAC(url, rate: rate, channels: channels, bitrate: bps,
+                                          hardware: allowSystemAudio, read: read)
+                        }
                         return
                     }
                     let reader = try AVAssetReader(asset: asset)
@@ -232,32 +241,16 @@ enum AudioStrategy {
                     reader.add(feed)
                     guard reader.startReading() else { throw reader.error ?? fail("音轨读取失败") }
                     defer { if reader.status == .reading { reader.cancelReading() } }
-                    if allowSystemAudio {
+                    if system {
                         try await writeAAC(url, rate: rate, channels: channels, bitrate: bps) {
                             feed.copyNextSampleBuffer()
                         }
                     } else {
-                        try softwareAAC(url, rate: rate, channels: channels, bitrate: bps) {
+                        try encodeAAC(url, rate: rate, channels: channels, bitrate: bps, hardware: allowSystemAudio) {
                             while let sample = feed.copyNextSampleBuffer() {
                                 try Task.checkCancellation()
                                 if sample.numSamples == 0 { continue }
-                                guard let buffer = sample.dataBuffer,
-                                      let format = sample.formatDescription,
-                                      let pcm = CMAudioFormatDescriptionGetStreamBasicDescription(format)?.pointee,
-                                      pcm.mFormatID == kAudioFormatLinearPCM,
-                                      pcm.mFormatFlags & kAudioFormatFlagIsFloat != 0,
-                                      pcm.mFormatFlags & kAudioFormatFlagIsNonInterleaved == 0,
-                                      pcm.mSampleRate == Double(rate), pcm.mChannelsPerFrame == UInt32(channels),
-                                      CMBlockBufferGetDataLength(buffer) == sample.numSamples * 4 * channels else {
-                                    throw fail("软件解码后的 PCM 格式不匹配")
-                                }
-                                var data = Data(count: CMBlockBufferGetDataLength(buffer))
-                                let status = data.withUnsafeMutableBytes {
-                                    CMBlockBufferCopyDataBytes(buffer, atOffset: 0, dataLength: $0.count,
-                                                               destination: $0.baseAddress!)
-                                }
-                                try checked(status, "读取 PCM")
-                                return data
+                                return try pcmBlock(sample, rate: rate, channels: channels)
                             }
                             return nil
                         }
@@ -344,34 +337,81 @@ enum AudioStrategy {
         guard code == noErr else { throw fail("\(operation)失败（AudioToolbox \(code)）") }
     }
 
+    static func pcmBlock(_ sample: CMSampleBuffer, rate: Int, channels: Int) throws -> Data {
+        guard sample.numSamples > 0, let buffer = sample.dataBuffer, let format = sample.formatDescription,
+              let pcm = CMAudioFormatDescriptionGetStreamBasicDescription(format)?.pointee,
+              pcm.mFormatID == kAudioFormatLinearPCM, pcm.mFormatFlags & kAudioFormatFlagIsFloat != 0,
+              pcm.mFormatFlags & (kAudioFormatFlagIsNonInterleaved | kAudioFormatFlagIsBigEndian) == 0,
+              pcm.mSampleRate == Double(rate), Int(pcm.mChannelsPerFrame) == channels,
+              CMBlockBufferGetDataLength(buffer) == sample.numSamples * 4 * channels else {
+            throw fail("解码后的 PCM 格式不匹配")
+        }
+        var data = Data(count: CMBlockBufferGetDataLength(buffer))
+        let status = data.withUnsafeMutableBytes {
+            CMBlockBufferCopyDataBytes(buffer, atOffset: 0, dataLength: $0.count,
+                                       destination: $0.baseAddress!)
+        }
+        try checked(status, "读取 PCM")
+        return data
+    }
+
+    // Simulators have no device codecs. Exercise the system path only there.
+    private static func useSystemDefault(_ automatic: Bool) -> Bool {
+        #if targetEnvironment(simulator)
+        return automatic
+        #else
+        return false
+        #endif
+    }
+
+    static func requireCodec(_ format: AudioFormatID, encoding: Bool, hardware: Bool) throws {
+        if format == kAudioFormatLinearPCM { return }
+        let required = hardware ? kAppleHardwareAudioCodecManufacturer : kAppleSoftwareAudioCodecManufacturer
+        guard CodecSupport.audio(format, encoding: encoding).contains(required) else {
+            let name = (format == kAudioFormatMPEG4AAC ? "AAC" : "音频") + (encoding ? "编码" : "解码")
+            throw fail(hardware ? "该格式不支持硬件加速（\(name)），请尝试强制 CPU 软解软编或原样复制音轨"
+                                : "未检出 \(name)所需的 CPU 编解码器，请选择原样复制音轨")
+        }
+    }
+
     // Must set the manufacturer *before* ClientDataFormat creates a converter.
-    // This is a hard requirement for explicit CPU jobs, never a preference.
-    private static func softwareClient(_ file: ExtAudioFileRef, rate: Int, channels: Int) throws {
-        var cpu = kAppleSoftwareAudioCodecManufacturer
+    // Enforce the requested backend and check it again after configuration.
+    private static func codecClient(_ file: ExtAudioFileRef, rate: Int, channels: Int, hardware: Bool) throws {
+        let required = hardware ? kAppleHardwareAudioCodecManufacturer : kAppleSoftwareAudioCodecManufacturer
+        var manufacturer = required
         let width = UInt32(MemoryLayout<UInt32>.size)
         try checked(ExtAudioFileSetProperty(file, kExtAudioFileProperty_CodecManufacturer,
-                                            width, &cpu), "选择软件音频编解码器")
+                                            width, &manufacturer), "选择音频编解码器")
         guard let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: Double(rate),
                                          channels: AVAudioChannelCount(channels), interleaved: true) else {
-            throw fail("无法建立软件 PCM 格式")
+            throw fail("无法建立 PCM 格式")
         }
         var pcm = format.streamDescription.pointee
         try checked(ExtAudioFileSetProperty(file, kExtAudioFileProperty_ClientDataFormat,
-                    UInt32(MemoryLayout<AudioStreamBasicDescription>.size), &pcm), "配置 CPU 音频通道")
+                    UInt32(MemoryLayout<AudioStreamBasicDescription>.size), &pcm), "配置音频通道")
         var actual: UInt32 = 0, length = width
         try checked(ExtAudioFileGetProperty(file, kExtAudioFileProperty_CodecManufacturer, &length,
                                             &actual), "核对音频编解码器")
-        guard actual == kAppleSoftwareAudioCodecManufacturer else { throw fail("无法确认 CPU 音频编解码器") }
+        guard actual == required else { throw fail("无法确认使用了所选音频编解码器") }
     }
 
-    private static func softwareTranscode(_ source: URL, to url: URL, rate: Int, channels: Int,
-                                          bitrate: Int) throws {
+    private static func withAudioReader(_ source: URL, rate: Int, channels: Int, hardware: Bool,
+                                        use: (() throws -> Data?) throws -> Void) throws {
+        guard (1...2).contains(channels), (8000...96000).contains(rate) else { throw fail("解码所需的音频参数无效") }
         var input: ExtAudioFileRef?
         try checked(ExtAudioFileOpenURL(source as CFURL, &input), "打开独立音轨")
         guard let input else { throw fail("无法读取独立音轨") }
         defer { ExtAudioFileDispose(input) }
-        try softwareClient(input, rate: rate, channels: channels)
-        try softwareAAC(url, rate: rate, channels: channels, bitrate: bitrate) {
+        var desc = AudioStreamBasicDescription()
+        var length = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
+        try checked(ExtAudioFileGetProperty(input, kExtAudioFileProperty_FileDataFormat, &length, &desc), "核对独立音轨")
+        guard desc.mSampleRate == Double(rate), desc.mChannelsPerFrame == UInt32(channels) else {
+            throw fail("独立音轨声道或采样率改变")
+        }
+        try requireCodec(desc.mFormatID, encoding: false, hardware: hardware)
+        try codecClient(input, rate: rate, channels: channels, hardware: hardware)
+        try use {
+            try Task.checkCancellation()
             var frames: UInt32 = 8192
             var chunk = Data(count: Int(frames) * 4 * channels)
             let status = chunk.withUnsafeMutableBytes { raw -> OSStatus in
@@ -379,18 +419,26 @@ enum AudioStrategy {
                     mNumberChannels: UInt32(channels), mDataByteSize: UInt32(raw.count), mData: raw.baseAddress))
                 return ExtAudioFileRead(input, &frames, &buffers)
             }
-            try checked(status, "CPU 音频解码")
+            try checked(status, "音频解码")
             if frames == 0 { return nil }
             chunk.count = Int(frames) * 4 * channels
             return chunk
         }
     }
 
-    static func softwareAAC(_ url: URL, rate: Int, channels: Int, bitrate: Int,
-                            read: () throws -> Data?) throws {
-        guard (1...2).contains(channels), (8000...96000).contains(rate), (16000...320000).contains(bitrate) else {
-            throw fail("CPU AAC 参数无效")
+    static func decodeAudio(_ source: URL, rate: Int, channels: Int, hardware: Bool,
+                            write: (Data) throws -> Void) throws {
+        try withAudioReader(source, rate: rate, channels: channels, hardware: hardware) { read in
+            while let chunk = try read() { try write(chunk) }
         }
+    }
+
+    static func encodeAAC(_ url: URL, rate: Int, channels: Int, bitrate: Int, hardware: Bool,
+                          read: () throws -> Data?) throws {
+        guard (1...2).contains(channels), (8000...96000).contains(rate), (16000...320000).contains(bitrate) else {
+            throw fail("AAC 参数无效")
+        }
+        try requireCodec(kAudioFormatMPEG4AAC, encoding: true, hardware: hardware)
         var aac = AudioStreamBasicDescription()
         aac.mFormatID = kAudioFormatMPEG4AAC
         aac.mSampleRate = Float64(rate)
@@ -402,18 +450,18 @@ enum AudioStrategy {
         guard let output else { throw fail("无法建立 AAC 文件") }
         var closed = false
         defer { if !closed { ExtAudioFileDispose(output) } }
-        try softwareClient(output, rate: rate, channels: channels)
+        try codecClient(output, rate: rate, channels: channels, hardware: hardware)
         var converter: AudioConverterRef?
         size = UInt32(MemoryLayout<AudioConverterRef?>.size)
         try checked(ExtAudioFileGetProperty(output, kExtAudioFileProperty_AudioConverter,
-                                            &size, &converter), "获取 CPU AAC 编码器")
-        guard let converter else { throw fail("未找到 CPU AAC 编码器") }
+                                            &size, &converter), "获取 AAC 编码器")
+        guard let converter else { throw fail("未找到 AAC 编码器") }
         var target = UInt32(bitrate)
         try checked(AudioConverterSetProperty(converter, kAudioConverterEncodeBitRate,
-                    UInt32(MemoryLayout<UInt32>.size), &target), "设置 CPU AAC 码率")
+                    UInt32(MemoryLayout<UInt32>.size), &target), "设置 AAC 码率")
         var reset: CFArray?
         try checked(ExtAudioFileSetProperty(output, kExtAudioFileProperty_ConverterConfig,
-                    UInt32(MemoryLayout<CFArray?>.size), &reset), "同步 CPU AAC 码率")
+                    UInt32(MemoryLayout<CFArray?>.size), &reset), "同步 AAC 码率")
         while var chunk = try read(), !chunk.isEmpty {
             try Task.checkCancellation()
             guard chunk.count % (channels * 4) == 0, chunk.count <= Int(UInt32.max) else {
@@ -424,10 +472,10 @@ enum AudioStrategy {
                     mNumberChannels: UInt32(channels), mDataByteSize: UInt32(raw.count), mData: raw.baseAddress))
                 return ExtAudioFileWrite(output, UInt32(raw.count / (4 * channels)), &buffers)
             }
-            try checked(status, "CPU AAC 编码")
+            try checked(status, "AAC 编码")
         }
         closed = true
-        try checked(ExtAudioFileDispose(output), "完成 CPU AAC 编码")
+        try checked(ExtAudioFileDispose(output), "完成 AAC 编码")
     }
 
     private static func writePCM(_ source: URL, to url: URL, rate: Int, channels: Int, bitrate: Int) async throws {
@@ -481,6 +529,8 @@ enum AudioStrategy {
                 guard track.floatPCM, (1...2).contains(track.channels), (8000...96000).contains(track.rate) else {
                     throw fail("MKV 音频转码需要单声道或立体声 32 位浮点 PCM，其他音轨请选择原样复制")
                 }
+                let system = useSystemDefault(allowSystemAudio)
+                if !system { try requireCodec(kAudioFormatMPEG4AAC, encoding: true, hardware: allowSystemAudio) }
                 let pcm = folder.appendingPathComponent("\(i).pcm")
                 defer { try? FileManager.default.removeItem(at: pcm) }
                 try MKVBridge.pcm(source, folder, i)
@@ -488,12 +538,13 @@ enum AudioStrategy {
                 let duration = Double(track.info.bytes) / Double(4 * track.channels * track.rate)
                 audio += try await render(encoded, budget: budget, seconds: duration, rate: track.rate,
                                           channels: track.channels) { bitrate in
-                    if allowSystemAudio {
+                    if system {
                         try await writePCM(pcm, to: encoded, rate: track.rate, channels: track.channels, bitrate: bitrate)
                     } else {
                         let input = try FileHandle(forReadingFrom: pcm)
                         defer { try? input.close() }
-                        try softwareAAC(encoded, rate: track.rate, channels: track.channels, bitrate: bitrate) {
+                        try encodeAAC(encoded, rate: track.rate, channels: track.channels, bitrate: bitrate,
+                                      hardware: allowSystemAudio) {
                             try input.read(upToCount: 8192 * 4 * track.channels)
                         }
                     }
