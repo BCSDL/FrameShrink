@@ -2,6 +2,35 @@ import {FFmpeg} from "./vendor/index.js";
 import {editClip} from "./edit.js";
 
 const el = id => document.getElementById(id);
+const requestedCap = Number(new URLSearchParams(location.hash.slice(1)).get("cap"));
+if (requestedCap >= .001 && requestedCap <= 96) el("cap").value = String(requestedCap);
+// A WebCodecs preference is advisory. The WASM engine never claims it used a
+// hardware codec just because the host browser accepted a configuration.
+async function codecSupport(api, config) {
+  if (!api?.isConfigSupported) return "未知";
+  try { return (await api.isConfigSupported(config)).supported ? "支持" : "不支持"; }
+  catch { return "未知"; }
+}
+const codecPanel = el("codecSupport").closest("details");
+codecPanel.addEventListener("toggle", async () => {
+  if (!codecPanel.open || codecPanel.dataset.checked) return;
+  codecPanel.dataset.checked = "1";
+  const lines = ["浏览器接口 · 解码 / 编码（不代表实际硬件路径）"];
+  for (const [name,codec] of [["H.264","avc1.640028"],["HEVC 10 位","hvc1.2.4.L120.B0"],["AV1","av01.0.08M.08"]]) {
+    const cfg = {codec,hardwareAcceleration:"prefer-hardware"};
+    const dec = await codecSupport(globalThis.VideoDecoder,{...cfg,codedWidth:1920,codedHeight:1080});
+    const enc = await codecSupport(globalThis.VideoEncoder,{...cfg,width:1920,height:1080,bitrate:6000000,framerate:30});
+    lines.push(name+"  "+dec+" / "+enc);
+  }
+  for (const [name,codec] of [["AAC","mp4a.40.2"],["Opus","opus"],["FLAC","flac"],["MP3","mp3"]]) {
+    const cfg = {codec,sampleRate:48000,numberOfChannels:2};
+    const dec = await codecSupport(globalThis.AudioDecoder,cfg);
+    const enc = await codecSupport(globalThis.AudioEncoder,{...cfg,bitrate:128000});
+    lines.push(name+"  "+dec+" / "+enc);
+  }
+  el("codecSupport").style.whiteSpace="pre-line";
+  el("codecSupport").textContent=lines.join("\n");
+});
 let current = null, saved = null, savedName = "", url = "";
 function status(message) { el("status").textContent = message; el("progress").removeAttribute("value"); }
 function clearResult() {

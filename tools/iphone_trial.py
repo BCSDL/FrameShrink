@@ -24,16 +24,16 @@ if __package__ in (None, ""):
 from tools.artifact_cleanup import scratch
 
 
-VERSIONS = {208: "0.2.8", 209: "0.2.9", 210: "0.2.10"}
-CURRENT = 210
+VERSIONS = {208: "0.2.8", 209: "0.2.9", 210: "0.2.10", 211: "0.2.11"}
+CURRENT = 211
 
 
 def root_for(build):
     if build not in VERSIONS:
         raise ValueError("未知的帧度测试版本")
-    # 210 keeps the 209 fixed-fixture protocol. Its standalone HDR trial
+    # 210 and 211 keep the 209 fixed-fixture protocol. The standalone HDR trial
     # uses a separate directory and requires an explicit developer launch.
-    return f"/Library/Caches/FrameShrink-Trial-{209 if build == 210 else build}"
+    return f"/Library/Caches/FrameShrink-Trial-{209 if build in (210, 211) else build}"
 
 
 ROOT = root_for(CURRENT)

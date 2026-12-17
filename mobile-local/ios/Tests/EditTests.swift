@@ -4,6 +4,32 @@ import AVFoundation
 
 @MainActor
 final class EditTests: XCTestCase {
+    func testMKVCompressionAndAudioCopy() async throws {
+        let src = try XCTUnwrap(Bundle(for: type(of: self)).url(forResource: "six", withExtension: "mkv"))
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let worker = Exporter()
+        defer { worker.discard() }
+        let limit = Int64(try XCTUnwrap(src.resourceValues(forKeys: [.fileSizeKey]).fileSize)) - 60000
+        await worker.process(src, cap: limit, allowConversion: false)
+        let url = try XCTUnwrap(worker.product?.url, worker.status)
+        XCTAssertEqual(url.pathExtension, "mkv")
+        XCTAssertLessThan(Int64(try XCTUnwrap(url.resourceValues(forKeys: [.fileSizeKey]).fileSize)), limit)
+        XCTAssertEqual(worker.encoding?.frames, 300)
+        for track in 0..<6 {
+            let a = folder.appendingPathComponent("a\(track)")
+            let b = folder.appendingPathComponent("b\(track)")
+            try FileManager.default.createDirectory(at: a, withIntermediateDirectories: false)
+            try FileManager.default.createDirectory(at: b, withIntermediateDirectories: false)
+            try MKVBridge.pcm(src, a, track)
+            try MKVBridge.pcm(url, b, track)
+            let name = "\(track).pcm"
+            XCTAssertTrue(FileManager.default.contentsEqual(atPath: a.appendingPathComponent(name).path,
+                                                            andPath: b.appendingPathComponent(name).path))
+        }
+    }
+
     func testDefaultCompressionPreservesAudioPacketsAndVideoClock() async throws {
         let input = try fixture("strict")
         let model = Exporter()

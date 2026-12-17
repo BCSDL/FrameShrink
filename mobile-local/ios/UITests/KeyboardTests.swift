@@ -21,6 +21,8 @@ final class KeyboardTests: XCTestCase {
         XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 15))
         XCTAssertTrue(done.waitForNonExistence(timeout: 15))
         XCTAssertEqual(limit.value as? String, edited)
-        XCTAssertTrue(app.buttons["开始处理"].exists)
+        let start = app.buttons["开始处理"]
+        if !start.exists { app.swipeUp() }
+        XCTAssertTrue(start.waitForExistence(timeout: 6))
     }
 }

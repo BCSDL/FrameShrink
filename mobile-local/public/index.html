@@ -20,6 +20,10 @@
 <div id="splitOpts" hidden><label for="partMiB">每段大小上限 <small>MiB，可留空</small></label><input id="partMiB" type="number" inputmode="decimal" min="0.001" step="any">
 <label for="partSec">每段时长上限 <small>秒，可留空</small></label><input id="partSec" type="number" inputmode="decimal" min="0.001" step="any">
 <p class="hint">至少填一项。同时填写时按先达到的条件拆分，成品打包为 ZIP。</p></div>
+<details><summary>本机音视频能力</summary>
+<label for="codecMode">处理引擎</label><select id="codecMode"><option value="cpu">CPU 软解软编 · 本地离线引擎</option></select>
+<p class="hint">此编辑器只提供 CPU 处理。原样复制无需解码。硬件压缩请使用对应的原生客户端。</p>
+<p id="codecSupport" class="hint" aria-live="polite">展开后检测浏览器可用的编解码格式。</p></details>
 <div class="actions"><button id="start" type="submit">开始处理</button><button type="button" id="cancel" hidden>取消</button></div></form>
 <section aria-live="polite"><strong id="status">请选择视频</strong><progress id="progress" max="1" hidden></progress><a id="save" hidden>保存成品</a></section>
 <footer>手机离线引擎适合 96 MiB 以内的短片。压缩和无损像素编辑支持 10 分钟、1080p 以内的 H.264 8 位 SDR；MP4 方向标记编辑也可保留 HDR。<br><a class="notices" href="./licenses/THIRD_PARTY.txt">开源组件与许可</a></footer></main><script type="module" src="./app.js"></script></body></html>

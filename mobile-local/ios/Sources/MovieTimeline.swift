@@ -399,6 +399,120 @@ enum MovieTimeline {
         return entries
     }
 
+    // The playable interval is defined in the movie's clock. AVAssetTrack
+    // timeRange can include AAC encoder priming or padding, which changes
+    // between codecs even when the edit list presents identical samples.
+    private struct AudioWindow: Equatable {
+        let clock: UInt64, delay: UInt64, length: UInt64
+    }
+
+    private static func presentation(_ track: Atom, clock: UInt64,
+                                     checkCoverage: Bool) throws -> AudioWindow {
+        let tk = try track.one("tkhd"), w = try tk.width()
+        let total = try tk.data.word(12 + 2*w, w)
+        var length = total, delay: UInt64 = 0, priming: UInt64 = 0
+        if let ed = track.all("edts").first {
+            let list = try ed.one("elst"), width = try list.width(), row = width * 2 + 4
+            let n = try list.rows(row)
+            guard n == 1 || n == 2 else { throw badIndex() }
+            if n == 2 {
+                guard try list.data.word(8 + width, width) == (width == 4 ? UInt64(UInt32.max) : UInt64.max),
+                      try list.data.word(8 + 2*width) == 65536 else { throw badIndex() }
+                delay = try list.data.word(8, width)
+            }
+            let pos = 8 + (n - 1)*row
+            length = try list.data.word(pos, width)
+            priming = try list.data.word(pos + width, width)
+            guard try list.data.word(pos + 2*width) == 65536 else { throw badIndex() }
+        }
+        guard clock > 0, delay < total, total - delay == length else {
+            throw ExportError.message("原音轨起始延迟、时长与编辑列表不一致")
+        }
+        if checkCoverage {
+            let media = try track.one("mdia").one("mdhd"), scale = try media.timescale()
+            let stts = try table(track).one("stts")
+            var ticks: UInt64 = 0
+            for i in 0..<(try stts.rows(8)) {
+                let duration = try times(stts.data.word(8 + 8*i), stts.data.word(12 + 8*i))
+                let (sum, overflow) = ticks.addingReportingOverflow(duration)
+                guard !overflow else { throw badIndex() }
+                ticks = sum
+            }
+            // A track end is rounded up to a whole movie tick. Allow only
+            // this rounding error, never a missing AAC frame.
+            guard ticks > priming, scale > 0,
+                  try times(ticks - priming, clock) > times(length - 1, scale) else {
+                throw ExportError.message("AAC 去除预延迟后不足以覆盖原音轨时长（\(ticks) − \(priming) / \(scale)，目标 \(length) / \(clock)）")
+            }
+        }
+        return AudioWindow(clock: clock, delay: delay, length: length)
+    }
+
+    static func verifyAudioClock(_ source: URL, _ result: URL, converted: Set<Int32>) throws {
+        func windows(_ url: URL, checkCoverage: Bool) throws -> [Int32: AudioWindow] {
+            let file = try FilmIndex(url), clock = try file.movie.one("mvhd").timescale()
+            var entries = [Int32: AudioWindow]()
+            for track in file.movie.all("trak") {
+                let id = try track.one("tkhd").id()
+                if converted.contains(id) {
+                    entries[id] = try presentation(track, clock: clock, checkCoverage: checkCoverage)
+                }
+            }
+            guard entries.count == converted.count else { throw badIndex() }
+            return entries
+        }
+        guard try windows(source, checkCoverage: false) == windows(result, checkCoverage: true) else {
+            throw ExportError.message("AAC 编辑列表的播放起点或时长改变")
+        }
+    }
+
+    // Isolate one compressed audio track without invoking any decoder. This
+    // lets ExtAudioFile explicitly request the CPU decoder on a dual-codec
+    // device. The original time offset is restored by replaceAudio.
+    static func extractAudio(_ source: URL, id: Int32, output: URL) throws {
+        let file = try FilmIndex(source)
+        let tracks = try file.movie.all("trak").filter { try $0.one("tkhd").id() == id }
+        guard tracks.count == 1, let track = tracks.first,
+              try track.one("mdia").one("hdlr").data.name(8) == "soun" else { throw badIndex() }
+        let chunks = try MediaChunks(track, file: file)
+        let mvhd = try file.movie.one("mvhd"), tk = try track.one("tkhd")
+        let w = try tk.width(), mw = try mvhd.width()
+        var duration = try tk.data.word(12 + 2*w, w)
+        if let ed = track.all("edts").first {
+            let list = try ed.one("elst"), width = try list.width(), stride = 2*width + 4
+            let count = try list.rows(stride)
+            let sentinel = width == 4 ? UInt64(UInt32.max) : UInt64.max
+            if count == 2 {
+                guard try list.data.word(8 + width, width) == sentinel else { throw badIndex() }
+                duration = try list.data.word(8 + stride, width)
+                list.data.removeSubrange(8..<(8 + stride))
+                try list.data.put(1, at: 4)
+            } else if count != 1 { throw badIndex() }
+        }
+        try tk.data.put(duration, at: 12 + 2*w, width: w)
+        try mvhd.data.put(duration, at: 8 + 2*mw, width: mw)
+        track.children?.removeAll { $0.kind == "tref" }
+        file.movie.children = [mvhd, track]
+        var header = Data(repeating: 0, count: 40)
+        try header.put(24, at: 0)
+        header.replaceSubrange(4..<12, with: "ftypM4A ".utf8)
+        header.replaceSubrange(16..<24, with: "M4A isom".utf8)
+        try header.put(1, at: 24)
+        header.replaceSubrange(28..<32, with: "mdat".utf8)
+        try header.put(16 + chunks.bytes, at: 32, width: 8)
+        try chunks.relocate(to: UInt64(header.count))
+        try header.write(to: output, options: .withoutOverwriting)
+        let src = try FileHandle(forReadingFrom: source)
+        defer { try? src.close() }
+        let out = try FileHandle(forWritingTo: output)
+        defer { try? out.close() }
+        _ = try out.seekToEnd()
+        var reader = ChunkReader(src, size: file.size)
+        try reader.copy(chunks.ranges, into: out)
+        try out.write(contentsOf: file.movie.encoded())
+        try out.synchronize()
+    }
+
     // The video will be encoded in a separate pass. Compact the intermediate
     // movie so discarded PCM does not consume the next pass's byte budget.
     static func replaceMovieAudio(_ source: URL, output: URL, replacements: [Int32: URL],

@@ -8,12 +8,14 @@ from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import subprocess
-from tempfile import TemporaryDirectory
+import sys
 from threading import Thread
 
 from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from tools.artifact_cleanup import scratch
 
 class Static(SimpleHTTPRequestHandler):
     def do_GET(self):
@@ -44,6 +46,11 @@ def verify(browser, http, source, target, fixtures):
     http.online = False
     page.reload()
     assert page.title() == "帧度 · 本地视频处理"
+    assert page.locator("#codecMode").input_value() == "cpu"
+    page.locator("#codecMode").evaluate("e => e.closest('details').open = true")
+    page.wait_for_function("document.querySelector('#codecSupport').textContent.includes('AAC')")
+    assert "HEVC" in page.locator("#codecSupport").inner_text()
+    page.locator("#codecMode").evaluate("e => e.closest('details').open = false")
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     page.set_input_files("#source", source)
     page.fill("#cap", "0.22")
@@ -120,7 +127,7 @@ def run_edit(page, mode, file, dest, **values):
     page.select_option("#mode", mode)
     page.set_input_files("#source", file)
     if mode in {"speed","combined"}:
-        page.locator("details").evaluate("(el) => el.open = true")
+        page.locator("#speedOpts details").evaluate("(el) => el.open = true")
         page.fill("#speed", values["speed"])
         page.fill("#fps", values.get("fps", ""))
         page.locator("#pitch").set_checked(values.get("pitch", False))
@@ -244,7 +251,7 @@ def main():
     directory = ROOT / "dist/mobile-local"
     if not (directory / "sw.js").exists():
         parser.error("Build mobile-local with npm ci and npm run build first")
-    with ThreadingHTTPServer(("127.0.0.1", 0), partial(Static, directory=directory)) as http, TemporaryDirectory() as tmp:
+    with ThreadingHTTPServer(("127.0.0.1", 0), partial(Static, directory=directory)) as http, scratch("browser") as tmp:
         Thread(target=http.serve_forever, daemon=True).start()
         source = Path(tmp) / "input.mp4"
         ff("-f","lavfi","-i","testsrc2=size=320x180:rate=24","-f","lavfi","-i","sine=r=48000","-t","6",

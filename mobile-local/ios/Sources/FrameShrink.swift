@@ -177,7 +177,7 @@ final class Exporter: ObservableObject {
                                                            policy: audio, cpu: cpu, progress: progress)
                         }
                         let working = try await AudioStrategy.prepareMovie(source: original, folder: dir, cap: cap,
-                                                                          policy: audio, allowSystemAudio: !cpu || CodecSupport.softwareAACOnly)
+                                                                          policy: audio, allowSystemAudio: !cpu)
                         defer { if working != original { try? FileManager.default.removeItem(at: working) } }
                         let result = try await VideoCompression.run(working, output: destination,
                                                                      cap: cap, cpu: cpu, progress: progress)
