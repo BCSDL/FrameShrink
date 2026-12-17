@@ -148,9 +148,54 @@ async def reclaim(files, plan, data, size):
         await files.rm_single(ROOT)
 
 
+async def stage(files, source, plan, resume):
+    """Publish the plan last. A partial transfer must never expose a runnable job."""
+    exists = await files.exists(ROOT)
+    if exists and not resume:
+        raise ValueError("已有测试，使用 --resume 继续读取")
+    names = set(await files.listdir(ROOT)) if exists else set()
+    if "plan.json" in names:
+        current = json.loads(await files.get_file_contents(ROOT + "/plan.json"))
+        if plan and plan != current:
+            raise ValueError("已传样片与本机不一致，保留原任务")
+        return current
+    if not source or not plan:
+        raise ValueError("尚未传完样片，请指定相同的 --sample 和 --mib 并加 --resume")
+    if names - {"input.part", "input.mkv", "plan.part"} or {"input.part", "input.mkv"} <= names:
+        raise ValueError("设备目录内容异常，保留原任务")
+    if not exists:
+        await files.makedirs(ROOT)
+    part = ROOT + "/input.part"
+    final = ROOT + "/input.mkv"
+    if "input.mkv" in names:
+        stat = await files.stat(final)
+        if stat["st_ifmt"] != "S_IFREG" or int(stat["st_size"]) != plan["bytes"]:
+            raise ValueError("手机样片大小不匹配")
+        # Read the full prefix. The existing file is exactly as long as the local one.
+        await trial._resume_part(files, final, source)
+    else:
+        if "input.part" in names:
+            await trial._resume_part(files, part, source)
+        else:
+            await files.push(str(source), part, progress_bar=False)
+        if int((await files.stat(part))["st_size"]) != plan["bytes"]:
+            raise ValueError("手机样片传输不完整")
+        await files.rename(part, final)
+    manifest = json.dumps(plan).encode()
+    pending = ROOT + "/plan.part"
+    if "plan.part" in names:
+        stat = await files.stat(pending)
+        if (stat["st_ifmt"] != "S_IFREG" or int(stat["st_size"]) > len(manifest)
+                or not manifest.startswith(await files.get_file_contents(pending))):
+            raise ValueError("未传完的测试计划与本机不匹配")
+    await files.set_file_contents(pending, manifest)
+    await files.rename(pending, ROOT + "/plan.json")
+    return plan
+
+
 async def run(work, args):
-    source = args.sample
-    if not args.resume:
+    source, plan = args.sample, None
+    if args.video or source:
         if args.video:
             source = fixture(work, args.video, args.audio)
         inventory(source)
@@ -158,17 +203,7 @@ async def run(work, args):
         if not 0 < plan["cap"] < plan["bytes"]:
             raise ValueError("上限必须为正且小于原片大小")
     async with trial.connect(BUILD, wifi=args.wifi) as files:
-        if args.resume:
-            plan = json.loads(await files.get_file_contents(ROOT + "/plan.json"))
-        else:
-            if await files.exists(ROOT):
-                raise ValueError("已有测试，使用 --resume 继续读取")
-            await files.makedirs(ROOT)
-            await files.push(str(source), ROOT + "/input.mkv", progress_bar=False)
-            if int((await files.stat(ROOT + "/input.mkv"))["st_size"]) != plan["bytes"]:
-                raise ValueError("手机样片传输不完整")
-            await files.set_file_contents(ROOT + "/plan.part", json.dumps(plan).encode())
-            await files.rename(ROOT + "/plan.part", ROOT + "/plan.json")
+        plan = await stage(files, source, plan, args.resume)
         print("请打开帧度，点「开始 OBS 六轨锁屏测试」，有进度后锁屏。", flush=True)
         async with asyncio.timeout(1200):
             while True:
@@ -208,14 +243,16 @@ async def run(work, args):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--resume", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    parser.add_argument("--resume", action="store_true")
     mode.add_argument("--video", type=Path)
     mode.add_argument("--sample", type=Path)
     parser.add_argument("--audio", type=Path)
     parser.add_argument("--wifi", action="store_true")
     parser.add_argument("--mib", type=int, default=1216)
     options = parser.parse_args()
+    if not (options.video or options.sample or options.resume):
+        parser.error("请指定 --sample、--video 或 --resume")
     if bool(options.video) != bool(options.audio):
         parser.error("--video 与 --audio 必须一起使用")
     with scratch("iphone-obs") as folder:

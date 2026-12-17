@@ -408,7 +408,7 @@ async def reclaim(files, report, data):
 async def _resume_part(files, part, clip):
     info = await files.stat(part)
     remaining = int(info["st_size"])
-    if info["st_ifmt"] != "S_IFREG" or not 0 <= remaining <= SIZE:
+    if info["st_ifmt"] != "S_IFREG" or not 0 <= remaining <= clip.stat().st_size:
         raise ValueError("未完成的样片文件异常，已保留现场")
     # Read back the existing prefix before continuing at the same offset.
     handle = await files.fopen(part, "r+")

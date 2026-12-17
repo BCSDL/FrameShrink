@@ -196,6 +196,30 @@ def test_obs_needs_active_encoded_progress_during_uninterrupted_lock():
         evidence([*rows[:-1], dict(rows[-1], bytes=plan["cap"])], plan)
 
 
+def test_obs_upload_is_resumable_and_never_restarts_a_running_export(tmp_path):
+    from tools.iphone_obs_trial import ROOT, stage
+    clip = tmp_path / "input.mkv"
+    clip.write_bytes(b"abcdef")
+    plan = dict(cap=5, bytes=6, sha256=hashlib.sha256(clip.read_bytes()).hexdigest())
+    files = SimpleNamespace(
+        exists=AsyncMock(return_value=True), listdir=AsyncMock(return_value=["input.part"]),
+        stat=AsyncMock(side_effect=[{"st_ifmt": "S_IFREG", "st_size": n} for n in (3, 3, 6)]),
+        fopen=AsyncMock(return_value=8), fread=AsyncMock(return_value=b"xyz"),
+        fwrite=AsyncMock(), fclose=AsyncMock(), rename=AsyncMock(), set_file_contents=AsyncMock(),
+        get_file_contents=AsyncMock(return_value=json.dumps(plan).encode()))
+    with pytest.raises(ValueError):
+        asyncio.run(stage(files, clip, plan, True))
+    files.fwrite.assert_not_called()
+    files.set_file_contents.assert_not_called()
+    files.fread.return_value = b"abc"
+    assert asyncio.run(stage(files, clip, plan, True)) == plan
+    files.fwrite.assert_awaited_once_with(8, b"def")
+    assert [call.args[1] for call in files.rename.await_args_list] == [ROOT + "/input.mkv", ROOT + "/plan.json"]
+    files.listdir.return_value = ["input.mkv", "plan.json", "events.jsonl"]
+    assert asyncio.run(stage(files, None, None, True)) == plan
+    assert files.rename.await_count == 2
+
+
 def test_obs_reclaim_rejects_changed_inputs_and_stray_files():
     from tools.iphone_obs_trial import ROOT, reclaim
     plan = {"cap": 7, "sha256": "a" * 64, "bytes": 10}
