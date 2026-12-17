@@ -27,4 +27,5 @@ jobs:
       - name: Build pinned private HEVC libraries
         run: |
           command -v pkg-config || brew install pkgconf
+          python3 -m pip install --only-binary=:all: cmake==3.31.6
           python3 -B mobile-local/ios/native_engine.py --sdk "${{ matrix.sdk }}"
