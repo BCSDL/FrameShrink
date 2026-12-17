@@ -1,0 +1,222 @@
+"""Private OBS HDR10 acceptance test over paired Wi-Fi or USB. No signing or mounting.
+
+Run with --sample clip.mkv or --video full-range-pq.mp4 --audio six-pcm.mkv.
+Once staged, tap the OBS test in FrameShrink, wait for progress and lock the device.
+If disconnected, --resume uses the device's verified input; no local media is kept.
+"""
+import argparse
+import asyncio
+from fractions import Fraction
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from tools import iphone_trial as trial
+from tools.artifact_cleanup import scratch
+
+
+ROOT = "/Library/Caches/FrameShrink-OBS-211"
+BUILD = 211
+
+
+def fixture(work, video, audio):
+    """Use the first two minutes of a full-range BT.2020 PQ clip and six OBS tracks."""
+    output = work / "input.mkv"
+    src = streams(video)["streams"]
+    first = next(s for s in src if s["codec_type"] == "video")
+    if [first.get(k) for k in ("color_range", "color_transfer", "color_primaries")] != ["pc", "smpte2084", "bt2020"]:
+        raise ValueError("合成样片需要全范围 BT.2020 PQ 素材")
+    command = [
+        "ffmpeg", "-hide_banner", "-nostdin", "-loglevel", "error", "-n", "-i", video, "-i", audio,
+        "-t", "120", "-map", "0:v:0", "-map", "1:a", "-map_metadata", "-1", "-map_chapters", "-1",
+        "-vf", "scale=2560:1600:in_range=full:out_range=limited,format=yuv420p10le",
+        "-color_range", "tv", "-colorspace", "bt2020nc", "-color_primaries", "bt2020", "-color_trc", "smpte2084",
+        "-c:v", "libx265", "-preset", "ultrafast", "-x265-params",
+        "pools=12:log-level=error:hdr10=1:repeat-headers=0:master-display=G(13250,34500)B(7500,3000)"
+        "R(34000,16000)WP(15635,16450)L(10000000,1):max-cll=1000,400:keyint=120:bframes=3:bitrate=26000",
+        "-c:a", "copy",
+    ]
+    for n in range(6):
+        command.extend([f"-metadata:s:a:{n}", f"title=Track{n + 1}"])
+    subprocess.run(command + ["-disposition:a:0", "default", "-metadata", "title=FrameShrink-OBS-HDR10", output],
+                   check=True)
+    return output
+
+
+def streams(path):
+    return json.loads(subprocess.check_output([
+        "ffprobe", "-v", "error", "-show_format", "-show_streams", "-of", "json", path
+    ], timeout=90))
+
+
+def inventory(path):
+    info = streams(path)
+    video, *tracks = info["streams"]
+    if ("matroska" not in info["format"]["format_name"] or len(tracks) != 6
+            or any(s.get("codec_name") != "pcm_f32le" or s.get("bits_per_sample") != 32 for s in tracks)
+            or [video.get(k) for k in ("codec_name", "profile", "color_transfer", "color_primaries", "color_space")]
+            != ["hevc", "Main 10", "smpte2084", "bt2020", "bt2020nc"]):
+        raise ValueError("需要单条 HEVC Main 10、BT.2020 PQ 视频和六条 32 位浮点 PCM 的 MKV")
+    duration = float(info["format"]["duration"])
+    if not 0 < duration <= 600:
+        raise ValueError("请使用 10 分钟以内的验收样片")
+    return duration, video, tracks
+
+
+def inspect(path):
+    duration, video, tracks = inventory(path)
+    static = []
+    for offset in [0, duration / 4, duration / 2, duration * .75, max(0, duration - 1)]:
+        values = trial._probe_hdr10(path, round(offset, 6))
+        if set(values) != {"mastering_display", "content_light"}:
+            raise ValueError(f"{offset:g} 秒附近缺少 HDR10 静态元数据")
+        static.append(values)
+
+    def describe(s, keys):
+        result = {key: s.get(key) for key in keys}
+        result.update({name: s.get("tags", {}).get(name) for name in ("title", "language")})
+        return result
+
+    picture = describe(video, trial.VIDEO)
+    picture["presentation_sha256"] = trial._presentation_digest(path, Fraction(video["time_base"]))
+    picture["decoded_frames"] = trial._full_decode(path, all_audio=True)
+    audio = []
+    for i, stream in enumerate(tracks):
+        record = describe(stream, trial.AUDIO)
+        record["packets"] = trial._audio_packets(path, Fraction(stream["time_base"]), i)
+        audio.append(record)
+    return {"video": picture, "audio": audio, "hdr10": static}
+
+
+def audit_pair(source, output, cap):
+    a, b = inspect(source), inspect(output)
+    size = output.stat().st_size
+    checks = {"size": 0 < size < cap, "video": a["video"] == b["video"], "hdr10": a["hdr10"] == b["hdr10"]}
+    for i, (before, after) in enumerate(zip(a["audio"], b["audio"]), 1):
+        checks[f"audio_{i}"] = before == after
+    return {"source": a, "output": b, "bytes": size, "cap": cap, "checks": checks, "strict_match": all(checks.values())}
+
+
+def digest(path):
+    with path.open("rb") as data:
+        return hashlib.file_digest(data, "sha256").hexdigest()
+
+
+def evidence(rows, plan):
+    verified, = [r for r in rows if r["event"] == "verified"]
+    if any(verified.get(k) != plan[k] for k in ("bytes", "cap", "sha256")):
+        raise ValueError("设备样片校验不匹配")
+    lock = [r for r in rows if r["phase"] == "lock"]
+    end, = [r for r in lock if r["event"] == "completed"]
+    if not 0 < end["bytes"] < plan["cap"] or end["elapsed"] <= 0:
+        raise ValueError("设备报告的大小或耗时异常")
+    stats = {key: trial._evidence(lock, end, key) for key in ("background", "protectedUnavailable")}
+    # Do not accept a foreground completion or an intervening return to the foreground.
+    observed = [row for row in lock if row["event"] in ("progress", "completed")]
+    first = next((i for i, r in enumerate(observed) if r["protectedUnavailable"]), len(observed))
+    tail = observed[first:]
+    # The progress bar also moves during remux. Only new encoded frames
+    # within one attempt prove that encoding continued while locked.
+    encoding = [dict(r, progress=r["frames"]) for r in tail
+                if r["event"] == "progress" and r.get("frames", 0) > 0]
+    stats["frame_evidence"] = trial._evidence(encoding, end, "protectedUnavailable")
+    stats["locked_to_finish"] = bool(tail and all(r["background"] and r["protectedUnavailable"] for r in tail)
+                                     and stats["frame_evidence"]["progress_increased"])
+    stats["export"] = end
+    return stats
+
+
+async def reclaim(files, plan, data, size):
+    expected = {"input.mkv": plan["bytes"], "plan.json": None, "events.jsonl": len(data)}
+    if size:
+        expected["lock.mkv"] = size
+    if (set(await files.listdir(ROOT)) != set(expected)
+            or json.loads(await files.get_file_contents(ROOT + "/plan.json")) != plan
+            or await files.get_file_contents(ROOT + "/events.jsonl") != data):
+        raise ValueError("设备记录已变化，保留测试目录")
+    for name, length in expected.items():
+        st = await files.stat(ROOT + "/" + name)
+        if st["st_ifmt"] != "S_IFREG" or (length is not None and int(st["st_size"]) != length):
+            raise ValueError("设备测试文件不符，暂不删除")
+    for name in expected:
+        await files.rm_single(ROOT + "/" + name)
+    if not await files.listdir(ROOT):
+        await files.rm_single(ROOT)
+
+
+async def run(work, args):
+    source = args.sample
+    if not args.resume:
+        if args.video:
+            source = fixture(work, args.video, args.audio)
+        inventory(source)
+        plan = {"sha256": digest(source), "bytes": source.stat().st_size, "cap": args.mib * 1048576}
+        if not 0 < plan["cap"] < plan["bytes"]:
+            raise ValueError("上限必须为正且小于原片大小")
+    async with trial.connect(BUILD, wifi=args.wifi) as files:
+        if args.resume:
+            plan = json.loads(await files.get_file_contents(ROOT + "/plan.json"))
+        else:
+            if await files.exists(ROOT):
+                raise ValueError("已有测试，使用 --resume 继续读取")
+            await files.makedirs(ROOT)
+            await files.push(str(source), ROOT + "/input.mkv", progress_bar=False)
+            if int((await files.stat(ROOT + "/input.mkv"))["st_size"]) != plan["bytes"]:
+                raise ValueError("手机样片传输不完整")
+            await files.set_file_contents(ROOT + "/plan.part", json.dumps(plan).encode())
+            await files.rename(ROOT + "/plan.part", ROOT + "/plan.json")
+        print("请打开帧度，点「开始 OBS 六轨锁屏测试」，有进度后锁屏。", flush=True)
+        async with asyncio.timeout(1200):
+            while True:
+                if await files.exists(ROOT + "/events.jsonl"):
+                    data = await files.get_file_contents(ROOT + "/events.jsonl")
+                    rows = [json.loads(row) for row in data.split(b"\n")[:-1]]
+                    if rows and rows[-1]["event"] in ("finished", "stopped", "completed"):
+                        break
+                await asyncio.sleep(2)
+        if rows[-1]["event"] == "stopped":
+            await reclaim(files, plan, data, None)
+            raise ValueError(rows[-1]["error"])
+        stats = evidence(rows, plan)
+        if source is None:
+            source = work / "input.mkv"
+            await files.pull(ROOT + "/input.mkv", str(source), progress_bar=False)
+        if digest(source) != plan["sha256"]:
+            raise ValueError("本地参考样片校验失败")
+        output = work / "lock.mkv"
+        await files.pull(ROOT + "/lock.mkv", str(output), progress_bar=False)
+        if output.stat().st_size != stats["export"]["bytes"]:
+            raise ValueError("成品传输不完整")
+        # The process can be suspended just after 'completed' but before 'finished'.
+        latest = await files.get_file_contents(ROOT + "/events.jsonl")
+        if latest != data and latest.startswith(data) and latest[len(data):].count(b"\n") == 1:
+            extra = json.loads(latest[len(data):])
+            if extra.get("event") == "finished" and extra.get("phase") == "done":
+                data = latest
+        await reclaim(files, plan, data, output.stat().st_size)
+    report = audit_pair(source, output, plan["cap"])
+    end = stats["export"]
+    passed = (report["strict_match"] and stats["locked_to_finish"] and end.get("hardware") is True
+              and end.get("codedFrames") == report["output"]["video"]["decoded_frames"])
+    print(json.dumps({"passed": passed, "device": stats, "media": report}, ensure_ascii=False, indent=2))
+    return passed
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--resume", action="store_true")
+    mode.add_argument("--video", type=Path)
+    mode.add_argument("--sample", type=Path)
+    parser.add_argument("--audio", type=Path)
+    parser.add_argument("--wifi", action="store_true")
+    parser.add_argument("--mib", type=int, default=1216)
+    options = parser.parse_args()
+    if bool(options.video) != bool(options.audio):
+        parser.error("--video 与 --audio 必须一起使用")
+    with scratch("iphone-obs") as folder:
+        raise SystemExit(0 if asyncio.run(run(folder, options)) else 1)

@@ -67,6 +67,37 @@ $py = "$env:LOCALAPPDATA\Programs\Sidelight-CLI\device-tools\Scripts\python.exe"
 .\用Sidelight安装帧度.bat --local-only --signed-bundle org.frameshrink.mobile.XXXXXXXXXX
 ```
 
+## 0.2.11 测试分支
+
+指定大小压缩新增 MKV 输入和原封装输出，面向单视频轨的 H.264 或 HEVC 录屏。变速和显示方向仍使用各自原有的封装范围。设备支持某个编解码器不保证能处理任意位深、声道数、分辨率或封装组合。
+
+「编解码」中可查看本机音视频能力。视频编码列表按 1080p 探测，实际导出还要用原片规格创建会话。缺少所需硬件时可手动打开一个「强制 CPU 软解软编」开关。它会约束本次需要转码的视频和音频。系统没有对应软件编解码器、无法确认所选路径或者无法保留原规格时，应用会停止并说明原因。原样复制的音轨无需解码。高级菜单的系统兼容导出由系统自行选择组件，强制 CPU 时禁用。
+
+新建指定大小任务默认原样复制所有音轨。若目标无法容纳原音轨，请提高上限，也可以进入「高级 · 音频与兼容性」另选策略。
+
+| 策略 | 处理方式 |
+| --- | --- |
+| 自动判断 | 音频占扣除封装开销后可用空间的 35% 及以下时复制，达到 60% 时单轨应急，其余按比例分配。 |
+| 单轨应急 | 保留默认轨，未设默认轨则保留第一轨。超过预算时再尝试 AAC。其他音轨会被删除。 |
+| 保持原音频体积占比 | 保留全部音轨，按原片音频占比分配空间并核对成品。 |
+
+MKV 降码率目前限单声道或立体声 32 位浮点 PCM 转 AAC。录制了六条八声道浮点 PCM 时请保留默认复制。测试分支的 MKV 真机锁屏表现尚未确认。下文 0.2.10 的 MP4 实测数据仅适用于旧版测试配置。
+
+### 六轨 OBS 验收
+
+在已配对的单台设备上安装对应的 211 测试构建，沿用下文的 Python 环境。样片需包含一条 HEVC Main 10 BT.2020 PQ 视频、两类 HDR10 静态元数据和六条 32 位浮点 PCM。只在本机和已配对设备之间传输。直接使用已有 MKV，或用全范围 BT.2020 PQ 视频及含六轨音频的 OBS 录屏生成 120 秒样片。
+
+```powershell
+$py = "$env:LOCALAPPDATA\Programs\Sidelight-CLI\device-tools\Scripts\python.exe"
+& $py -B -X utf8 tools/iphone_obs_trial.py --wifi --sample obs.mkv --mib 1216
+# 或者生成测试样片
+& $py -B -X utf8 tools/iphone_obs_trial.py --wifi --video pq.mp4 --audio recording.mkv
+# 猝然断开连接后，若样片和测试计划已传完，可重新读取
+& $py -B -X utf8 tools/iphone_obs_trial.py --wifi --resume
+```
+
+打开帧度，点「开始 OBS 六轨锁屏测试」，等到编码进度开始增长再锁屏。手动启动无需挂载开发者镜像。脚本只接受锁屏后仍有编码进度、结束时受保护数据仍不可读且保持后台的记录。还会核对实际硬编、严格小于大小上限、全片解码、画面时刻、六条音轨的逐包摘要和五处 HDR10 静态信息。手机完成传输并核对目录后回收本次测试文件，电脑只在终端打印摘要。
+
 ## 音频格式与音轨
 
 | 操作 | 0.2.10 iOS 原生版 | 验证范围 |
@@ -77,7 +108,7 @@ $py = "$env:LOCALAPPDATA\Programs\Sidelight-CLI\device-tools\Scripts\python.exe"
 | 变速、压缩并变速 | 支持单声道或立体声 AAC，逐轨重新渲染，默认保留音高，可选变调 | 校验采样率、声道数和时长。声音数据会改变。 |
 | 高级菜单的系统兼容导出 | 编码由系统决定，音轨或元数据可能变化 | 需要保留原音频时请关闭此项。 |
 
-[Mac 封装测试记录](https://github.com/BCSDL/FrameShrink/actions/runs/49930515446/job/153892531447)包含 11 种编码配置和一组六轨样片，核对了音频包内容、时间戳、声道布局、采样率、可用的位深及轨道信息。它不能保证 iOS 能读取或播放每种组合。尤其是 OBS 的 MKV 录屏，原生版目前无法直接处理。MOV 中的六轨测试只验证这种音轨结构。
+[Mac 封装测试记录](https://github.com/BCSDL/FrameShrink/actions/runs/49930515446/job/153892531447)包含 11 种编码配置和一组六轨样片，核对了音频包内容、时间戳、声道布局、采样率、可用的位深及轨道信息。它不能保证 iOS 能读取或播放每种组合。0.2.10 无法直接处理 MKV 录屏。MOV 中的六轨测试只验证这种音轨结构。
 
 ### 与 Windows 桌面版对照
 
@@ -90,11 +121,11 @@ $py = "$env:LOCALAPPDATA\Programs\Sidelight-CLI\device-tools\Scripts\python.exe"
 | MOV | PCM 16、24、32 位整数和 32 位浮点，ALAC，均为立体声 | 4,263,560 / 4,268,409 |
 | MP4 | AAC、ALAC 立体声，AC-3、E-AC-3 5.1 | 893,026 / 905,580 |
 
-桌面版指定大小时，自动模式按扣除封装等开销后的可用空间计算。原音频占比不超过 35% 时复制，达到 60% 时优先保留默认音轨并按需降码率，中间区间按原片音频占比分配预算。需要保留全部录音分轨时，请明确选择原样复制并留够空间。iOS 的原格式压缩没有自动删轨或降音频码率的策略。
+桌面版指定大小时也可选择自动音频策略。需要保留全部录音分轨时，请选择原样复制并留够空间。iOS 0.2.10 的原格式压缩只提供原样复制。
 
 ## 真机对照测试
 
-使用已配对的单台设备和 Python 3.11 以上版本，需要 pymobiledevice3 11.77.5、FFmpeg 和 ffprobe。脚本校验 180 秒、1080p60 样片的大小及 SHA-256。自动生成样片需要与原测试一致的 FFmpeg 7.1.1 和 NVENC 环境，也可用 `--sample` 指定相同的原片。默认构建号 210，旧版加 `--build 208` 或 `--build 209`。USB 连接时去掉 `--wifi`。
+使用已配对的单台设备和 Python 3.11 以上版本，需要 pymobiledevice3 11.77.5、FFmpeg 和 ffprobe。脚本校验 180 秒、1080p60 样片的大小及 SHA-256。自动生成样片需要与原测试一致的 FFmpeg 7.1.1 和 NVENC 环境，也可用 `--sample` 指定相同的原片。默认构建号 211，旧版加 `--build 208`、`--build 209` 或 `--build 210`。USB 连接时去掉 `--wifi`。
 
 ```powershell
 $py = "$env:LOCALAPPDATA\Programs\Sidelight-CLI\device-tools\Scripts\python.exe"

@@ -13,7 +13,7 @@ from .media import MediaInfo, finite_number
 class Settings:
     mode: str = "size"
     target_bytes: int = 100_000_000
-    audio_policy: str = "auto"
+    audio_policy: str = "copy"
     process_audio: bool = False
     encoder: str = "auto"
     resource_percent: int = 100
@@ -322,7 +322,7 @@ def build_plan(info: MediaInfo, settings: Settings) -> Plan:
     plan.notes.append("默认保留分辨率、帧时间戳、像素格式、色彩标记、音轨属性、字幕、章节和附件；输出后验证。")
     if settings.mode == "quality":
         for stream in info.audios:
-            if settings.process_audio and settings.audio_policy != "copy":
+            if settings.process_audio:
                 size = info.stream_bytes(stream)
                 if size is not None:
                     # Quality mode never discards tracks to chase a non-existent size target.

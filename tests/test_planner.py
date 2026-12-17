@@ -31,7 +31,7 @@ class PlannerTests(unittest.TestCase):
         info = media((6_000_000, 6_000_000))
         info.audios[0]["disposition"]["default"] = False
         info.audios[1]["disposition"]["default"] = True
-        plan = build_plan(info, Settings(target_bytes=5_000_000))
+        plan = build_plan(info, Settings(target_bytes=5_000_000, audio_policy="auto"))
         self.assertFalse(plan.errors)
         self.assertEqual(plan.audio_actions[0]["codec"], "drop")
         self.assertNotEqual(plan.audio_actions[1]["codec"], "drop")
@@ -51,6 +51,18 @@ class PlannerTests(unittest.TestCase):
         plan = build_plan(media(), Settings(target_bytes=500_000, audio_policy="copy"))
         self.assertTrue(plan.errors)
         self.assertEqual(plan.audio_actions[0]["codec"], "copy")
+
+    def test_six_tracks_default_to_copy_even_if_they_do_not_fit(self):
+        info = media((2_000_000,) * 6, audio_codec="pcm_f32le")
+        plan = build_plan(info, Settings(target_bytes=5_000_000))
+        self.assertTrue(plan.errors)
+        self.assertEqual([a["codec"] for a in plan.audio_actions], ["copy"] * 6)
+
+    def test_quality_audio_opt_in_is_independent_of_size_policy(self):
+        info = media((10_000_000,), audio_codec="pcm_f32le")
+        plan = build_plan(info, Settings(mode="quality", process_audio=True))
+        self.assertFalse(plan.errors)
+        self.assertNotIn(plan.audio_actions[0]["codec"], ("copy", "drop"))
 
     def test_quality_ignores_size_and_copies_audio(self):
         plan = build_plan(media(), Settings(mode="quality", target_bytes=1))

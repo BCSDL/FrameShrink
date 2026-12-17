@@ -88,6 +88,33 @@ final class AudioStrategyTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: unused.path))
     }
 
+    func testMKVEmergencyKeepsOneAACTrackAtOriginalRate() async throws {
+        let clip = try XCTUnwrap(Bundle(for: type(of: self)).url(forResource: "six", withExtension: "mkv"))
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let output = folder.appendingPathComponent("single.mkv")
+        let limit: Int64 = 1_200_000
+        let result = try await MKVBridge.run(clip, output: output, cap: limit, policy: .emergency,
+                                             cpu: true) { _, _, _ in }
+        XCTAssertEqual(result.frames, 300)
+        let bytes = try XCTUnwrap(output.resourceValues(forKeys: [.fileSizeKey]).fileSize)
+        XCTAssertLessThan(Int64(bytes), limit)
+        try MKVBridge.extract(output, folder: folder)
+        let info = try String(contentsOf: folder.appendingPathComponent("info.txt"), encoding: .utf8)
+        let rows = info.split(whereSeparator: \.isNewline).map { $0.split(separator: " ").compactMap { Int64($0) } }
+        XCTAssertEqual(rows.count, 2)
+        let head = try XCTUnwrap(rows.first), track = try XCTUnwrap(rows.last)
+        XCTAssertEqual(head.last, 1)
+        XCTAssertEqual(Array(track.suffix(4)), [48000,2,1,0])
+        let audio = try XCTUnwrap(track.dropFirst().first)
+        XCTAssertGreaterThan(audio, 0)
+        XCTAssertLessThanOrEqual(audio, limit * 15 / 100)
+        let container = try Data(contentsOf: output)
+        XCTAssertNotNil(container.range(of: Data("A_AAC".utf8)))
+        XCTAssertNil(container.range(of: Data("A_PCM/FLOAT/IEEE".utf8)))
+    }
+
     func testCPUAudioAndCompressedTrackExtraction() async throws {
         let clip = try XCTUnwrap(Bundle(for: type(of: self)).url(forResource: "strict", withExtension: "mp4"))
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -104,6 +131,15 @@ final class AudioStrategyTests: XCTestCase {
         }
         XCTAssertGreaterThanOrEqual(frames, 240_000)
         XCTAssertLessThan(frames, 240_000 + 2048)
+        let window = try MovieTimeline.decodedAACWindow(isolated, samples: Int64(frames), rate: 48000)
+        XCTAssertEqual(window.count, 240_000)
+        let untrimmed = try MovieTimeline.decodedAACWindow(isolated, samples: 241_664, rate: 48000)
+        XCTAssertEqual(untrimmed.start, 1024)
+        XCTAssertEqual(untrimmed.count, 240_000)
+        let trimmed = try MovieTimeline.decodedAACWindow(isolated, samples: 240_000, rate: 48000)
+        XCTAssertEqual(trimmed.start, 0)
+        XCTAssertEqual(trimmed.count, 240_000)
+        XCTAssertThrowsError(try MovieTimeline.decodedAACWindow(isolated, samples: 239_999, rate: 48000))
         let result = try await AudioStrategy.prepareMovie(source: clip, folder: folder, cap: 320_000,
                                                          policy: .emergency, allowSystemAudio: false)
         XCTAssertNotEqual(result, clip)

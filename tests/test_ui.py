@@ -17,7 +17,7 @@ def test_advanced_defaults_preserve_specifications():
     settings = dialog.value()
     assert settings.video_codec == "source"
     assert settings.output_container == "source"
-    assert settings.audio_policy == "auto"
+    assert settings.audio_policy == "copy"
     assert settings.preset == "best"
     assert settings.width == settings.height == 0
     assert settings.frame_rate == ""

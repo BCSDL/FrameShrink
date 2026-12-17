@@ -50,15 +50,22 @@ enum SelectedAudioRetime {
               let lane = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) else {
             throw ExportError.message("无法读取已解码的变速音轨")
         }
-        let range = try await input.load(.timeRange)
+        let time = try await input.load(.timeRange)
+        let scale = Int32(rate)
+        let count = CMTimeConvertScale(time.duration, timescale: scale, method: .default)
+        guard count.isNumeric, count.value > 0 else { throw ExportError.message("无法确定解码后的样本数") }
+        let playable = try MovieTimeline.decodedAACWindow(compressed, samples: count.value, rate: rate)
+        let range = CMTimeRange(start: CMTimeAdd(time.start, CMTime(value: playable.start, timescale: scale)),
+                                duration: CMTime(value: playable.count, timescale: scale))
         guard abs(range.duration.seconds - duration.seconds) <= 0.1 else {
-            throw ExportError.message("音频解码后时长不符")
+            throw ExportError.message("音频解码后时长不符（\(range.duration.seconds) / \(duration.seconds) 秒）")
         }
-        let target = CMTime(seconds: duration.seconds / speed, preferredTimescale: Int32(rate))
+        let target = CMTime(seconds: range.duration.seconds / speed, preferredTimescale: scale)
         guard target.isNumeric && target.value > 0 else { throw ExportError.message("无效的变速时长") }
         try lane.insertTimeRange(range, of: input, at: .zero)
         lane.scaleTimeRange(CMTimeRange(start: .zero, duration: range.duration), toDuration: target)
         let reader = try AVAssetReader(asset: composition)
+        reader.timeRange = CMTimeRange(start: .zero, duration: target)
         let mix = AVAssetReaderAudioMixOutput(audioTracks: [lane], audioSettings: [
             AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: rate, AVNumberOfChannelsKey: channels,
             AVLinearPCMBitDepthKey: 32, AVLinearPCMIsFloatKey: true, AVLinearPCMIsBigEndianKey: false,
@@ -69,14 +76,20 @@ enum SelectedAudioRetime {
         reader.add(mix)
         guard reader.startReading() else { throw reader.error ?? ExportError.message("无法开始音频变速") }
         defer { if reader.status == .reading { reader.cancelReading() } }
+        var written: Int64 = 0
         try AudioStrategy.encodeAAC(output, rate: rate, channels: channels,
                                     bitrate: min(128000 * channels, rate * channels * 3), hardware: !cpu) {
+            guard written < target.value else { return nil }
             while let sample = mix.copyNextSampleBuffer() {
                 try Task.checkCancellation()
-                if sample.numSamples > 0 { return try AudioStrategy.pcmBlock(sample, rate: rate, channels: channels) }
+                guard sample.numSamples > 0 else { continue }
+                let block = try AudioStrategy.pcmBlock(sample, rate: rate, channels: channels)
+                let used = min(Int64(sample.numSamples), target.value - written)
+                written += used
+                return block.prefix(Int(used) * 4 * channels)
             }
             guard reader.status == .completed else { throw reader.error ?? ExportError.message("音频变速未完成") }
-            return nil
+            throw ExportError.message("音频变速后样本不足（\(written)/\(target.value)，\(speed)×）")
         }
     }
 }

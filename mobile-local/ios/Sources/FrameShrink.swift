@@ -55,11 +55,13 @@ final class Exporter: ObservableObject {
     private(set) var encoding: VideoCompression.Result?
     private(set) var backgroundMode = "idle"
     private(set) var attempt = 0
+    private(set) var processedFrames = 0
     private var continued = false
 
     private func report(_ fraction: Double, _ pass: Int, _ frames: Int) {
         guard busy && !cancelled else { return }
         attempt = pass
+        processedFrames = frames
         if continued { ContinuedExport.shared.update(fraction) }
         let mode = backgroundMode == "continued" ? "可锁屏" : "建议保持前台"
         let label = pass > 1 ? "第 \(pass) 次 · " : ""
@@ -90,6 +92,7 @@ final class Exporter: ObservableObject {
         cancelled = false
         encoding = nil
         attempt = 0
+        processedFrames = 0
         backgroundMode = "foreground"
         continued = false
         discard()

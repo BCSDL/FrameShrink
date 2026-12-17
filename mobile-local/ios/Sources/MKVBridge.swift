@@ -16,6 +16,10 @@ enum MKVBridge {
         try check { fs_pcm(source.path, folder.path, Int32(index), $0, $1) }
     }
 
+    static func extract(_ source: URL, folder: URL) throws {
+        try check { fs_extract(source.path, folder.path, $0, $1) }
+    }
+
     static func run(_ source: URL, output: URL, cap: Int64, policy: AudioPolicy, cpu: Bool,
                     progress: @escaping VideoCompression.Progress) async throws -> VideoCompression.Result {
         let files = FileManager.default
@@ -25,7 +29,7 @@ enum MKVBridge {
         let movie = work.appendingPathComponent("video.mp4")
         let encoded = work.appendingPathComponent("encoded.mp4")
         progress(0, 1, 0)
-        try check { fs_extract(source.path, work.path, $0, $1) }
+        try extract(source, folder: work)
         let retained = try await AudioStrategy.prepareMKV(source: source, folder: work, cap: cap, policy: policy,
                                                           allowSystemAudio: !cpu)
         let table = try MovieTimeline.retainedBytes(movie)

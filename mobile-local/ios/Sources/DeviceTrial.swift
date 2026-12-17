@@ -182,8 +182,10 @@ final class DeviceTrial: ObservableObject {
         }
         worker.onExportProgress = { [weak self] p in
             guard let self else { return }
-            self.message = "\(prefix) · \(Int(p * 100))%"
+            let state = self.worker.backgroundMode == "continued" ? "可锁屏" : "建议保持前台"
+            self.message = "\(prefix) · \(Int(p * 100))% · \(self.worker.processedFrames) 帧 · \(state)"
             self.log("progress", ["progress": p, "attempt": self.worker.attempt,
+                                   "frames": self.worker.processedFrames,
                                    "backgroundMode": self.worker.backgroundMode])
         }
         defer { worker.onExportProgress = nil; worker.discard() }

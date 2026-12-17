@@ -58,7 +58,7 @@ def test_invalid_inventory_does_not_block_copy_jobs():
 
 def test_forced_cpu_does_not_advertise_preflight_or_claim_hardware_audio():
     info = media(audio_sizes=(6_000_000, 6_000_000), audio_codec="pcm_f32le")
-    plan = build_plan(info, Settings(acceleration="cpu", target_bytes=5_000_000))
+    plan = build_plan(info, Settings(acceleration="cpu", audio_policy="auto", target_bytes=5_000_000))
     inventory = {"devices": [{"kind": "nvenc", "index": 0, "usable": True, "encoders": ["h264_nvenc"]}],
                  "encoders": ["h264_nvenc", "libx264", plan.audio_actions[0]["codec"]],
                  "decoders": ["h264", "pcm_f32le"]}

@@ -77,11 +77,11 @@ extension Exporter {
                     try await renderAudio(audio, lane: lane, sourceFormat: sourceFormat,
                                           changePitch: changePitch, to: audioURL)
                 }
-                let rendered = AVURLAsset(url: audioURL)
+                let rendered = AVURLAsset(url: audioURL, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
                 guard let first = try await rendered.loadTracks(withMediaType: .audio).first else { throw mediaError("变速音轨为空") }
                 let renderedRange = try await first.load(.timeRange)
                 guard abs(renderedRange.duration.seconds-range.duration.seconds/rate) < 0.10 else {
-                    throw mediaError("系统导出的音轨时长与所需倍速不符")
+                    throw mediaError("系统导出的音轨时长与所需倍速不符（\(renderedRange.duration.seconds) / \(range.duration.seconds/rate) 秒，\(rate)×，\(explicit ? "指定" : "系统")）")
                 }
                 let actual = try await first.load(.formatDescriptions)
                 guard let desc = actual.first,

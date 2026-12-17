@@ -102,7 +102,7 @@ def test_build_and_hardware_attribution():
     assert trial.root_for(210) == trial.root_for(209)
     assert trial.summary(sample(), build=208)["version"] == "0.2.8"
     with pytest.raises(ValueError):
-        trial.root_for(211)
+        trial.root_for(max(trial.VERSIONS) + 1)
     rows = sample()
     rows[2].update(encoder="H.264", hardware=False, attempts=2, codedFrames=10800)
     rows[-1].update(event="completed", bytes=trial.LIMIT - 1024, hardware=True, attempts=1,
@@ -177,6 +177,44 @@ def test_lock_samples_must_not_span_resume_or_another_attempt():
     rows = sample()
     rows.insert(-2, dict(rows[-3], seconds=5, background=False, protectedUnavailable=False))
     assert not trial.summary(rows)["lock"]["evidence"]["protectedUnavailable"]["progress_increased"]
+
+
+def test_obs_needs_active_encoded_progress_during_uninterrupted_lock():
+    from tools.iphone_obs_trial import evidence
+    rows = sample()
+    plan = {key: rows[0][key] for key in ("cap", "sha256", "bytes")}
+    rows[-3]["frames"], rows[-2]["frames"] = 500, 950
+    rows[-1].update(event="completed", bytes=plan["cap"] - 1)
+    assert evidence(rows, plan)["locked_to_finish"]
+    for key in ("background", "protectedUnavailable"):
+        assert not evidence([*rows[:-1], dict(rows[-1], **{key: False})], plan)["locked_to_finish"]
+    assert not evidence([*rows[:-2], dict(rows[-2], attempt=2), rows[-1]], plan)["locked_to_finish"]
+    assert not evidence([*rows[:-2], dict(rows[-2], frames=500, progress=1.0), rows[-1]], plan)["locked_to_finish"]
+    with pytest.raises(ValueError):
+        evidence(rows, dict(plan, sha256="other"))
+    with pytest.raises(ValueError):
+        evidence([*rows[:-1], dict(rows[-1], bytes=plan["cap"])], plan)
+
+
+def test_obs_reclaim_rejects_changed_inputs_and_stray_files():
+    from tools.iphone_obs_trial import ROOT, reclaim
+    plan = {"cap": 7, "sha256": "a" * 64, "bytes": 10}
+    sizes = {"input.mkv": 10, "lock.mkv": 6, "plan.json": 97, "events.jsonl": 4}
+    files = SimpleNamespace(
+        listdir=AsyncMock(side_effect=lambda _: list(sizes)),
+        get_file_contents=AsyncMock(side_effect=lambda p: json.dumps(plan).encode() if p.endswith("plan.json") else b"test"),
+        stat=AsyncMock(side_effect=lambda p: {"st_ifmt": "S_IFREG", "st_size": sizes[p.split("/")[-1]]}),
+        rm_single=AsyncMock(side_effect=lambda p: sizes.pop(p.split("/")[-1], None)))
+    sizes["private"] = 6
+    with pytest.raises(ValueError):
+        asyncio.run(reclaim(files, plan, b"test", 6))
+    sizes.pop("private")
+    with pytest.raises(ValueError):
+        asyncio.run(reclaim(files, dict(plan, bytes=7), b"test", 6))
+    files.rm_single.assert_not_called()
+    asyncio.run(reclaim(files, plan, b"test", 6))
+    assert files.rm_single.await_args.args == (ROOT,)
+    assert not sizes
 
 
 def test_packet_digests_track_size_pts_duration_priming_and_payload_independently():

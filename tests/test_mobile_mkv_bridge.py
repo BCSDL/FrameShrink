@@ -116,6 +116,10 @@ def test_remux_preserves_timing_and_float_tracks(tmp_path, monkeypatch, bridge, 
     assert all(s["codec_name"] == "pcm_f32le" and s["channels"] == channels for s in tracks)
     if hevc:
         assert hdr("input.mkv") == hdr("video.mp4") == hdr("output.mkv")
+        from tools.iphone_obs_trial import audit_pair
+        result = audit_pair(Path("input.mkv"), Path("output.mkv"), Path("output.mkv").stat().st_size + 1)
+        assert result["strict_match"], result["checks"]
+        assert result["source"]["video"]["decoded_frames"] == 120
     else:
         bridge("pcm")
         assert Path("0.pcm").stat().st_size == 2 * 48000 * 2 * 4

@@ -908,6 +908,34 @@ enum MovieTimeline {
         return try aacPriming(url, lane: sound.movie.one("trak"))
     }
 
+    // A decoded CAF has no edit list. Some AAC decoders apply the M4A's
+    // priming trim, others return complete packets. Account for either once.
+    static func decodedAACWindow(_ url: URL, samples: Int64, rate: Int) throws -> (start: Int64, count: Int64) {
+        let sound = try FilmIndex(url), lane = try sound.movie.one("trak")
+        let clock = try sound.movie.one("mvhd").timescale()
+        let window = try presentation(lane, clock: clock, checkCoverage: false)
+        let header = try lane.one("mdia").one("mdhd"), width = try header.width()
+        let scale = try header.timescale()
+        guard rate > 0, scale == UInt64(rate), window.delay == 0, samples > 0 else { throw badIndex() }
+        let media = try header.data.word(8+2*width,width)
+        let skip = try aacPriming(url, lane: lane)
+        let ticks = try times(window.length, scale)
+        let rounded = ticks / clock + (ticks % clock > (clock-1)/2 ? 1 : 0)
+        guard media > skip, skip <= 8192 else { throw badIndex() }
+        let wanted = min(rounded, media-skip)
+        let decoded = UInt64(samples)
+        guard wanted > 0, decoded >= wanted, decoded - wanted < 8192 else {
+            throw ExportError.message("AAC 解码后样本数不符（\(decoded)，目标 \(wanted)）")
+        }
+        // Full-length media still includes the pre-roll. A shorter decode
+        // has already dropped it; only the terminal packet can be padded.
+        let start = decoded >= media && decoded >= wanted + skip ? skip : 0
+        guard decoded - start - wanted < 2048 else {
+            throw ExportError.message("无法确认 AAC 首尾填充量，请检查音轨时间轴")
+        }
+        return (Int64(start), Int64(wanted))
+    }
+
     private static func aacPriming(_ url: URL, lane: Atom) throws -> UInt64 {
         if let ed = lane.all("edts").first {
             let el = try ed.one("elst"), w = try el.width(), stride = 2*w+4

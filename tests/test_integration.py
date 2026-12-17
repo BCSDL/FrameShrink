@@ -376,7 +376,7 @@ def test_six_audio_tracks_auto_emergency(fixture_dir):
         args += ["-map", "1:a"]
     ffmpeg(args + ["-c:v", "libx264", "-preset", "fast", "-c:a", "pcm_f32le", str(source)])
     info = probe(source)
-    plan = build_plan(info, Settings(encoder="libx264", target_bytes=100000, preset="fast"))
+    plan = build_plan(info, Settings(encoder="libx264", target_bytes=100000, preset="fast", audio_policy="auto"))
     assert not plan.errors, plan.errors
     assert sum(a["codec"] == "drop" for a in plan.audio_actions) == 5
     result = run_job(plan, str(fixture_dir / "six-out.mkv"))
