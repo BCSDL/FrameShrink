@@ -112,12 +112,18 @@ def prepare(work, project, sdk):
 
 def make_fixture(project):
     command = ["ffmpeg", "-n", "-v", "error", "-f", "lavfi", "-i",
-               "testsrc2=size=640x360:rate=30:duration=4", "-f", "lavfi", "-i",
-               "sine=sample_rate=48000:duration=4", "-map", "0:v"]
-    command += ["-map", "1:a"] * 6
+               "testsrc2=size=640x360:rate=30:duration=4"]
+    # Distinct tones make accidental reordering and duplication observable.
+    for index in range(6):
+        command += ["-f", "lavfi", "-i", f"sine=frequency={430 + 40*index}:sample_rate=48000:duration=4"]
+    for index in range(7):
+        command += ["-map", str(index)]
     command += ["-c:v", "libx265", "-pix_fmt", "yuv420p10le", "-preset", "ultrafast", "-crf", "3",
                 "-bf", "3", "-color_range", "tv", "-color_trc", "smpte2084", "-colorspace", "bt2020nc",
-                "-color_primaries", "bt2020", "-x265-params", "bframes=3:b-adapt=0:pools=2:repeat-headers=1:"
+                "-color_primaries", "bt2020", "-vf", "format=yuv420p10le,setparams=range=tv:"
+                "color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc",
+                "-x265-params", "bframes=3:b-adapt=0:pools=2:repeat-headers=1:log-level=error:"
+                "colorprim=9:transfer=16:colormatrix=9:range=limited:"
                 "master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,1):"
                 "max-cll=1000,400", "-c:a", "pcm_f32le", "-ar", "48000", "-ac", "8", "Fixtures/six-hdr.mkv"]
     subprocess.run(command, cwd=project, check=True)
