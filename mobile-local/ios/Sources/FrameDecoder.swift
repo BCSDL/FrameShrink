@@ -34,7 +34,7 @@ final class FrameDecoder {
             }
             index += 1
             if index == packet.numSamples { group = nil }
-            guard frame.numSamples == 1, frame.presentationTimeStamp.isNumeric,
+            guard frame.numSamples == 1, CMSampleBufferGetOutputPresentationTimeStamp(frame).isNumeric,
                   CMSampleBufferGetTotalSampleSize(frame) > 0 else {
                 throw ExportError.message("压缩视频缺少有效样本或播放时间（\(index)/\(packet.numSamples)）")
             }
@@ -95,7 +95,9 @@ final class FrameDecoder {
                 guard let packet = try packets.next(lane) else { finished = true; break }
                 lookahead.append(packet)
             }
-            if let first = ready.first, lookahead.allSatisfy({ $0.presentationTimeStamp > first.time }) {
+            // The VT callback uses the output PTS, including edit-list offsets.
+            // Mixing media PTS with output PTS can release a B-frame too early.
+            if let first = ready.first, lookahead.allSatisfy({ CMSampleBufferGetOutputPresentationTimeStamp($0) > first.time }) {
                 return ready.removeFirst()
             }
             if lookahead.isEmpty { return nil }
@@ -110,11 +112,14 @@ final class FrameDecoder {
                     result.frame = Frame(pixel: pixel, time: time, duration: duration)
                 }
             }
-            guard status == noErr, result.status == noErr, let frame = result.frame,
-                  frame.time == sample.presentationTimeStamp else {
-                let detail = "（\(status)/\(result.status)，\(sample.presentationTimeStamp.seconds) 秒）"
+            let expected = CMSampleBufferGetOutputPresentationTimeStamp(sample)
+            guard status == noErr, result.status == noErr, let frame = result.frame else {
+                let detail = "（\(status)/\(result.status)，\(expected.seconds) 秒）"
                 throw ExportError.message(cpu ? "CPU 软解失败或丢帧" + detail :
                     "硬件解码失败或丢帧" + detail + "，请尝试强制 CPU 软解软编")
+            }
+            guard frame.time == expected else {
+                throw ExportError.message("解码器返回的播放时间不匹配（\(frame.time.seconds) / \(expected.seconds) 秒）")
             }
             if #available(iOS 17.0, *), !verified {
                 var value: CFTypeRef?

@@ -21,7 +21,7 @@ final class EditTests: XCTestCase {
         let packets = FrameDecoder.Packets()
         while let packet = try packets.next(lane) {
             XCTAssertEqual(packet.numSamples, 1)
-            times.append(packet.presentationTimeStamp.seconds)
+            times.append(CMSampleBufferGetOutputPresentationTimeStamp(packet).seconds)
         }
         XCTAssertEqual(reader.status, .completed)
         XCTAssertEqual(times.count, 300)
