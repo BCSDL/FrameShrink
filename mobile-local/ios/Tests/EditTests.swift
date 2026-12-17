@@ -4,6 +4,32 @@ import AVFoundation
 
 @MainActor
 final class EditTests: XCTestCase {
+    func testCompressedReaderReturnsAllMKVPictures() async throws {
+        let src = try XCTUnwrap(Bundle(for: type(of: self)).url(forResource: "six", withExtension: "mkv"))
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try MKVBridge.extract(src, folder: folder)
+        let movie = AVURLAsset(url: folder.appendingPathComponent("video.mp4"))
+        let tracks = try await movie.loadTracks(withMediaType: .video)
+        let reader = try AVAssetReader(asset: movie)
+        let lane = AVAssetReaderTrackOutput(track: try XCTUnwrap(tracks.first), outputSettings: nil)
+        lane.alwaysCopiesSampleData = false
+        reader.add(lane)
+        XCTAssertTrue(reader.startReading())
+        var times = [Double]()
+        let packets = FrameDecoder.Packets()
+        while let packet = try packets.next(lane) {
+            XCTAssertEqual(packet.numSamples, 1)
+            times.append(packet.presentationTimeStamp.seconds)
+        }
+        XCTAssertEqual(reader.status, .completed)
+        XCTAssertEqual(times.count, 300)
+        for (i, t) in times.sorted().enumerated() {
+            XCTAssertEqual(t, Double(i) / 60, accuracy: 0.00051)
+        }
+    }
+
     func testMKVCompressionAndAudioCopy() async throws {
         let src = try XCTUnwrap(Bundle(for: type(of: self)).url(forResource: "six", withExtension: "mkv"))
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

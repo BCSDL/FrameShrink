@@ -4,6 +4,45 @@ import VideoToolbox
 /// Explicit VideoToolbox selection. Raw compressed frames arrive in decode
 /// order, so establish presentation order with a bounded *compressed* lookahead.
 final class FrameDecoder {
+    /// Compressed track output may emit empty edit markers and may group
+    /// several samples in a buffer. Feed exactly one coded sample per decode.
+    final class Packets {
+        private var group: CMSampleBuffer?
+        private var index = 0
+
+        func next(_ lane: AVAssetReaderTrackOutput) throws -> CMSampleBuffer? {
+            while group == nil {
+                try Task.checkCancellation()
+                guard let packet = lane.copyNextSampleBuffer() else { return nil }
+                if packet.numSamples == 0 && CMSampleBufferGetTotalSampleSize(packet) == 0 { continue }
+                guard packet.numSamples > 0 else { throw ExportError.message("压缩视频包含无效的样本组") }
+                group = packet
+                index = 0
+            }
+            guard let packet = group else { return nil }
+            let frame: CMSampleBuffer
+            if packet.numSamples == 1 {
+                frame = packet
+            } else {
+                var item: CMSampleBuffer?
+                let status = CMSampleBufferCopySampleBufferForRange(allocator: nil, sampleBuffer: packet,
+                    sampleRange: CFRange(location: index, length: 1), sampleBufferOut: &item)
+                guard status == noErr, let item else {
+                    throw ExportError.message("无法分离压缩视频帧（\(index + 1)/\(packet.numSamples)，\(status)）")
+                }
+                frame = item
+            }
+            index += 1
+            if index == packet.numSamples { group = nil }
+            guard frame.numSamples == 1, frame.presentationTimeStamp.isNumeric,
+                  CMSampleBufferGetTotalSampleSize(frame) > 0 else {
+                throw ExportError.message("压缩视频缺少有效样本或播放时间（\(index)/\(packet.numSamples)）")
+            }
+            return frame
+        }
+    }
+
+    private let packets = Packets()
     struct Frame {
         let pixel: CVPixelBuffer
         let time: CMTime
@@ -53,10 +92,7 @@ final class FrameDecoder {
         }
         while true {
             while !finished && lookahead.count < 17 {
-                guard let packet = lane.copyNextSampleBuffer() else { finished = true; break }
-                guard packet.numSamples == 1, packet.presentationTimeStamp.isNumeric else {
-                    throw ExportError.message("无法确定视频帧的播放时刻")
-                }
+                guard let packet = try packets.next(lane) else { finished = true; break }
                 lookahead.append(packet)
             }
             if let first = ready.first, lookahead.allSatisfy({ $0.presentationTimeStamp > first.time }) {
@@ -76,8 +112,9 @@ final class FrameDecoder {
             }
             guard status == noErr, result.status == noErr, let frame = result.frame,
                   frame.time == sample.presentationTimeStamp else {
-                throw ExportError.message(cpu ? "CPU 软解失败或丢帧，已停止" :
-                    "硬件解码失败或丢帧，请尝试强制 CPU 软解软编")
+                let detail = "（\(status)/\(result.status)，\(sample.presentationTimeStamp.seconds) 秒）"
+                throw ExportError.message(cpu ? "CPU 软解失败或丢帧" + detail :
+                    "硬件解码失败或丢帧" + detail + "，请尝试强制 CPU 软解软编")
             }
             if #available(iOS 17.0, *), !verified {
                 var value: CFTypeRef?
