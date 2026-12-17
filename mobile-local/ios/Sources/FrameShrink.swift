@@ -193,6 +193,10 @@ final class Exporter: ObservableObject {
                 throw ExportError.message("成品大小校验失败，请提高上限")
             }
             status = "成品共 " + String(actual) + " 字节"
+            if let encoding {
+                let method = encoding.hardware ? "硬件" : cpu ? "CPU" : "系统"
+                status += "\n\(method) · \(encoding.encoder) · \(encoding.frames) 帧 · \(encoding.attempts) 轮"
+            }
             product = ExportFile(url: output)
         } catch {
             discard()
@@ -374,7 +378,7 @@ private struct ExportView: View {
                 if operation != .orient {
                     Section("编解码") {
                         Toggle("强制 CPU 软解软编", isOn: $cpu)
-                        Text(cpu ? "禁用硬件加速。没有对应软件编解码器时停止。" : "缺少视频硬解或硬编时会提示，可手动选择 CPU。原样复制的轨道无需编解码。").font(.footnote)
+                        Text(cpu ? CodecSupport.cpuHint : "缺少视频硬解或硬编时会提示，可手动选择 CPU。原样复制的轨道无需编解码。").font(.footnote)
                         DisclosureGroup("本机音视频能力") {
                             Text(codecSummary.isEmpty ? "正在检测…" : codecSummary).font(.footnote)
                         }

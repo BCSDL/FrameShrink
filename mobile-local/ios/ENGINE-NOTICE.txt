@@ -1,0 +1,18 @@
+FrameShrink for iOS — local HEVC Main 10 CPU preview
+
+This optional build uses FFmpeg 8.1.3 with GPL enabled and x265 4.1. The combined
+preview includes GPL components. The MIT license for original FrameShrink
+sources does not cover these libraries. Read FFmpeg-GPLv2.txt and
+x265-COPYING.txt in the app bundle.
+
+FFmpeg is copyright the FFmpeg developers.
+https://ffmpeg.org/releases/ffmpeg-8.1.3.tar.xz
+
+x265 is copyright MulticoreWare and contributing developers.
+https://download.videolan.org/pub/videolan/x265/x265_4.1.tar.gz
+
+This preview is for local builds. No signed application, media, or key is
+required. See mobile-local/ios/native_engine.py for the source digests and
+build flags. To rebuild with Xcode, XcodeGen, pkg-config and CMake 3.31.6,
+run python3 -B mobile-local/ios/package.py --native-engine. The regular
+package does not link either of these libraries.

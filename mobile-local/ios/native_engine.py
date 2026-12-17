@@ -82,9 +82,45 @@ def compile_engine(work, sdk):
     ], cwd=ff, env=env, check=True)
     subprocess.run(["make", "-j" + jobs, "install"], cwd=ff, env=env, check=True)
     for lib in ("avformat", "avcodec", "avutil", "x265"):
-        subprocess.run(["xcrun", "lipo", "-verify_arch", arch, prefix / f"lib/lib{lib}.a"], check=True)
+        subprocess.run(["xcrun", "lipo", prefix / f"lib/lib{lib}.a", "-verify_arch", arch], check=True)
     print("Validated native libraries", target, flush=True)
     return prefix
+
+
+def prepare(work, project, sdk):
+    """Enable the engine only on a disposable copy of the app target."""
+    if project.resolve() != (work / "mobile-local/ios").resolve() or project.resolve() == HERE:
+        raise ValueError("Engine builds require an isolated iOS project")
+    compile_engine(work, sdk)
+    spec = project / "project.yml"
+    data = spec.read_text(encoding="utf-8")
+    anchor = "        SWIFT_OBJC_BRIDGING_HEADER: Sources/FSAppBridge.h"
+    if data.count(anchor) != 1:
+        raise ValueError("Unexpected XcodeGen app settings")
+    spec.write_text(data.replace(anchor, anchor + """
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) FSR_NATIVE_ENGINE"
+        GCC_PREPROCESSOR_DEFINITIONS: "$(inherited) FSR_NATIVE_ENGINE=1"
+        HEADER_SEARCH_PATHS: ['$(inherited)', '$(SRCROOT)/../../native/install/include']
+        LIBRARY_SEARCH_PATHS: ['$(inherited)', '$(SRCROOT)/../../native/install/lib']
+        OTHER_LDFLAGS: "$(inherited) -lavformat -lavcodec -lavutil -lx265 -lc++"
+""".rstrip()), encoding="utf-8")
+    for src, dest in (("ffmpeg-8.1.3/COPYING.GPLv2", "FFmpeg-GPLv2.txt"),
+                      ("x265_4.1/COPYING", "x265-COPYING.txt")):
+        shutil.copyfile(work / "native" / src, project / "Sources" / dest)
+    shutil.copyfile(HERE / "ENGINE-NOTICE.txt", project / "Sources/ENGINE-NOTICE.txt")
+
+
+def make_fixture(project):
+    command = ["ffmpeg", "-n", "-v", "error", "-f", "lavfi", "-i",
+               "testsrc2=size=640x360:rate=30:duration=4", "-f", "lavfi", "-i",
+               "sine=sample_rate=48000:duration=4", "-map", "0:v"]
+    command += ["-map", "1:a"] * 6
+    command += ["-c:v", "libx265", "-pix_fmt", "yuv420p10le", "-preset", "ultrafast", "-crf", "3",
+                "-bf", "3", "-color_range", "tv", "-color_trc", "smpte2084", "-colorspace", "bt2020nc",
+                "-color_primaries", "bt2020", "-x265-params", "bframes=3:b-adapt=0:pools=2:repeat-headers=1:"
+                "master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,1):"
+                "max-cll=1000,400", "-c:a", "pcm_f32le", "-ar", "48000", "-ac", "8", "Fixtures/six-hdr.mkv"]
+    subprocess.run(command, cwd=project, check=True)
 
 
 if __name__ == "__main__":

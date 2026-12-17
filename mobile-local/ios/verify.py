@@ -1,4 +1,5 @@
 """Run iOS media checks and simulator tests in a disposable Xcode project."""
+import argparse
 import json
 import os
 from pathlib import Path
@@ -11,6 +12,9 @@ from artifact_cleanup import scratch
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--native-engine", action="store_true")
+    options = parser.parse_args()
     source = Path(__file__).resolve().parent
     with scratch("ios-simulator") as work:
         project = work / "mobile-local/ios"
@@ -21,6 +25,10 @@ def main():
             shutil.copytree(source / name, project / name, ignore=shutil.ignore_patterns("*.mp4"))
         for script in ("make-fixtures.sh", "verify-timeline.sh"):
             subprocess.run(["bash", f"Fixtures/{script}"], cwd=project, check=True)
+        if options.native_engine:
+            from native_engine import make_fixture, prepare
+            prepare(work, project, "iphonesimulator")
+            make_fixture(project)
         subprocess.run(["xcodegen", "generate"], cwd=project, check=True)
         devices = json.loads(subprocess.check_output(
             ["xcrun", "simctl", "list", "devices", "available", "-j"]))["devices"]

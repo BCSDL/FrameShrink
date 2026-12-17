@@ -11,6 +11,7 @@ enum VideoCompression {
         let attempts: Int
     }
     typealias Progress = @Sendable (Double, Int, Int) -> Void
+    static let nativeEncoder = "HEVC Main 10 · FFmpeg / libx265"
 
     private static func error(_ message: String) -> ExportError { .message(message) }
     private static func check(_ code: OSStatus, _ step: String) throws {
@@ -312,7 +313,8 @@ enum VideoCompression {
         return (frames, accelerated)
     }
 
-    static func run(_ source: URL, output: URL, cap: Int64, cpu: Bool = false, progress: @escaping Progress) async throws -> Result {
+    static func run(_ source: URL, output: URL, cap: Int64, cpu: Bool = false, mkvVideo: Bool = false,
+                    maxAttempts: Int = 3, progress: @escaping Progress) async throws -> Result {
         guard ["mp4", "m4v", "mov"].contains(source.pathExtension.lowercased()) else {
             throw error("原格式压缩目前支持 MP4、M4V 和 MOV")
         }
@@ -322,6 +324,10 @@ enum VideoCompression {
         let formats = try await track.load(.formatDescriptions)
         guard formats.count == 1 else { throw error("暂不支持中途切换视频格式的素材") }
         let format = try Format(formats[0])
+        // Only the isolated video from FSBridge has the normalized 90 kHz
+        // timeline and HDR protections required by the bundled CPU encoder.
+        let native = cpu && mkvVideo && format.subtype == kCMVideoCodecType_HEVC
+            && format.profileCode == 2 && NativeEngine.available
         let range = try await track.load(.timeRange)
         let fps = try await track.load(.nominalFrameRate)
         let scale = try await track.load(.naturalTimeScale)
@@ -335,16 +341,34 @@ enum VideoCompression {
         }
         var budget = available - min(available / 10, max(2048, available / 100))
         let files = FileManager.default
-        for pass in 1...3 {
+        guard (1...3).contains(maxAttempts) else { throw error("已达到重试次数上限") }
+        for pass in 1...maxAttempts {
             try Task.checkCancellation()
             progress(0, pass, 0)
-            let video = output.deletingLastPathComponent().appendingPathComponent(UUID().uuidString + ".mp4")
+            let video = output.deletingLastPathComponent()
+                .appendingPathComponent(native ? "native.mp4" : UUID().uuidString + ".mp4")
+            guard !files.fileExists(atPath: video.path) else { throw error("视频缓存文件已存在，请重试") }
             defer { try? files.removeItem(at: video) }
-            let (frames, accelerated) = try await encode(asset, track: track, format: format, to: video, budget: budget,
-                duration: range.duration, fps: fps, scale: scale, pass: pass, cpu: cpu, progress: progress)
+            let accelerated: Bool
+            if native {
+                let seconds = range.duration.seconds
+                let rate = Int(min(Double(Int32.max), Double(budget) * 8 / seconds))
+                guard rate >= 8000 else { throw error("剩余空间不足以按原规格编码视频") }
+                try await NativeEngine.encode(input: source, output: video, rate: rate, tenBit: true, hevc: true) {
+                    count, elapsed in
+                    guard elapsed.isFinite, elapsed >= 0, count > 0 else { return }
+                    progress(min(0.98, elapsed / seconds * 0.98), pass, count)
+                }
+                accelerated = false
+            } else {
+                let result = try await encode(asset, track: track, format: format, to: video, budget: budget,
+                    duration: range.duration, fps: fps, scale: scale, pass: pass, cpu: cpu, progress: progress)
+                accelerated = result.1
+            }
             try Task.checkCancellation()
+            let frames = try MovieTimeline.replaceVideo(source, encoded: video, output: output, hdr: format.hdr,
+                                                        verifyEveryStart: native)
             progress(0.985, pass, frames)
-            try MovieTimeline.replaceVideo(source, encoded: video, output: output, hdr: format.hdr)
             try Task.checkCancellation()
             var fresh = output
             fresh.removeAllCachedResourceValues()
@@ -367,7 +391,7 @@ enum VideoCompression {
                   abs(try await videoTrack.load(.timeRange).duration.seconds - range.duration.seconds) <= 0.001
             else { throw error("成品轨道、方向或时长校验失败") }
             try format.verify(outDescription)
-            return Result(hardware: accelerated, encoder: format.name, frames: frames, attempts: pass)
+            return Result(hardware: accelerated, encoder: native ? nativeEncoder : format.name, frames: frames, attempts: pass)
         }
         throw error("编码器无法在保留原参数的情况下满足大小上限，未交付超限文件")
     }

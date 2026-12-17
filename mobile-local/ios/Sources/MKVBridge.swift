@@ -44,7 +44,8 @@ enum MKVBridge {
         for _ in 0..<3 {
             try Task.checkCancellation()
             let previous = attempts
-            let result = try await VideoCompression.run(movie, output: encoded, cap: videoCap, cpu: cpu) { p, pass, frames in
+            let result = try await VideoCompression.run(movie, output: encoded, cap: videoCap, cpu: cpu,
+                                                        mkvVideo: true, maxAttempts: 3 - attempts) { p, pass, frames in
                 progress(0.04 + 0.90 * p, previous + pass, frames)
             }
             attempts += result.attempts

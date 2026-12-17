@@ -19,6 +19,9 @@ final class DeviceTrial: ObservableObject {
         let cap: Int64
     }
     private let arguments = ProcessInfo.processInfo.arguments
+    private var testNativeCPU: Bool {
+        arguments.contains("--frameshrink-obs-trial") && arguments.contains("--frameshrink-native-cpu")
+    }
     @Published private(set) var obs = false
     private var lockOnly: Bool { obs || arguments.contains("--frameshrink-hdr-trial") }
     private var cache: URL { FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0] }
@@ -191,13 +194,19 @@ final class DeviceTrial: ObservableObject {
         defer { worker.onExportProgress = nil; worker.discard() }
         message = prefix
         began = .now
-        log("start")
-        await worker.process(clip, cap: cap, allowConversion: false)
+        if testNativeCPU && !NativeEngine.available {
+            throw ExportError.message("当前安装包未包含原生 CPU 引擎")
+        }
+        log("start", ["nativeCPU": testNativeCPU])
+        await worker.process(clip, cap: cap, allowConversion: false, cpu: testNativeCPU)
         let elapsed = seconds()
         try Task.checkCancellation()
         guard let product = worker.product, let result = worker.encoding else {
             log("failed", ["error": worker.status, "elapsed": elapsed, "backgroundMode": worker.backgroundMode])
             throw ExportError.message(worker.status)
+        }
+        if testNativeCPU && (result.hardware || result.encoder != VideoCompression.nativeEncoder) {
+            throw ExportError.message("测试未使用指定的原生 CPU 编解码器")
         }
         let bytes = try product.url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
         try FileManager.default.moveItem(at: product.url, to: output)

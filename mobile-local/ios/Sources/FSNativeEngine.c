@@ -1,0 +1,193 @@
+#include "FSAppBridge.h"
+#ifdef FSR_NATIVE_ENGINE
+#include <errno.h>
+#include <limits.h>
+#include <stdio.h>
+#include <string.h>
+#include <libavcodec/avcodec.h>
+#include <libavformat/avformat.h>
+#include <libavutil/opt.h>
+#include <libavutil/pixdesc.h>
+
+/* A single MP4 video track staged by fs_extract. No URLs, filters,
+ * resampling or automatic choice of decoder/encoder/pixel format. */
+typedef struct {
+    AVFormatContext *source, *output;
+    AVCodecContext *decoder, *encoder;
+    AVFrame *frame;
+    AVPacket *packet;
+    AVStream *input, *track;
+    FSEngineProgress report;
+    void *context;
+    int bit_rate, submitted, written;
+    int64_t last_pts;
+    const char *step;
+} Engine;
+
+#define CALL(op) do { int rc = (op); if (rc < 0) return rc; } while (0)
+#define CHECK(cond) do { if (!(cond)) return AVERROR_INVALIDDATA; } while (0)
+
+static int cancelled(Engine *s) {
+    return s->report && s->report(s->context, s->written, s->last_pts * av_q2d(s->input->time_base));
+}
+
+static int open_encoder(Engine *s) {
+    const AVCodec *codec = avcodec_find_encoder_by_name("libx265");
+    const AVFrame *f = s->frame;
+    s->step = "创建 HEVC Main 10 软编码器";
+    if (!codec) return AVERROR_ENCODER_NOT_FOUND;
+    AVCodecContext *enc = s->encoder = avcodec_alloc_context3(codec);
+    if (!enc) return AVERROR(ENOMEM);
+    enc->width = f->width;
+    enc->height = f->height;
+    enc->pix_fmt = AV_PIX_FMT_YUV420P10LE;
+    enc->profile = AV_PROFILE_HEVC_MAIN_10;
+    enc->sample_aspect_ratio = f->sample_aspect_ratio;
+    enc->color_range = f->color_range;
+    enc->color_primaries = f->color_primaries;
+    enc->color_trc = f->color_trc;
+    enc->colorspace = f->colorspace;
+    enc->chroma_sample_location = f->chroma_location;
+    enc->bit_rate = s->bit_rate;
+    enc->max_b_frames = 0;
+    enc->time_base = s->input->time_base;
+    enc->framerate = av_guess_frame_rate(s->source, s->input, NULL);
+    CHECK(enc->framerate.num > 0 && enc->framerate.den > 0);
+    enc->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
+    // Reordering would break the Matroska bridge. The bridge restores the
+    // source's exact mastering/display SEIs, never guessed luminance values.
+    CALL(av_opt_set(enc->priv_data, "preset", "veryfast", 0));
+    CALL(av_opt_set(enc->priv_data, "profile", "main10", 0));
+    CALL(av_opt_set(enc->priv_data, "x265-params",
+                    "bframes=0:pools=2:frame-threads=2:rc-lookahead=8:log-level=error", 0));
+    CALL(avcodec_open2(enc, codec, NULL));
+    s->step = "写入临时视频头";
+    s->track = avformat_new_stream(s->output, NULL);
+    if (!s->track) return AVERROR(ENOMEM);
+    s->track->time_base = enc->time_base;
+    s->track->avg_frame_rate = enc->framerate;
+    s->track->sample_aspect_ratio = enc->sample_aspect_ratio;
+    CALL(avcodec_parameters_from_context(s->track->codecpar, enc));
+    s->track->codecpar->codec_tag = MKTAG('h','v','c','1');
+    CALL(avio_open(&s->output->pb, s->output->url, AVIO_FLAG_WRITE));
+    return avformat_write_header(s->output, NULL);
+}
+
+static int encode_frame(Engine *s, AVFrame *f) {
+    if (f) {
+        s->step = "检查 HEVC Main 10 逐行 4:2:0 画面和播放时间";
+        CHECK(f->format == AV_PIX_FMT_YUV420P10LE && f->width == s->input->codecpar->width &&
+              f->height == s->input->codecpar->height && !f->decode_error_flags &&
+              !(f->flags & (AV_FRAME_FLAG_CORRUPT | AV_FRAME_FLAG_INTERLACED)) &&
+              f->pts != AV_NOPTS_VALUE && (s->submitted ? f->pts > s->last_pts : f->pts == 0));
+        if (!s->encoder) CALL(open_encoder(s));
+        AVCodecContext *e = s->encoder;
+        s->step = "检查视频中途变更的色彩与像素比例";
+        CHECK(e->color_range == f->color_range && e->color_primaries == f->color_primaries &&
+              e->color_trc == f->color_trc && e->colorspace == f->colorspace &&
+              e->chroma_sample_location == f->chroma_location &&
+              e->sample_aspect_ratio.num == f->sample_aspect_ratio.num &&
+              e->sample_aspect_ratio.den == f->sample_aspect_ratio.den);
+        f->pict_type = AV_PICTURE_TYPE_NONE;
+        s->last_pts = f->pts;
+        s->submitted++;
+    }
+    s->step = "HEVC Main 10 软件编码";
+    CHECK(s->encoder);
+    CALL(avcodec_send_frame(s->encoder, f));
+    for (;;) {
+        int rc = avcodec_receive_packet(s->encoder, s->packet);
+        if (rc == AVERROR_EOF && !f) return 0;
+        if (rc == AVERROR(EAGAIN) && f) return 0;
+        if (rc < 0) return rc;
+        CHECK(s->packet->pts != AV_NOPTS_VALUE && s->packet->dts == s->packet->pts);
+        av_packet_rescale_ts(s->packet, s->encoder->time_base, s->track->time_base);
+        s->packet->stream_index = s->track->index;
+        CALL(av_interleaved_write_frame(s->output, s->packet));
+        s->written++;
+        if (cancelled(s)) return AVERROR_EXIT;
+    }
+}
+
+static int decode_packet(Engine *s, AVPacket *packet) {
+    s->step = "HEVC 软件解码";
+    int rc = avcodec_send_packet(s->decoder, packet);
+    av_packet_unref(s->packet);
+    if (rc < 0) return rc;
+    for (;;) {
+        s->step = "读取 HEVC 解码画面";
+        rc = avcodec_receive_frame(s->decoder, s->frame);
+        if (rc == AVERROR_EOF && !packet) return 0;
+        if (rc == AVERROR(EAGAIN) && packet) return 0;
+        if (rc < 0) return rc;
+        if (cancelled(s)) return AVERROR_EXIT;
+        CALL(encode_frame(s, s->frame));
+        av_frame_unref(s->frame);
+    }
+}
+
+static int run(Engine *s, const char *source, const char *dest) {
+    s->step = "打开本地视频";
+    const AVInputFormat *mov = av_find_input_format("mov");
+    const AVCodec *decoder = avcodec_find_decoder_by_name("hevc");
+    CHECK(mov && decoder);
+    CALL(avformat_open_input(&s->source, source, mov, NULL));
+    // The bridge writes complete hvcC, sample times and lengths. No probing
+    // or additional decode pass through a potentially multi-hour recording.
+    CHECK(s->source->nb_streams == 1);
+    s->input = s->source->streams[0];
+    const AVCodecParameters *p = s->input->codecpar;
+    s->step = "检查 HEVC 视频轨";
+    CHECK(p->codec_id == AV_CODEC_ID_HEVC && p->codec_type == AVMEDIA_TYPE_VIDEO &&
+          p->extradata_size >= 23 && (p->extradata[1] & 31) == AV_PROFILE_HEVC_MAIN_10 &&
+          p->width > 0 && p->height > 0 && s->input->nb_frames > 0 && s->input->nb_frames <= INT_MAX &&
+          s->input->time_base.num > 0 && s->input->time_base.den > 0);
+    s->decoder = avcodec_alloc_context3(decoder);
+    s->frame = av_frame_alloc();
+    s->packet = av_packet_alloc();
+    if (!s->decoder || !s->packet || !s->frame) return AVERROR(ENOMEM);
+    CALL(avcodec_parameters_to_context(s->decoder, p));
+    s->decoder->pkt_timebase = s->input->time_base;
+    s->decoder->thread_count = 2;
+    s->decoder->err_recognition = AV_EF_EXPLODE;
+    CALL(avcodec_open2(s->decoder, decoder, NULL));
+    CALL(avformat_alloc_output_context2(&s->output, NULL, "mp4", dest));
+    for (;;) {
+        if (cancelled(s)) return AVERROR_EXIT;
+        s->step = "读取临时视频包";
+        int rc = av_read_frame(s->source, s->packet);
+        if (rc == AVERROR_EOF) break;
+        if (rc < 0) return rc;
+        CALL(decode_packet(s, s->packet));
+    }
+    CALL(decode_packet(s, NULL));
+    CALL(encode_frame(s, NULL));
+    s->step = "核对输入和输出帧数";
+    CHECK(s->written == s->submitted && s->written == s->input->nb_frames);
+    s->step = "完成临时 MP4 封装";
+    CALL(av_write_trailer(s->output));
+    return avio_closep(&s->output->pb);
+}
+
+int fs_native_encode(const char *source, const char *destination, int bit_rate,
+                     FSEngineProgress report, void *context, char *error, int capacity) {
+    if (!source || !destination || bit_rate <= 0 || !error || capacity < 1) return -1;
+    Engine s = {.report = report, .context = context, .bit_rate = bit_rate};
+    int rc = run(&s, source, destination);
+    if (rc < 0) {
+        char detail[AV_ERROR_MAX_STRING_SIZE] = {0};
+        av_strerror(rc, detail, sizeof(detail));
+        snprintf(error, capacity, "FFmpeg · %s失败（%s）", s.step, detail);
+    }
+    av_packet_free(&s.packet);
+    av_frame_free(&s.frame);
+    avcodec_free_context(&s.encoder);
+    avcodec_free_context(&s.decoder);
+    avformat_close_input(&s.source);
+    if (s.output) {
+        avio_closep(&s.output->pb);
+        avformat_free_context(s.output);
+    }
+    return rc;
+}
+#endif

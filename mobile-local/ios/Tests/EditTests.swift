@@ -10,7 +10,15 @@ final class EditTests: XCTestCase {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: folder) }
         try MKVBridge.extract(src, folder: folder)
-        let movie = AVURLAsset(url: folder.appendingPathComponent("video.mp4"))
+        let times = try await movieTimes(folder.appendingPathComponent("video.mp4"))
+        XCTAssertEqual(times.count, 300)
+        for (i, t) in times.sorted().enumerated() {
+            XCTAssertEqual(t, Double(i) / 60, accuracy: 0.00051)
+        }
+    }
+
+    private func movieTimes(_ url: URL) async throws -> [Double] {
+        let movie = AVURLAsset(url: url)
         let tracks = try await movie.loadTracks(withMediaType: .video)
         let reader = try AVAssetReader(asset: movie)
         let lane = AVAssetReaderTrackOutput(track: try XCTUnwrap(tracks.first), outputSettings: nil)
@@ -24,9 +32,74 @@ final class EditTests: XCTestCase {
             times.append(CMSampleBufferGetOutputPresentationTimeStamp(packet).seconds)
         }
         XCTAssertEqual(reader.status, .completed)
-        XCTAssertEqual(times.count, 300)
-        for (i, t) in times.sorted().enumerated() {
-            XCTAssertEqual(t, Double(i) / 60, accuracy: 0.00051)
+        return times
+    }
+
+    func testBundledCPUForReorderedHDR10MKV() async throws {
+        let fixture = Bundle(for: type(of: self)).url(forResource: "six-hdr", withExtension: "mkv")
+        XCTAssertEqual(fixture != nil, NativeEngine.available)
+        XCTAssertEqual(CodecSupport.cpuHint.contains("libx265"), NativeEngine.available)
+        guard NativeEngine.available else { return }
+        let src = try XCTUnwrap(fixture)
+        let limit: Int64 = 36 * 1024 * 1024
+        let worker = Exporter()
+        defer { worker.discard() }
+        await worker.process(src, cap: limit, allowConversion: false, manual: false, cpu: true)
+        let output = try XCTUnwrap(worker.product?.url, worker.status)
+        let result = try XCTUnwrap(worker.encoding)
+        XCTAssertFalse(result.hardware)
+        XCTAssertEqual(result.encoder, VideoCompression.nativeEncoder)
+        XCTAssertTrue(worker.status.contains("libx265"))
+        XCTAssertEqual(result.frames, 120)
+        XCTAssertTrue((1...3).contains(result.attempts))
+        XCTAssertEqual(output.pathExtension, "mkv")
+        XCTAssertLessThan(Int64(try XCTUnwrap(output.resourceValues(forKeys: [.fileSizeKey]).fileSize)), limit)
+
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try files.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? files.removeItem(at: root) }
+        func inspect(_ source: URL, _ name: String) throws -> URL {
+            let folder = root.appendingPathComponent(name)
+            try files.createDirectory(at: folder, withIntermediateDirectories: false)
+            try MKVBridge.extract(source, folder: folder)
+            let index = try String(contentsOf: folder.appendingPathComponent("info.txt"), encoding: .utf8)
+            let rows = index.split(whereSeparator: \.isNewline)
+            XCTAssertEqual(rows.count, 7)
+            for line in rows.dropFirst() {
+                let fields = line.split(separator: " ").compactMap { Int($0) }
+                XCTAssertEqual(Array(fields.dropFirst(2).prefix(2)), [48000, 8])
+                XCTAssertEqual(fields.last, 1) // floating-point PCM
+            }
+            // Re-extraction writes these MP4 atoms from the MKV metadata
+            // and HEVC SEI, rejecting inconsistent values in either source.
+            let video = try Data(contentsOf: folder.appendingPathComponent("video.mp4"))
+            func expect(_ id: String, _ words: [UInt16]) {
+                var bytes = Data([0, 0, 0, UInt8(8 + words.count * 2)])
+                bytes.append(contentsOf: id.utf8)
+                for word in words {
+                    bytes.append(UInt8(word >> 8))
+                    bytes.append(UInt8(word & 255))
+                }
+                XCTAssertNotNil(video.range(of: bytes), id)
+            }
+            expect("mdcv", [13250,34500,7500,3000,34000,16000,15635,16450,0x0098,0x9680,0,1])
+            expect("clli", [1000,400])
+            let colour = Data([0,0,0,19]) + Data("colrnclx".utf8) + Data([0,9,0,16,0,9,0])
+            XCTAssertNotNil(video.range(of: colour))
+            for track in 0..<6 { try MKVBridge.pcm(source, folder, track) }
+            return folder
+        }
+        let a = try inspect(src, "before"), b = try inspect(output, "after")
+        let before = try await movieTimes(a.appendingPathComponent("video.mp4"))
+        let after = try await movieTimes(b.appendingPathComponent("video.mp4"))
+        XCTAssertNotEqual(before, before.sorted())
+        XCTAssertEqual(before.count, 120)
+        XCTAssertEqual(before.sorted(), after)
+        for track in 0..<6 {
+            let name = "\(track).pcm"
+            XCTAssertTrue(files.contentsEqual(atPath: a.appendingPathComponent(name).path,
+                                              andPath: b.appendingPathComponent(name).path))
         }
     }
 

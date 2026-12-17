@@ -37,6 +37,13 @@ enum CodecSupport {
         return names.isEmpty ? (ids.isEmpty ? "未检出" : "系统") : names.joined(separator: "/")
     }
 
+    static var cpuHint: String {
+        if NativeEngine.available {
+            return "MKV 中的 HEVC Main 10（4:2:0）使用内置 FFmpeg 解码、libx265 编码。其他格式需要系统软件编解码器。原样复制音轨无需解码。"
+        }
+        return "仅使用系统软件编解码器。缺少对应组件时停止，原样复制音轨无需解码。"
+    }
+
     static func summary() -> String {
         var lines = ["视频 · 硬解 / 硬编（1080p 探测）"]
         for (name, code) in [("H.264", kCMVideoCodecType_H264), ("HEVC", kCMVideoCodecType_HEVC),
@@ -53,6 +60,7 @@ enum CodecSupport {
             }
             lines.append(name + "  " + (VTIsHardwareDecodeSupported(code) ? "支持" : "不支持") + " / " + enc)
         }
+        lines.append("\n视频 · 强制 CPU\n" + cpuHint)
         lines.append("\n音频 · 解码 / 编码")
         let formats: [(String, AudioFormatID)] = [("AAC", kAudioFormatMPEG4AAC), ("ALAC", kAudioFormatAppleLossless),
             ("FLAC", kAudioFormatFLAC), ("MP3", kAudioFormatMPEGLayer3), ("Opus", kAudioFormatOpus),

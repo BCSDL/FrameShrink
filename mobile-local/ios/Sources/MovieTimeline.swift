@@ -703,7 +703,7 @@ enum MovieTimeline {
     }
 
     private static func replaceClock(_ original: Atom, with rendered: Atom, movieScale: UInt64,
-                                     samples: UInt64) throws {
+                                     samples: UInt64, verifyEveryStart: Bool) throws {
         let tk = try original.one("tkhd"), width = try tk.width()
         let duration = try tk.data.word(12+2*width,width)
         var delay: UInt64 = 0
@@ -738,7 +738,7 @@ enum MovieTimeline {
         let scale = try fresh.timescale()
         var length = try fresh.data.word(8+2*v,v)
         guard scale > 0, length > 0 else { throw badIndex() }
-        if abs(Double(duration)/Double(movieScale) - Double(length)/Double(scale))
+        if verifyEveryStart || abs(Double(duration)/Double(movieScale) - Double(length)/Double(scale))
             > 1.0/Double(movieScale) + 1.0/Double(scale) {
             let source = try table(original), timing = try source.one("stts")
             guard scale == movieScale, try md.timescale() == scale,
@@ -754,7 +754,9 @@ enum MovieTimeline {
         try md.data.put(length,at:8+2*w,width:w)
     }
 
-    static func replaceVideo(_ source: URL, encoded: URL, output: URL, hdr: StaticHDR = StaticHDR()) throws {
+    @discardableResult
+    static func replaceVideo(_ source: URL, encoded: URL, output: URL, hdr: StaticHDR = StaticHDR(),
+                             verifyEveryStart: Bool = false) throws -> Int {
         let input = try FilmIndex(source), compressed = try FilmIndex(encoded)
         let video = try videoTrack(input), replacement = try videoTrack(compressed,generated:true)
         guard compressed.movie.all("trak").count == 1, let brand = input.fileType else { throw badIndex() }
@@ -768,7 +770,8 @@ enum MovieTimeline {
             guard r.lowerBound >= end else { throw badIndex() }
             end = r.upperBound
         }
-        try replaceClock(video,with:replacement,movieScale:input.movie.one("mvhd").timescale(),samples:old.samples)
+        try replaceClock(video, with: replacement, movieScale: input.movie.one("mvhd").timescale(),
+                         samples: old.samples, verifyEveryStart: verifyEveryStart)
         let replacementTable = try table(replacement)
         try videoDescription(table(video),replacementTable,hdr:hdr)
         try video.one("mdia").one("minf").replace(replacementTable)
@@ -808,6 +811,7 @@ enum MovieTimeline {
         guard try out.read(upToCount:bytes.count) == bytes else { throw badIndex() }
         try Task.checkCancellation()
         committed = true
+        return Int(new.samples)
     }
 
     private static func chapters(_ movie: Atom, _ rate: Double) throws -> [ChapterEntry] {
