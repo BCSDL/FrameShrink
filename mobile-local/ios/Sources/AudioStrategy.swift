@@ -549,6 +549,10 @@ enum AudioStrategy {
                         }
                     }
                 }
+                let skip = try MovieTimeline.aacPriming(encoded)
+                guard skip > 0, skip <= 8192 else { throw fail("无法确认 AAC 编码延迟，请改为原样复制音轨") }
+                try Data(String(skip).utf8).write(to: folder.appendingPathComponent("\(i).skip"),
+                                                 options: .withoutOverwriting)
             }
         }
         guard audio < cap - overhead else { throw fail("上限无法容纳原音轨，请提高上限或调整音频策略") }

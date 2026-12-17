@@ -32,7 +32,7 @@ def root_for(build):
     if build not in VERSIONS:
         raise ValueError("未知的帧度测试版本")
     # 210 and 211 keep the 209 fixed-fixture protocol. The standalone HDR trial
-    # uses a separate directory and requires an explicit developer launch.
+    # uses a separate directory. The OBS fixture also allows a manual start.
     return f"/Library/Caches/FrameShrink-Trial-{209 if build in (210, 211) else build}"
 
 
@@ -199,11 +199,12 @@ def _hdr10_static(info):
     return values
 
 
-def _probe_hdr10(path):
+def _probe_hdr10(path, offset=None):
     # MP4 can carry fields in the container and/or in HEVC SEI messages.
     # Inspect decoded frames at the start. _full_decode checks the full movie.
     data = subprocess.check_output([
-        "ffprobe", "-v", "error", "-select_streams", "v:0", "-read_intervals", "%+#32",
+        "ffprobe", "-v", "error", "-select_streams", "v:0", "-read_intervals",
+        ("" if offset is None else str(offset)) + "%+#32",
         "-show_entries", "frame=pts:frame_side_data:stream_side_data", "-of", "json", path
     ], timeout=60)
     return _hdr10_static(json.loads(data))
@@ -234,8 +235,8 @@ def _packet_hashes(lines, time_base):
     return {"count": count, "bytes": size, **{key: h.hexdigest() for key, h in hashes.items()}}
 
 
-def _audio_packets(path, time_base):
-    cmd = ["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_packets",
+def _audio_packets(path, time_base, index=0):
+    cmd = ["ffprobe", "-v", "error", "-select_streams", f"a:{index}", "-show_packets",
            "-show_data_hash", "sha256", "-show_entries",
            "packet=pts,duration,size,data_hash:packet_side_data=skip_samples,discard_padding",
            "-of", "compact=p=0:nk=0", path]
@@ -254,11 +255,11 @@ def _audio_packets(path, time_base):
                 process.kill()
 
 
-def _full_decode(path):
+def _full_decode(path, *, all_audio=False):
     # Pass through all decoded video frames without dropping/duplicating to CFR.
     progress = subprocess.check_output([
         "ffmpeg", "-v", "error", "-nostdin", "-xerror", "-progress", "pipe:1", "-i", path,
-        "-map", "0:v:0", "-map", "0:a:0", "-fps_mode", "passthrough", "-f", "null", "-"
+        "-map", "0:v:0", "-map", "0:a" if all_audio else "0:a:0", "-fps_mode", "passthrough", "-f", "null", "-"
     ], text=True, timeout=300)
     stats = dict(line.split("=", 1) for line in progress.splitlines() if "=" in line)
     if stats.get("progress") != "end" or int(stats.get("frame", 0)) <= 0:

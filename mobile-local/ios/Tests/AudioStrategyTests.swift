@@ -5,6 +5,30 @@ import AVFoundation
 final class AudioStrategyTests: XCTestCase {
     private typealias Track = AudioStrategy.Track
 
+    func testMKVDefaultDurationRestoredOnlyWithIdenticalFrameStarts() throws {
+        func table(_ pairs: UInt32...) -> Data {
+            var result = Data()
+            for word in [0, UInt32(pairs.count / 2)] + pairs {
+                var big = word.bigEndian
+                withUnsafeBytes(of: &big) { result.append(contentsOf: $0) }
+            }
+            return result
+        }
+        // 90 kHz timeline. B frames are stored as 0,3,1,2. Presentation
+        // intervals 17,16,17 ms are rounded, final 1/60 s is exact.
+        let original = table(1,1530, 1,1440, 1,1530, 1,1500)
+        let reordered = table(1,1530, 1,4500, 1,90, 1,0)
+        func check(_ encoded: Data, delay: UInt64 = 1530) throws {
+            try MovieTimeline.checkFinalDelta(original: original, composition: reordered,
+                                              encoded: encoded, count: 4, duration: 6000, delay: delay)
+        }
+        let writer = table(1,1530, 1,1440, 2,1530)
+        try check(writer)
+        XCTAssertThrowsError(try check(writer, delay: 1529))
+        XCTAssertThrowsError(try check(table(1,1530, 1,1441, 1,1529, 1,1530)))
+        XCTAssertThrowsError(try check(table(1,1530, 1,1440, 1,1530)))
+    }
+
     func testAutomaticThresholdsAndPreservedPrimary() throws {
         let tracks = [Track(bytes: 30, isDefault: false), Track(bytes: 12, isDefault: true)]
         func auto(_ available: Int64) throws -> AudioStrategy.Plan {

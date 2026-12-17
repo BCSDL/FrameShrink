@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(AudioToolbox)
+import AudioToolbox
+#endif
 
 private func badIndex(_ operation: String = #function, line: Int = #line) -> ExportError {
     .message("无法安全修改 MP4/MOV 索引（" + operation + " · " + String(line) + "）")
@@ -652,9 +655,58 @@ enum MovieTimeline {
         next.data = result
     }
 
-    private static func replaceClock(_ original: Atom, with rendered: Atom, movieScale: UInt64) throws {
+    // A Matroska timestamp is normally rounded to a millisecond. The bridge
+    // preserves each timestamp and uses DefaultDuration for the last picture.
+    // AVAssetWriter can instead infer the last delta from a neighbouring
+    // 16/17 ms interval (or the decode-order duration of a B frame).
+    // Restore the input table only if *every* displayed start is identical.
+    static func checkFinalDelta(original: Data, composition: Data?, encoded: Data,
+                                count: UInt64, duration: UInt64, delay: UInt64) throws {
+        guard count > 0, count <= 2_000_000 else { throw badIndex() }
+        let error = ExportError.message("替换视频的帧时间戳与原片不符")
+        func expand(_ bytes: Data, offsets: Bool, visit: (Int, UInt64) throws -> Void) throws {
+            let rows = try bytes.word(4)
+            guard try bytes.word(0) == 0, rows <= count, bytes.count == 8 + Int(rows)*8 else { throw badIndex() }
+            var frame = 0
+            for i in 0..<Int(rows) {
+                let n = Int(try bytes.word(8+i*8)), value = try bytes.word(12+i*8)
+                guard n > 0, n <= Int(count)-frame, offsets || value > 0 else { throw badIndex() }
+                for _ in 0..<n {
+                    if frame % 4096 == 0 { try Task.checkCancellation() }
+                    try visit(frame, value)
+                    frame += 1
+                }
+            }
+            guard frame == Int(count) else { throw badIndex() }
+        }
+        var times = [UInt64]()
+        times.reserveCapacity(Int(count))
+        var tick: UInt64 = 0
+        try expand(original, offsets: false) { _, delta in
+            times.append(tick)
+            tick += delta
+        }
+        guard tick == duration else { throw error }
+        if let composition {
+            var pts = times
+            try expand(composition, offsets: true) { i, offset in
+                guard pts[i] + offset >= delay else { throw error }
+                pts[i] = pts[i] + offset - delay
+            }
+            guard pts.sorted() == times else { throw error }
+        } else if delay != 0 { throw error }
+        tick = 0
+        try expand(encoded, offsets: false) { i, delta in
+            guard times[i] == tick else { throw error }
+            tick += delta
+        }
+    }
+
+    private static func replaceClock(_ original: Atom, with rendered: Atom, movieScale: UInt64,
+                                     samples: UInt64) throws {
         let tk = try original.one("tkhd"), width = try tk.width()
         let duration = try tk.data.word(12+2*width,width)
+        var delay: UInt64 = 0
         guard movieScale > 0, duration > 0 else { throw badIndex() }
         // The incoming samples have been decoded onto a zero-based presentation
         // timeline with reordering disabled. Never reuse the source B-frame delay.
@@ -670,6 +722,7 @@ enum MovieTimeline {
                     guard try edit.data.word(8+w,w) == 0 else { throw badIndex() }
                 } else {
                     guard try edit.data.word(8,w) == duration else { throw badIndex() }
+                    delay = try edit.data.word(8+w,w)
                     try edit.data.put(0,at:8+w,width:w)
                 }
             }
@@ -682,11 +735,20 @@ enum MovieTimeline {
         }
         let md = try original.one("mdia").one("mdhd"), fresh = try rendered.one("mdia").one("mdhd")
         let w = try md.width(), v = try fresh.width()
-        let scale = try fresh.timescale(), length = try fresh.data.word(8+2*v,v)
-        guard scale > 0, length > 0,
-              abs(Double(duration)/Double(movieScale) - Double(length)/Double(scale))
-                <= 1.0/Double(movieScale) + 1.0/Double(scale) else {
-            throw ExportError.message("替换视频时长与原片不符")
+        let scale = try fresh.timescale()
+        var length = try fresh.data.word(8+2*v,v)
+        guard scale > 0, length > 0 else { throw badIndex() }
+        if abs(Double(duration)/Double(movieScale) - Double(length)/Double(scale))
+            > 1.0/Double(movieScale) + 1.0/Double(scale) {
+            let source = try table(original), timing = try source.one("stts")
+            guard scale == movieScale, try md.timescale() == scale,
+                  try md.data.word(8+2*w,w) == duration, source.all("ctts").count <= 1 else {
+                throw ExportError.message("替换视频时长与原片不符（\(duration)/\(movieScale) → \(length)/\(scale)）")
+            }
+            try checkFinalDelta(original: timing.data, composition: source.all("ctts").first?.data,
+                                encoded: tab.one("stts").data, count: samples, duration: duration, delay: delay)
+            try tab.replace(timing)
+            length = duration
         }
         try md.data.put(scale,at:4+2*w)
         try md.data.put(length,at:8+2*w,width:w)
@@ -706,7 +768,7 @@ enum MovieTimeline {
             guard r.lowerBound >= end else { throw badIndex() }
             end = r.upperBound
         }
-        try replaceClock(video,with:replacement,movieScale:input.movie.one("mvhd").timescale())
+        try replaceClock(video,with:replacement,movieScale:input.movie.one("mvhd").timescale(),samples:old.samples)
         let replacementTable = try table(replacement)
         try videoDescription(table(video),replacementTable,hdr:hdr)
         try video.one("mdia").one("minf").replace(replacementTable)
@@ -838,6 +900,37 @@ enum MovieTimeline {
         guard try out.read(upToCount: bytes.count) == bytes, try readChapters(output) == expected else { throw badIndex() }
     }
 
+    // Read the actual delay for a generated AAC track. Encoders do not all
+    // prime by 1024 samples, and some M4A writers use a packet table rather
+    // than an edit list. Both the MOV and MKV paths need the same value.
+    static func aacPriming(_ url: URL) throws -> UInt64 {
+        let sound = try FilmIndex(url)
+        return try aacPriming(url, lane: sound.movie.one("trak"))
+    }
+
+    private static func aacPriming(_ url: URL, lane: Atom) throws -> UInt64 {
+        if let ed = lane.all("edts").first {
+            let el = try ed.one("elst"), w = try el.width(), stride = 2*w+4
+            guard try el.rows(stride) == 1, try el.data.word(8+2*w) == 65536 else { throw badIndex() }
+            let priming = try el.data.word(8+w,w)
+            guard priming <= UInt64(Int64.max) else { throw badIndex() }
+            if priming > 0 { return priming }
+        }
+        #if canImport(AudioToolbox)
+        var handle: AudioFileID?
+        if AudioFileOpenURL(url as CFURL, .readPermission, kAudioFileM4AType, &handle) == noErr, let handle {
+            defer { AudioFileClose(handle) }
+            var info = AudioFilePacketTableInfo()
+            var length = UInt32(MemoryLayout<AudioFilePacketTableInfo>.size)
+            if AudioFileGetProperty(handle, kAudioFilePropertyPacketTableInfo, &length, &info) == noErr,
+               info.mNumberValidFrames > 0, info.mPrimingFrames >= 0 {
+                return UInt64(info.mPrimingFrames)
+            }
+        }
+        #endif
+        return 0
+    }
+
     private static func replaceAudio(_ tr: Atom, from url: URL, in out: FileHandle, clock: UInt64, target: UInt64) throws {
         let sound = try FilmIndex(url), candidates = sound.movie.all("trak")
         guard candidates.count == 1 else { throw badIndex() }
@@ -874,7 +967,7 @@ enum MovieTimeline {
         let w = try original.width(), v = try other.width()
         try original.data.put(other.timescale(),at:4+2*w)
         try original.data.put(other.data.word(8+2*v,v),at:8+2*w,width:w)
-        var delay: UInt64 = 0, priming: UInt64 = 0
+        var delay: UInt64 = 0
         if let ed = tr.all("edts").first {
             let el = try ed.one("elst"), w = try el.width()
             let stride = 2*w+4, n = try el.rows(stride)
@@ -882,12 +975,7 @@ enum MovieTimeline {
             guard n == 1 || (n == 2 && (try? el.data.word(8+w,w)) == sentinel) else { throw badIndex() }
             if n == 2 { delay = try el.data.word(8,w) }
         }
-        if let ed = lane.all("edts").first {
-            let el = try ed.one("elst"), w = try el.width(), stride = 2*w+4
-            guard try el.rows(stride) == 1, try el.data.word(8+2*w) == 65536 else { throw badIndex() }
-            priming = try el.data.word(8+w,w)
-            guard priming <= UInt64(Int64.max) else { throw badIndex() }
-        }
+        let priming = try aacPriming(url, lane: lane)
         guard target > delay, clock > 0 else { throw badIndex() }
         let n = delay > 0 ? 2 : 1
         var edits = Data(repeating:0,count:8+20*n)

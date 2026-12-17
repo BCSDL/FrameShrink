@@ -307,7 +307,7 @@ private struct ExportView: View {
                         if trial.running {
                             Button("停止测试") { trial.stop() }
                         } else {
-                            Button("开始亮屏与锁屏对照") {
+                            Button(trial.startTitle) {
                                 editing = nil
                                 Task { await trial.run() }
                             }.disabled(model.busy)

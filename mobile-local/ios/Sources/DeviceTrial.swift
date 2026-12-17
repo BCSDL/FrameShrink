@@ -18,11 +18,14 @@ final class DeviceTrial: ObservableObject {
         let bytes: Int
         let cap: Int64
     }
-    private let obs = ProcessInfo.processInfo.arguments.contains("--frameshrink-obs-trial")
-    private var lockOnly: Bool { obs || ProcessInfo.processInfo.arguments.contains("--frameshrink-hdr-trial") }
+    private let arguments = ProcessInfo.processInfo.arguments
+    @Published private(set) var obs = false
+    private var lockOnly: Bool { obs || arguments.contains("--frameshrink-hdr-trial") }
+    private var cache: URL { FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0] }
+    var startTitle: String { obs ? "开始 OBS 六轨锁屏测试" : "开始亮屏与锁屏对照" }
     var sectionTitle: String { lockOnly ? "真机测试 · HDR 锁屏" : "真机测试 · 1080p60 · 128 MiB" }
     private var root: URL {
-        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        cache
             .appendingPathComponent(obs ? "FrameShrink-OBS-211" : (lockOnly ? "FrameShrink-HDR-210" : "FrameShrink-Trial-209"), isDirectory: true)
     }
     private var clip: URL { root.appendingPathComponent(obs ? "input.mkv" : "input.mp4") }
@@ -34,12 +37,23 @@ final class DeviceTrial: ObservableObject {
 
     func refresh() {
         guard !running else { return }
+        // A paired host can stage this one fixture without mounting a developer
+        // image. Merely opening the app must never start the export.
+        let explicitOBS = arguments.contains("--frameshrink-obs-trial")
+        let explicitOther = arguments.contains("--frameshrink-hdr-trial") || arguments.contains("--frameshrink-trial")
+        let staged = cache.appendingPathComponent("FrameShrink-OBS-211/plan.json")
+        let useOBS = explicitOBS || (!explicitOther && FileManager.default.fileExists(atPath: staged.path))
+        if obs != useOBS {
+            obs = useOBS
+            message = useOBS ? "开始后，看到压缩进度再锁屏。完成前请保持帧度在后台。" :
+                "同一段 3 分钟样片压缩两次，第二次开始后请锁屏。"
+        }
         let hasInput = lockOnly ? FileManager.default.fileExists(atPath: root.appendingPathComponent("plan.json").path)
             : (try? clip.resourceValues(forKeys: [.fileSizeKey]).fileSize) == Self.inputBytes
         let present = hasInput &&
             !FileManager.default.fileExists(atPath: root.appendingPathComponent("events.jsonl").path)
         if ready != present { ready = present }
-        if ready, !attempted, lockOnly || ProcessInfo.processInfo.arguments.contains("--frameshrink-trial") {
+        if ready, !attempted, explicitOBS || explicitOther {
             attempted = true
             Task { await run() }
         }
@@ -161,7 +175,7 @@ final class DeviceTrial: ObservableObject {
 
     private func export(_ name: String, cap: Int64) async throws -> String {
         phase = name
-        let prefix = lockOnly ? "HDR · 锁屏测试" : (name == "lock" ? "第二次 · 请锁屏" : "第一次 · 请保持亮屏")
+        let prefix = lockOnly ? "HDR · 有进度后请锁屏" : (name == "lock" ? "第二次 · 请锁屏" : "第一次 · 请保持亮屏")
         let output = root.appendingPathComponent(name + "." + clip.pathExtension)
         guard !FileManager.default.fileExists(atPath: output.path) else {
             throw ExportError.message("本次测试输出已存在")
