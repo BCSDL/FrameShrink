@@ -17,6 +17,7 @@ final class DeviceTrial: ObservableObject {
         let sha256: String
         let bytes: Int
         let cap: Int64
+        var nativeCPU: Bool? = nil
     }
     private let arguments = ProcessInfo.processInfo.arguments
     private var testNativeCPU: Bool {
@@ -142,7 +143,8 @@ final class DeviceTrial: ObservableObject {
             log("verified", ["sha256": checksum, "bytes": plan.bytes, "cap": plan.cap])
             try Task.checkCancellation()
             if lockOnly {
-                let result = try await export("lock", cap: plan.cap)
+                let result = try await export("lock", cap: plan.cap,
+                                              nativeCPU: obs && (plan.nativeCPU ?? testNativeCPU))
                 phase = "done"
                 log("finished")
                 message = "锁屏压缩测试 · " + result
@@ -176,7 +178,7 @@ final class DeviceTrial: ObservableObject {
         }
     }
 
-    private func export(_ name: String, cap: Int64) async throws -> String {
+    private func export(_ name: String, cap: Int64, nativeCPU: Bool = false) async throws -> String {
         phase = name
         let prefix = lockOnly ? "HDR · 有进度后请锁屏" : (name == "lock" ? "第二次 · 请锁屏" : "第一次 · 请保持亮屏")
         let output = root.appendingPathComponent(name + "." + clip.pathExtension)
@@ -194,18 +196,18 @@ final class DeviceTrial: ObservableObject {
         defer { worker.onExportProgress = nil; worker.discard() }
         message = prefix
         began = .now
-        if testNativeCPU && !NativeEngine.available {
+        if nativeCPU && !NativeEngine.available {
             throw ExportError.message("当前安装包未包含原生 CPU 引擎")
         }
-        log("start", ["nativeCPU": testNativeCPU])
-        await worker.process(clip, cap: cap, allowConversion: false, cpu: testNativeCPU)
+        log("start", ["nativeCPU": nativeCPU])
+        await worker.process(clip, cap: cap, allowConversion: false, cpu: nativeCPU)
         let elapsed = seconds()
         try Task.checkCancellation()
         guard let product = worker.product, let result = worker.encoding else {
             log("failed", ["error": worker.status, "elapsed": elapsed, "backgroundMode": worker.backgroundMode])
             throw ExportError.message(worker.status)
         }
-        if testNativeCPU && (result.hardware || result.encoder != VideoCompression.nativeEncoder) {
+        if nativeCPU && (result.hardware || result.encoder != VideoCompression.nativeEncoder) {
             throw ExportError.message("测试未使用指定的原生 CPU 编解码器")
         }
         let bytes = try product.url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0

@@ -32,7 +32,7 @@ def icon(project: Path) -> None:
                     "--out", images / "AppIcon.png"], check=True)
 
 
-def build(work: Path, *, native_engine=False) -> tuple[list[Path], str]:
+def build(work: Path) -> tuple[list[Path], str]:
     project = work / "mobile-local/ios"
     project.mkdir(parents=True)
     shutil.copy2(ROOT / "LICENSE", work / "LICENSE")
@@ -46,9 +46,8 @@ def build(work: Path, *, native_engine=False) -> tuple[list[Path], str]:
                     (name == "Sources" and path.suffix in {".c", ".h"})):
                 shutil.copy2(path, dest)
     icon(project)
-    if native_engine:
-        from native_engine import prepare
-        prepare(work, project, "iphoneos")
+    from native_engine import prepare
+    prepare(work, project, "iphoneos")
     subprocess.run(["xcodegen", "generate"], check=True, cwd=project)
     subprocess.run([
         "xcodebuild", "-quiet", "-project", "FrameShrink.xcodeproj", "-scheme", "FrameShrink",
@@ -70,12 +69,7 @@ def build(work: Path, *, native_engine=False) -> tuple[list[Path], str]:
         raise ValueError("Invalid iPhone/iPad target or release version")
     if not (app / "Assets.car").is_file() or meta.get("CFBundleDisplayName") != "帧度":
         raise ValueError("Missing app icon catalog or wrong display name")
-    if native_engine:
-        for name in ("FFmpeg-GPLv2.txt", "x265-COPYING.txt", "ENGINE-NOTICE.txt"):
-            if not (app / name).is_file():
-                raise ValueError("Missing optional engine notice: " + name)
-    edition = "iOS-native-preview" if native_engine else "iOS"
-    ipa = work / f"FrameShrink-{version}-{edition}-unsigned.ipa"
+    ipa = work / f"FrameShrink-{version}-iOS-unsigned.ipa"
     subprocess.run(["zip", "-q", "-X", "-r", "-y", ipa.name, "Payload"], check=True, cwd=work)
     verified = verify_ipa(ipa, version)
     digest = ipa.with_suffix(".ipa.sha256")
@@ -86,14 +80,12 @@ def build(work: Path, *, native_engine=False) -> tuple[list[Path], str]:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--native-engine", action="store_true", help="Local GPL preview with FFmpeg and x265")
     parser.add_argument("--check-only", action="store_true", help="Validate the build, then discard the IPA")
     options = parser.parse_args()
     if sys.platform != "darwin":
         sys.exit("Use GitHub Actions or a Mac with Xcode and XcodeGen to build an iOS device IPA.")
     with scratch("ios-device") as work:
-        files, version = build(work, native_engine=options.native_engine)
+        files, version = build(work)
         if not options.check_only:
-            family = "ios-native-preview" if options.native_engine else "ios-unsigned"
-            for path in publish_files(files, ROOT / "dist" / version / "iOS", family=family, version=version):
+            for path in publish_files(files, ROOT / "dist" / version / "iOS", family="ios-unsigned", version=version):
                 print(path)

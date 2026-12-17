@@ -1,6 +1,6 @@
 import Foundation
 
-/// Only local preview builds link the optional, GPL-licensed codec stack.
+/// Device packages and simulator checks link the GPL-licensed codec stack.
 enum NativeEngine {
     #if FSR_NATIVE_ENGINE
     static let available = true

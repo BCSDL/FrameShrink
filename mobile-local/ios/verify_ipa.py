@@ -130,6 +130,8 @@ def verify_ipa(path: Path, version: str | None = None) -> dict:
                 _files(archive)
                 meta = plistlib.loads(archive.read(INFO))
                 binary = archive.read(EXECUTABLE)
+                notices = all(APP + name in archive.namelist() and archive.getinfo(APP + name).file_size > 0
+                              for name in ("FFmpeg-GPLv2.txt", "x265-COPYING.txt", "ENGINE-NOTICE.txt"))
         except (BadZipFile, zlib.error, EOFError, plistlib.InvalidFileException, ExpatError,
                 NotImplementedError) as exc:
             raise ValueError("Invalid IPA archive or Info.plist") from exc
@@ -144,6 +146,9 @@ def verify_ipa(path: Path, version: str | None = None) -> dict:
     _require(isinstance(actual, str) and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", actual)
              and (version is None or version == actual), "Incorrect IPA version")
     _require(isinstance(build, str) and re.fullmatch(r"[0-9]+(?:\.[0-9]+){0,2}", build), "Invalid build number")
+    if tuple(map(int, actual.split("."))) >= (0, 2, 12):
+        _require(notices and b"x265-params" in binary and b"libx265" in binary,
+                 "Missing native FFmpeg / x265 engine or license notices")
     _require(isinstance(minimum, str) and re.fullmatch(r"[0-9]{1,3}(?:\.[0-9]{1,2}){0,2}", minimum),
              "Missing or invalid minimum OS")
     major, minor, patch = (list(map(int, minimum.split("."))) + [0, 0])[:3]

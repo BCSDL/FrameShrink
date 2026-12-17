@@ -79,6 +79,22 @@ def test_linker_adhoc_allowed(tmp_path):
     assert ipa.verify_ipa(path)["signature"] == "ad-hoc"
 
 
+def test_unified_ipa_requires_engine_and_licenses(tmp_path):
+    metadata = dict(CFBundleShortVersionString="0.2.12", CFBundleVersion="212")
+    for payload, notices in [(b"", True), (b"libx265", True), (b"x265-params libx265", False),
+                             (b"x265-params libx265", True)]:
+        path = package(tmp_path, exe=binary() + payload, **metadata)
+        if notices:
+            with zipfile.ZipFile(path, "a") as archive:
+                for name in ("FFmpeg-GPLv2.txt", "x265-COPYING.txt", "ENGINE-NOTICE.txt"):
+                    archive.writestr(ipa.APP + name, b"license")
+        if notices and b"x265-params" in payload:
+            assert ipa.verify_ipa(path)["build"] == "212"
+        else:
+            with pytest.raises(ValueError, match="Missing native"):
+                ipa.verify_ipa(path)
+
+
 @pytest.mark.parametrize("parameters", [
     dict(CFBundleIdentifier="another.bundle"), dict(CFBundleExecutable="../program"),
     dict(DTPlatformName="iphonesimulator"), dict(CFBundleSupportedPlatforms=["iPhoneSimulator"]),

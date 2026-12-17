@@ -1,8 +1,4 @@
-"""Build an optional, local-only static HEVC Main 10 engine from pinned sources.
-
-Always build inside artifact_cleanup.scratch. These GPL components must never
-be linked into the normal IPA or attached to a public release by this helper.
-"""
+"""Build the static HEVC Main 10 engine from pinned sources inside scratch."""
 import argparse
 import hashlib
 import os
