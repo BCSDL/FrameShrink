@@ -459,9 +459,11 @@ enum AudioStrategy {
         var target = UInt32(bitrate)
         try checked(AudioConverterSetProperty(converter, kAudioConverterEncodeBitRate,
                     UInt32(MemoryLayout<UInt32>.size), &target), "设置 AAC 码率")
-        var reset: CFArray?
+        // A null CFArrayRef asks ExtAudioFile to refresh its converter
+        // configuration. Pass the null pointer value, not a Swift object.
+        var reset: UnsafeRawPointer?
         try checked(ExtAudioFileSetProperty(output, kExtAudioFileProperty_ConverterConfig,
-                    UInt32(MemoryLayout<CFArray?>.size), &reset), "同步 AAC 码率")
+                    UInt32(MemoryLayout<UnsafeRawPointer?>.size), &reset), "同步 AAC 码率")
         while var chunk = try read(), !chunk.isEmpty {
             try Task.checkCancellation()
             guard chunk.count % (channels * 4) == 0, chunk.count <= Int(UInt32.max) else {

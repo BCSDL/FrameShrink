@@ -4,13 +4,14 @@ import AVFoundation
 /// receives and produces linear PCM only, so it cannot pick a different AAC codec.
 enum SelectedAudioRetime {
     private static func decode(_ isolated: URL, to output: URL, rate: Int, channels: Int,
-                               hardware: Bool) throws {
+                               hardware: Bool, tail: Int) throws -> Int64 {
         guard let pcm = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: Double(rate),
                                       channels: AVAudioChannelCount(channels), interleaved: true) else {
             throw ExportError.message("无法准备变速所需的浮点 PCM")
         }
         let file = try AVAudioFile(forWriting: output, settings: pcm.settings,
                                    commonFormat: .pcmFormatFloat32, interleaved: true)
+        var decoded: Int64 = 0
         try AudioStrategy.decodeAudio(isolated, rate: rate, channels: channels, hardware: hardware) { bytes in
             try Task.checkCancellation()
             let frames = bytes.count / (channels * 4)
@@ -25,7 +26,27 @@ enum SelectedAudioRetime {
             }
             bytes.copyBytes(to: pointer.assumingMemoryBound(to: UInt8.self), count: bytes.count)
             try file.write(from: buffer)
+            decoded += Int64(frames)
         }
+        // Keep a continuous PCM segment beyond the last playable sample.
+        // The spectral processor needs lookahead to emit the end of the
+        // signal. These extra frames never extend the requested AAC track.
+        guard let zeros = AVAudioPCMBuffer(pcmFormat: pcm, frameCapacity: 8192) else {
+            throw ExportError.message("无法为音频变速分配缓冲区")
+        }
+        zeros.frameLength = 8192
+        let area = zeros.mutableAudioBufferList.pointee.mBuffers
+        guard let base = area.mData else { throw ExportError.message("无法准备音频变速缓冲区") }
+        memset(base, 0, Int(area.mDataByteSize))
+        var remaining = tail
+        while remaining > 0 {
+            try Task.checkCancellation()
+            let frames = min(remaining, 8192)
+            zeros.frameLength = AVAudioFrameCount(frames)
+            try file.write(from: zeros)
+            remaining -= frames
+        }
+        return decoded
     }
 
     static func render(source: URL, id: Int32, output: URL, sourceFormat: AudioStreamBasicDescription,
@@ -43,7 +64,8 @@ enum SelectedAudioRetime {
             try? FileManager.default.removeItem(at: pcm)
         }
         try MovieTimeline.extractAudio(source, id: id, output: compressed)
-        try decode(compressed, to: pcm, rate: rate, channels: channels, hardware: !cpu)
+        let tail = max(16384, Int(ceil(0.25 * Double(rate) * min(16, max(1, speed)))))
+        let decoded = try decode(compressed, to: pcm, rate: rate, channels: channels, hardware: !cpu, tail: tail)
         let asset = AVURLAsset(url: pcm)
         let composition = AVMutableComposition()
         guard let input = try await asset.loadTracks(withMediaType: .audio).first,
@@ -53,8 +75,10 @@ enum SelectedAudioRetime {
         let time = try await input.load(.timeRange)
         let scale = Int32(rate)
         let count = CMTimeConvertScale(time.duration, timescale: scale, method: .default)
-        guard count.isNumeric, count.value > 0 else { throw ExportError.message("无法确定解码后的样本数") }
-        let playable = try MovieTimeline.decodedAACWindow(compressed, samples: count.value, rate: rate)
+        guard count.isNumeric, count.value == decoded + Int64(tail) else {
+            throw ExportError.message("解码后的样本数不匹配")
+        }
+        let playable = try MovieTimeline.decodedAACWindow(compressed, samples: decoded, rate: rate)
         let range = CMTimeRange(start: CMTimeAdd(time.start, CMTime(value: playable.start, timescale: scale)),
                                 duration: CMTime(value: playable.count, timescale: scale))
         guard abs(range.duration.seconds - duration.seconds) <= 0.1 else {
@@ -62,10 +86,12 @@ enum SelectedAudioRetime {
         }
         let target = CMTime(seconds: range.duration.seconds / speed, preferredTimescale: scale)
         guard target.isNumeric && target.value > 0 else { throw ExportError.message("无效的变速时长") }
-        try lane.insertTimeRange(range, of: input, at: .zero)
-        lane.scaleTimeRange(CMTimeRange(start: .zero, duration: range.duration), toDuration: target)
+        let extended = CMTimeRange(start: range.start, duration: CMTime(value: playable.count + Int64(tail), timescale: scale))
+        let stretched = CMTime(seconds: extended.duration.seconds / speed, preferredTimescale: scale)
+        guard stretched.isNumeric && stretched >= target else { throw ExportError.message("无法表示变速后的时长") }
+        try lane.insertTimeRange(extended, of: input, at: .zero)
+        lane.scaleTimeRange(CMTimeRange(start: .zero, duration: extended.duration), toDuration: stretched)
         let reader = try AVAssetReader(asset: composition)
-        reader.timeRange = CMTimeRange(start: .zero, duration: target)
         let mix = AVAssetReaderAudioMixOutput(audioTracks: [lane], audioSettings: [
             AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: rate, AVNumberOfChannelsKey: channels,
             AVLinearPCMBitDepthKey: 32, AVLinearPCMIsFloatKey: true, AVLinearPCMIsBigEndianKey: false,
