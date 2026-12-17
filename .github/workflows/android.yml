@@ -2,6 +2,15 @@ name: Build Android APK
 
 on:
   workflow_dispatch:
+  push:
+    branches: ['codex/native-engine*']
+    paths:
+      - 'mobile-local/android-native/**'
+      - 'mobile-local/ios/Sources/FSBridge.c'
+      - 'mobile-local/ios/Sources/FSBridge.h'
+      - 'mobile-local/package_tools.py'
+      - 'tools/artifact_cleanup.py'
+      - '.github/workflows/android.yml'
   pull_request:
     paths:
       - 'mobile-local/**'
@@ -21,6 +30,7 @@ jobs:
           distribution: temurin
           java-version: '21'
       - uses: actions/setup-node@v4
+        if: github.event_name != 'push'
         with:
           node-version: '22'
       - uses: gradle/actions/setup-gradle@v4
@@ -30,15 +40,21 @@ jobs:
         with:
           packages: platform-tools
       - run: sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;27.3.13750724"
-      - run: python3 mobile-local/android/package.py --release
-      - run: python3 mobile-local/android/package.py --release --download-engine
-      - run: python3 mobile-local/android-native/package.py
+      - run: python3 -B mobile-local/android/package.py --release
+        if: github.event_name != 'push'
+      - run: python3 -B mobile-local/android/package.py --release --download-engine
+        if: github.event_name != 'push'
+      - name: Build and validate the standard Android package
+        run: python3 -B mobile-local/android-native/package.py
       - uses: actions/upload-artifact@v4
         with:
           name: android-system-unsigned
-          path: dist/*/Android/*-android-system-unsigned.apk*
+          path: |
+            dist/*/Android/*-android-system-unsigned.apk
+            dist/*/Android/*-android-system-unsigned.apk.sha256
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
+        if: github.event_name != 'push'
         with:
           name: android-editor-unsigned
           path: dist/*/Android/*-android-editor-unsigned.apk*

@@ -1,8 +1,8 @@
-# Android 系统编码版
+# 帧度 Android 原生版
 
-## 可选的原生增强版
+## 0.2.12 统一安装包
 
-使用 `python mobile-local/android-native/package.py --native-engine` 可单独构建「帧度 · 原生增强」。该版本可以和系统编码版并存。指定大小压缩时勾选「CPU 软解软编」，符合条件的 MKV 会使用 FFmpeg 和 libx265 处理 HEVC Main 10。麒麟 980 已验证 1080p HDR10 和六条浮点 PCM 音轨。详见[实测和限制](../../docs/native-engine.md)。下文的系统编码器限制仍适用于标准版。
+新版沿用原系统编码版包名和签名，64 位进程内置 FFmpeg 和 libx265，32 位使用系统编解码器。指定大小压缩时勾选「CPU 软解软编」，符合条件的 MKV 会使用 FFmpeg 和 libx265 处理 HEVC Main 10。麒麟 980 已验证 1080p HDR10 和六条浮点 PCM 音轨。详见[实测和限制](../../docs/native-engine.md)。下文保留旧版的实测记录。
 
 ## 0.2.11 原生 MKV、音频和设备能力
 
@@ -34,7 +34,7 @@
 
 系统版不设置输出帧率上限。独立变速保留所有视频包，带 AAC 的输入由系统支持 0.1–8 倍。带时间动画的字幕、复杂的音频裁切和分片 MP4 会收到兼容性提示。为了保留其他轨道、多种封装标签和原始样本地址，独立变速采用复制后重写索引并追加变速音轨的方式，文件可能增大。应用会读取写入后的索引并校验 SHA-256。
 
-这是可与 Android 离线严格短片版并存的小型 APK。选择原视频，输入目标 MiB，点“开始兼容导出”。应用用 Android Media3 Transformer 调用手机系统编解码器，运行时优先选择设备提供的硬件编码器。完成页显示系统实际使用的编码器名称及其硬件或软件标记。已低于上限的原片直接复制。[Media3 Transformer](https://developer.android.com/media/media3/transformer)
+此应用与原有的网页编辑器 APK 可以并存。选择原视频，输入目标 MiB，点“开始兼容导出”。应用用 Android Media3 Transformer 调用手机系统编解码器，运行时优先选择设备提供的硬件编码器。完成页显示系统实际使用的编码器名称及其硬件或软件标记。已低于上限的原片直接复制。[Media3 Transformer](https://developer.android.com/media/media3/transformer)
 
 应用测量封装后的实际字节数，上限按 MiB 换算并向下取整。低于上限的第一份合格成品即可保存。超限会减码率，最多三轮。设备码率下限无法满足目标时结束并说明原因。MP4 兼容导出会检查画面规格、时长、视频样本数以及原样保留的 AAC 包边界和 SHA-256。系统可能重写视频配置、容器标签、色彩标记和时间戳。
 

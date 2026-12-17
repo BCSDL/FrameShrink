@@ -42,9 +42,9 @@ def adb(*args):
     return run("adb", *args, timeout=240)
 
 
-def build_pair(work, gradle, offline, package, *, native_engine=False):
+def build_pair(work, gradle, offline, package):
     """Use the real release UI and R8, changing only IDs and test file plumbing."""
-    project = stage_project(work, native_engine=True) if native_engine else stage_project(work)
+    project = stage_project(work)
     test = work / "driver"
     test.mkdir()
     for name in ("ExportBench.java", "FixtureProvider.java", "AndroidManifest.xml"):
@@ -67,8 +67,6 @@ def build_pair(work, gradle, offline, package, *, native_engine=False):
     text = text.replace("minSdk 29", "minSdk 29\n        ndk { abiFilters 'arm64-v8a' }")
     settings.write_text(text, encoding="utf8")
     flags = ["--offline"] if offline else []
-    if native_engine:
-        flags += ["-PnativeEngine=true", "-PbenchmarkApp=true"]
     run(gradle, "--console=plain", *flags, "assembleLocal", cwd=project)
     apk, = (project / "build/outputs/apk/local").glob("*.apk")
     sdk = android_tools(project).parents[1]
@@ -81,9 +79,9 @@ def build_pair(work, gradle, offline, package, *, native_engine=False):
 
 
 @contextmanager
-def installation(work, gradle, offline, *, native_engine=False):
+def installation(work, gradle, offline):
     package = APP + ".test" + secrets.token_hex(8)
-    apk, probe = build_pair(work, gradle, offline, package, native_engine=native_engine)
+    apk, probe = build_pair(work, gradle, offline, package)
     if adb("shell", "pm", "list", "packages", package).strip():
         raise RuntimeError("Temporary app already exists")
     owned = []
@@ -233,7 +231,7 @@ def main():
     parser.add_argument("--gradle", default="gradle")
     parser.add_argument("--offline", action="store_true")
     parser.add_argument("--native-engine", action="store_true",
-                        help="Build and check the bundled CPU engine, including both ordered and reordered HDR10")
+                        help="Require the bundled CPU engine to export both ordered and reordered HDR10")
     parser.add_argument("--hdr-only", action="store_true",
                         help="With --native-engine, run just the first CPU HDR10 fixture")
     opts = parser.parse_args()
@@ -241,8 +239,7 @@ def main():
         parser.error("--hdr-only requires --native-engine")
     if "arm64-v8a" not in adb("shell", "getprop", "ro.product.cpu.abilist"):
         raise RuntimeError("Select one ARM64 device via ANDROID_SERIAL")
-    with package_work("android-mkv") as work, installation(
-            work, opts.gradle, opts.offline, native_engine=opts.native_engine) as app:
+    with package_work("android-mkv") as work, installation(work, opts.gradle, opts.offline) as app:
         if opts.native_engine:
             trial(work, app, "hdrSoftware", "hdr", 8, "36", 0, 1, native_engine=True)
             if opts.hdr_only:

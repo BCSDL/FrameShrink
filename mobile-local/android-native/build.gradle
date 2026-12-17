@@ -1,6 +1,4 @@
 plugins { id 'com.android.application' version '9.0.0' }
-def withEngine = providers.gradleProperty('nativeEngine').orNull == 'true'
-def probe = providers.gradleProperty('benchmarkApp').orNull == 'true'
 def version = file('VERSION').getText('UTF-8').trim()
 def parts = version.tokenize('.').collect { it.toInteger() }
 android {
@@ -10,11 +8,6 @@ android {
     externalNativeBuild.ndkBuild.path file('src/main/jni/Android.mk')
     defaultConfig {
         applicationId 'org.frameshrink.systemcodec'
-        if (withEngine && !probe) {
-            applicationIdSuffix '.engine'
-            ndk { abiFilters 'arm64-v8a', 'x86_64' }
-        }
-        manifestPlaceholders = [applicationLabel: withEngine ? '帧度 · 原生增强' : '帧度 · 系统编码']
         minSdk 29
         targetSdk 36
         externalNativeBuild.ndkBuild.arguments 'APP_STL=none', 'APP_SUPPORT_FLEXIBLE_PAGE_SIZES=true'
@@ -35,18 +28,15 @@ android {
         }
     }
     sourceSets.main.assets.srcDirs = [layout.buildDirectory.dir('notices').get().asFile]
-    sourceSets.main.java.srcDir(withEngine ? 'src/engine/java' : 'src/system/java')
 }
 def noticeTask = tasks.register('copyNotices', Copy) {
     from(file('../../LICENSE'), file('LICENSES.txt'), file('APACHE-2.0.txt'))
-    if (withEngine) from(file('engine/licenses'))
+    from(file('engine/licenses'))
     into(layout.buildDirectory.dir('notices'))
 }
 tasks.named('preBuild').configure { dependsOn noticeTask }
 dependencies {
     implementation 'androidx.media3:media3-transformer:1.11.1'
-    if (withEngine) {
-        // package.py stages checksum-pinned inputs in a temporary build tree.
-        implementation files('engine/ffmpeg-kit.aar', 'engine/smart-exception.jar', 'engine/smart-exception-common.jar')
-    }
+    // package.py stages checksum-pinned inputs in a temporary build tree.
+    implementation files('engine/ffmpeg-kit.aar', 'engine/smart-exception.jar', 'engine/smart-exception-common.jar')
 }

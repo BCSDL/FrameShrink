@@ -1,6 +1,6 @@
-# 手机原生 FFmpeg 试用版
+# 帧度 0.2.12 手机原生 FFmpeg
 
-这套引擎解决的是一类具体问题。某些设备能播放 HEVC Main 10，却不能把视频压缩后再编码成相同规格。帧度增强版用 FFmpeg 软件解码和 libx265 软件编码，手机不需要另装命令行工具。标准版和已发布的 0.2.11 安装包保持原样。
+这套引擎解决的是一类具体问题。某些设备能播放 HEVC Main 10，却不能把视频压缩后再编码成相同规格。帧度用 FFmpeg 软件解码和 libx265 软件编码，手机不需要另装命令行工具。从 0.2.12 起，内置引擎随原应用更新。
 
 ## 使用方法
 
@@ -29,18 +29,18 @@
 
 ## 构建与复测
 
-Android 增强版支持 Android 10 起的 arm64-v8a 和 x86_64，包名为 `org.frameshrink.systemcodec.engine`。它与标准版可以共存。按 [Android 说明](../mobile-local/android-native/README.md) 安装构建工具后在仓库根目录运行下列命令。第二条命令仅在连接并选择已授权的 ARM64 测试手机后运行。脚本创建随机包名的临时应用，结束时卸载并回收样片。
+Android 10 及以上系统可安装。应用沿用 `org.frameshrink.systemcodec`。arm64-v8a 和 x86_64 使用内置引擎，32 位进程保留系统编解码路径。按 [Android 说明](../mobile-local/android-native/README.md) 安装构建工具后在仓库根目录运行下列命令。第二条命令仅在连接并选择已授权的 ARM64 测试手机后运行。脚本创建随机包名的临时应用，结束时卸载并回收样片。
 
 ```sh
-python mobile-local/android-native/package.py --native-engine
+python mobile-local/android-native/package.py
 python mobile-local/android-native/benchmark/verify_mkv.py --native-engine
 ```
 
 在 Mac 上使用 Xcode、XcodeGen、Python 3.12、pkg-config 和 CMake 3.31.6。模拟器验收另需含 libx265 的主机 FFmpeg。第一条命令生成未签名的 iPhone 和 iPad 真机包，添加 `--check-only` 只做构建检查。第二条命令通过应用的导出流程验证模拟器结果。编译及模拟器结果不能代替真机验收。
 
 ```sh
-python3 mobile-local/ios/package.py --native-engine
-python3 mobile-local/ios/verify.py --native-engine
+python3 mobile-local/ios/package.py
+python3 mobile-local/ios/verify.py
 ```
 
-两个平台的构建脚本固定了依赖版本并校验 SHA-256。帧度原创代码沿用 MIT。增强版引入了 GPL 组件，当前仅供本地构建和测试。发布组合安装包前需准备对应源码、构建材料及许可说明，详见[第三方组件](../THIRD_PARTY.md)。
+两个平台的构建脚本固定了依赖版本并校验 SHA-256。帧度原创代码沿用 MIT。Android 组合安装包按 GPLv3 提供，iOS 组合安装包按 GPLv2 提供。与安装包对应的源码和构建材料见同一 GitHub Release 和[第三方组件](../THIRD_PARTY.md)。

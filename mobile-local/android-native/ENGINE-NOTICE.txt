@@ -1,14 +1,14 @@
-FrameShrink native engine edition (local builds only)
-FrameShrink original source is MIT licensed. This combined build includes
-FFmpegKit maintained min-gpl 8.1.9, FFmpeg and x265 under GPLv3 terms.
+FrameShrink for Android
+FrameShrink original source is MIT licensed. The combined APK is distributed
+under GPLv3 and includes FFmpegKit maintained min-gpl 8.1.9, FFmpeg and x265.
+Corresponding source and build instructions accompany each release:
+https://github.com/BCSDL/FrameShrink/releases
 See license.txt and license_*.txt in this APK's assets for upstream notices.
 FFmpegKit sources and build scripts:
 https://github.com/ffmpegkit-maintained/ffmpeg/tree/469e560b89a9ba4cab357d2c306c676b0c611745
 https://github.com/ffmpegkit-maintained/ffmpeg/blob/main/docs/CORRESPONDING-SOURCE.md
 smart-exception-java and smart-exception-common 0.2.1 (BSD-3-Clause):
 https://github.com/tanersener/smart-exception
-Do not distribute this local APK without meeting the corresponding source
-and other applicable license obligations for the complete combined work.
 
 BSD 3-Clause License
 

@@ -72,13 +72,29 @@ def android_tools(project: Path) -> Path:
     return max(versions, key=lambda p: tuple(map(int, p.name.split("."))))
 
 
+def _check_android_engine(archive: ZipFile) -> None:
+    notices = ("LICENSE", "LICENSES.txt", "APACHE-2.0.txt", "ENGINE-NOTICE.txt", "license.txt",
+               "license_cpu_features.txt", "license_libvidstab.txt", "license_x264.txt",
+               "license_x265.txt", "license_xvidcore.txt")
+    required = {"assets/" + name for name in notices}
+    for abi in ("armeabi-v7a", "x86", "arm64-v8a", "x86_64"):
+        required.update(f"lib/{abi}/libframeshrink_{suffix}.so" for suffix in ("edges", "mkv"))
+    for abi in ("arm64-v8a", "x86_64"):
+        required.update(f"lib/{abi}/lib{library}.so" for library in (
+            "avcodec", "avdevice", "avfilter", "avformat", "avutil", "c++_shared",
+            "ffmpegkit", "ffmpegkit_abidetect", "swresample", "swscale"))
+    if not required.issubset(archive.namelist()) or any(not archive.getinfo(name).file_size for name in required):
+        raise ValueError("Android package is missing native libraries or license notices")
+    for abi in ("arm64-v8a", "x86_64"):
+        if b"libx265" not in archive.read(f"lib/{abi}/libavcodec.so"):
+            raise ValueError(f"Missing libx265 encoder for {abi}")
+
+
 def publish_apks(project: Path, variants: list[tuple[Path, str]], family: str, edition: str) -> None:
     tools = android_tools(project)
     aapt = tools / ("aapt.exe" if os.name == "nt" else "aapt")
-    native = edition in ("system-", "engine-")
+    native = edition == "system-"
     package = "org.frameshrink.systemcodec" if native else "org.frameshrink.local"
-    if edition == "engine-":
-        package += ".engine"
     version_file = (project if native else project.parent) / "VERSION"
     version = version_file.read_text(encoding="utf-8").strip()
     if not re.fullmatch(r"\d+\.\d+\.\d+", version):
@@ -92,14 +108,12 @@ def publish_apks(project: Path, variants: list[tuple[Path, str]], family: str, e
             raise ValueError("Unexpected Android package metadata.")
         with ZipFile(apk) as archive:
             required = {"classes.dex", "AndroidManifest.xml"}
-            if edition == "engine-":
-                required.update({"assets/ENGINE-NOTICE.txt", "assets/license.txt", "assets/license_x265.txt"})
-                required.update(f"lib/{abi}/{lib}.so" for abi in ("arm64-v8a", "x86_64")
-                                for lib in ("libavcodec", "libffmpegkit", "libframeshrink_mkv"))
+            if native:
+                _check_android_engine(archive)
                 permissions = subprocess.check_output([aapt, "dump", "permissions", apk], encoding="utf-8")
-                if "android.permission.INTERNET" in permissions:
+                if any("android.permission." + key in permissions for key in ("INTERNET", "ACCESS_NETWORK_STATE")):
                     raise ValueError("Offline engine APK unexpectedly requests internet access")
-            if not native:
+            else:
                 required.add("assets/index.html")
                 if not edition:
                     required.add("assets/vendor/ffmpeg-core.wasm")
@@ -108,6 +122,11 @@ def publish_apks(project: Path, variants: list[tuple[Path, str]], family: str, e
         badging = subprocess.check_output([aapt, "dump", "badging", apk], encoding="utf-8")
         if f"package: name='{package}'" not in badging or f"versionName='{version}'" not in badging:
             raise ValueError("The APK package name or version differs from the requested build.")
+        if native:
+            major, minor, patch = map(int, version.split("."))
+            code = major * 1000000 + minor * 1000 + patch
+            if f"versionCode='{code}'" not in badging or "application-label:'帧度'" not in badging:
+                raise ValueError("Unexpected FrameShrink version code or launcher name")
         if label != "unsigned":
             subprocess.run(["java", "-jar", tools / "lib/apksigner.jar", "verify", apk], check=True)
         staged = project / f"FrameShrink-{version}-android-{edition}{label}.apk"
@@ -115,7 +134,7 @@ def publish_apks(project: Path, variants: list[tuple[Path, str]], family: str, e
         with staged.open("rb") as data:
             digest = hashlib.file_digest(data, "sha256").hexdigest()
         checksum = staged.with_suffix(".apk.sha256")
-        checksum.write_text(f"{digest}  {staged.name}\n", encoding="ascii")
+        checksum.write_bytes(f"{digest}  {staged.name}\n".encode("ascii"))
         candidates.extend((staged, checksum))
     for result in publish_files(candidates, ROOT / "dist" / version / "Android",
                                 family=family, version=version):

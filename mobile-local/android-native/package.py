@@ -1,4 +1,4 @@
-"""Create compact signed-for-local-testing and unsigned-for-distribution APKs."""
+"""Build the standard Android app with FFmpeg on arm64-v8a and x86_64."""
 import argparse
 import hashlib
 import os
@@ -44,11 +44,10 @@ def stage_engine(folder):
     shutil.copyfile(Path(__file__).with_name("ENGINE-NOTICE.txt"), notices / "ENGINE-NOTICE.txt")
 
 
-def stage_project(work, native_engine=False):
+def stage_project(work):
     here = Path(__file__).resolve().parent
     project = stage_android(here, work)
-    if native_engine:
-        stage_engine(project / "engine")
+    stage_engine(project / "engine")
     bridge = project.parent / "ios" / "Sources"
     bridge.mkdir(parents=True)
     for name in ("FSBridge.c", "FSBridge.h"):
@@ -59,20 +58,15 @@ def stage_project(work, native_engine=False):
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--gradle", default="gradle")
-    p.add_argument("--native-engine", action="store_true", help="Build the separate 64-bit GPLv3 FFmpeg edition locally.")
     args = p.parse_args()
     gradle = shutil.which(args.gradle)
     if not gradle:
         p.error("Gradle 9.1 is required.")
     # Keep Gradle and NDK intermediates isolated even on ASCII paths.
     with package_work("android-system") as work:
-        project = stage_project(work, native_engine=args.native_engine)
-        tasks = ["-PnativeEngine=true", "assembleLocal"] if args.native_engine else ["assembleLocal", "assembleRelease"]
-        subprocess.run([gradle, "--console=plain", *tasks], cwd=project, check=True)
+        project = stage_project(work)
+        subprocess.run([gradle, "--console=plain", "assembleLocal", "assembleRelease"], cwd=project, check=True)
         output = project / "build/outputs/apk"
-        if args.native_engine:
-            publish_apks(project, [(output / "local", "local")], "android-engine", "engine-")
-            return
         publish_apks(project, [(output / "local", "local"), (output / "release", "unsigned")],
                      "android-system", "system-")
 

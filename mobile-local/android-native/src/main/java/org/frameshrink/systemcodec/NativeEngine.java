@@ -20,10 +20,13 @@ import java.util.function.IntConsumer;
  * No SAF path or user supplied text becomes a command line.
  */
 final class NativeEngine {
-    static final boolean INCLUDED = true;
+    // The pinned FFmpegKit library ships ARM64 and x86_64 only. A 32-bit
+    // process on a 64-bit phone must also stay on the MediaCodec path.
+    static final boolean INCLUDED = android.os.Process.is64Bit();
     private volatile FFmpegSession running;
 
     private static String load() throws IOException {
+        if (!INCLUDED) throw new IOException("32 位进程仅支持系统编解码器。");
         try {
             String version = FFmpegKitConfig.getFFmpegVersion();
             FFmpegKitConfig.setLogRedirectionStrategy(LogRedirectionStrategy.NEVER_PRINT_LOGS);
@@ -39,10 +42,11 @@ final class NativeEngine {
     }
 
     static String report() {
+        if (!INCLUDED) return "\n\n当前为 32 位进程，仅使用系统编解码器。";
         try {
             return "\n\n附带的原生引擎 · FFmpeg " + load() +
                     "\nCPU 软解软编 · MKV 中的 HEVC Main 10（4:2:0），保留 HDR10 静态信息。" +
-                    "\n组合版使用 GPLv3 组件，许可及来源见 APK 的 assets/ENGINE-NOTICE.txt。";
+                    "\n本应用使用 GPLv3 组件，许可及来源见 APK 的 assets/ENGINE-NOTICE.txt。";
         } catch (IOException | RuntimeException e) {
             return "\n\nFFmpeg 原生引擎不可用。";
         }

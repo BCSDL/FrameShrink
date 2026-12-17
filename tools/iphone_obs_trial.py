@@ -3,6 +3,8 @@
 Run with --sample clip.mkv or --video full-range-pq.mp4 --audio six-pcm.mkv.
 Once staged, tap the OBS test in FrameShrink, wait for progress and lock the device.
 If disconnected, --resume uses the device's verified input; no local media is kept.
+Use --native-cpu to request the bundled engine on build 212 or later.
+This script checks both the staged request and the actual encoder.
 """
 import argparse
 import asyncio
@@ -20,7 +22,8 @@ from tools.artifact_cleanup import scratch
 
 
 ROOT = "/Library/Caches/FrameShrink-OBS-211"
-BUILD = 211
+BUILD = trial.CURRENT
+NATIVE_ENCODER = "HEVC Main 10 · FFmpeg / libx265"
 
 
 def fixture(work, video, audio):
@@ -106,15 +109,26 @@ def digest(path):
         return hashlib.file_digest(data, "sha256").hexdigest()
 
 
-def evidence(rows, plan):
+def evidence(rows, plan, *, native_cpu=False):
     verified, = [r for r in rows if r["event"] == "verified"]
     if any(verified.get(k) != plan[k] for k in ("bytes", "cap", "sha256")):
         raise ValueError("设备样片校验不匹配")
     lock = [r for r in rows if r["phase"] == "lock"]
     end, = [r for r in lock if r["event"] == "completed"]
+    starts = [r for r in lock if r["event"] == "start"]
+    # Older stock builds do not record nativeCPU. They must still prove hardware.
+    unique_start = len(starts) == 1 and lock.index(starts[0]) < lock.index(end)
+    if native_cpu:
+        matched = (unique_start and starts[0].get("nativeCPU") is True
+                   and end.get("hardware") is False and end.get("encoder") == NATIVE_ENCODER)
+    else:
+        matched = (unique_start and starts[0].get("nativeCPU", False) is False
+                   and end.get("hardware") is True and end.get("encoder") != NATIVE_ENCODER)
     if not 0 < end["bytes"] < plan["cap"] or end["elapsed"] <= 0:
         raise ValueError("设备报告的大小或耗时异常")
     stats = {key: trial._evidence(lock, end, key) for key in ("background", "protectedUnavailable")}
+    stats["requested_engine"] = "ffmpeg_cpu" if native_cpu else "hardware"
+    stats["engine_verified"] = matched
     # Do not accept a foreground completion or an intervening return to the foreground.
     observed = [row for row in lock if row["event"] in ("progress", "completed")]
     first = next((i for i, r in enumerate(observed) if r["protectedUnavailable"]), len(observed))
@@ -200,11 +214,16 @@ async def run(work, args):
             source = fixture(work, args.video, args.audio)
         inventory(source)
         plan = {"sha256": digest(source), "bytes": source.stat().st_size, "cap": args.mib * 1048576}
+        if args.native_cpu:
+            plan["nativeCPU"] = True
         if not 0 < plan["cap"] < plan["bytes"]:
             raise ValueError("上限必须为正且小于原片大小")
-    async with trial.connect(BUILD, wifi=args.wifi) as files:
+    async with trial.connect(args.build, wifi=args.wifi) as files:
         plan = await stage(files, source, plan, args.resume)
-        print("请打开帧度，点「开始 OBS 六轨锁屏测试」，有进度后锁屏。", flush=True)
+        if plan.get("nativeCPU", False) is not args.native_cpu:
+            raise ValueError("设备上的引擎选择不符，请保持原有 --native-cpu 设置再续测。")
+        print("本轮使用 FFmpeg 和 libx265。" if args.native_cpu else "本轮验证硬件编码。", flush=True)
+        print("在帧度中点「开始 OBS 六轨锁屏测试」，有进度后锁屏。", flush=True)
         async with asyncio.timeout(1200):
             while True:
                 if await files.exists(ROOT + "/events.jsonl"):
@@ -216,7 +235,7 @@ async def run(work, args):
         if rows[-1]["event"] == "stopped":
             await reclaim(files, plan, data, None)
             raise ValueError(rows[-1]["error"])
-        stats = evidence(rows, plan)
+        stats = evidence(rows, plan, native_cpu=args.native_cpu)
         if source is None:
             source = work / "input.mkv"
             await files.pull(ROOT + "/input.mkv", str(source), progress_bar=False)
@@ -235,7 +254,7 @@ async def run(work, args):
         await reclaim(files, plan, data, output.stat().st_size)
     report = audit_pair(source, output, plan["cap"])
     end = stats["export"]
-    passed = (report["strict_match"] and stats["locked_to_finish"] and end.get("hardware") is True
+    passed = (report["strict_match"] and stats["locked_to_finish"] and stats["engine_verified"]
               and end.get("codedFrames") == report["output"]["video"]["decoded_frames"])
     print(json.dumps({"passed": passed, "device": stats, "media": report}, ensure_ascii=False, indent=2))
     return passed
@@ -249,8 +268,13 @@ if __name__ == "__main__":
     mode.add_argument("--sample", type=Path)
     parser.add_argument("--audio", type=Path)
     parser.add_argument("--wifi", action="store_true")
+    parser.add_argument("--native-cpu", action="store_true",
+                        help="指定 CPU 测试，核对帧度实际使用了 FFmpeg 和 libx265")
+    parser.add_argument("--build", type=int, choices=(211, 212), default=BUILD)
     parser.add_argument("--mib", type=int, default=1216)
     options = parser.parse_args()
+    if options.native_cpu and options.build < 212:
+        parser.error("内置引擎测试需要帧度 0.2.12 或更新版本")
     if not (options.video or options.sample or options.resume):
         parser.error("请指定 --sample、--video 或 --resume")
     if bool(options.video) != bool(options.audio):

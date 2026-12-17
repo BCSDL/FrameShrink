@@ -1,13 +1,13 @@
 # 帧度 · 在 Windows 上安装 iPhone 和 iPad 版
 
-下文的下载和签名流程用于标准版。可选的[原生 HEVC Main 10 引擎](native-engine.md)需要单独构建，标准版 IPA 不含该引擎。试用版沿用标准版的应用标识和版本号，安装前请确认签名工具选择的文件，避免意外覆盖已有应用。
+0.2.12 在原应用中内置 [FFmpeg 和 libx265](native-engine.md)。默认硬件加速。手动勾选「强制 CPU 软解软编」后，符合条件的 HEVC Main 10 MKV 可用内置引擎指定大小压缩。更新沿用原有的应用标识和签名团队，无需另装第二个帧度。
 
 设备需要 iOS 或 iPadOS 16 及以上。GitHub 提供未签名的 ARM64 真机包，个人签名在本机完成。登录、验证和证书由 Sidelight 管理。无线助手通过已配对的设备连接读取帧度版本，并在本机检查签名后的应用标识、设备和有效期。
 
 ## 第一次安装
 
 1. 安装 [Sidelight 官方 Windows 版](https://github.com/second-light/Sidelight/releases)。首次连接请用 USB 数据线，解锁手机，核实电脑后在手机上确认信任。若电脑看不到手机，先检查 Apple Devices 和 USB 驱动。Sidelight 可能在配对后自动启用[无线同步](https://github.com/second-light/Sidelight/blob/v1.0.2/docs/without-the-cable.md)。
-2. 打开 [0.2.11 下载页](https://github.com/BCSDL/FrameShrink/releases/tag/v0.2.11)，下载 `FrameShrink-0.2.11-iOS-unsigned.ipa` 和相邻的 `.ipa.sha256`。用 PowerShell 的 `Get-FileHash` 核对 SHA-256，或使用下方助手自动校验。
+2. 打开 [0.2.12 下载页](https://github.com/BCSDL/FrameShrink/releases/tag/v0.2.12)，下载 `FrameShrink-0.2.12-iOS-unsigned.ipa` 和相邻的 `.ipa.sha256`。用 PowerShell 的 `Get-FileHash` 核对 SHA-256，或使用下方助手自动校验。
 3. 点击 Sidelight 中央的 **Drop an app here** 选择 IPA，也可以拖入。核对左上角目标设备、应用名「帧度」、原始标识 `org.frameshrink.mobile` 和版本。在 Sidelight 本机登录自己的 Apple 账户。遇到要求撤销现有证书的提示，先取消，以免影响同一账户下其他应用。
 4. 只安装时保持 **Auto Refresh** 关闭，点击 **Install**。如需自动续签，在点击安装前打开该开关，首次启用可能会让 Sidelight 随 Windows 登录启动。等到 **Finished!** 后在手机上打开帧度。若系统要求，请在设备上核对开发者身份，按 [Apple 开发者模式说明](https://developer.apple.com/documentation/xcode/enabling-developer-mode-on-a-device) 自行操作。
 5. 先用一段短视频试导出，检查文件可播放、画面方向、声音同步和目标体积。原生版监视文件夹需保持应用在前台。确认外部保存的文件可用后再清理测试副本。
@@ -102,7 +102,7 @@ MKV 降码率目前限单声道或立体声 32 位浮点 PCM 转 AAC。录制了
 
 ### 复测方法
 
-在已配对的单台设备上安装对应的 211 测试构建，沿用下文的 Python 环境。样片需包含一条 HEVC Main 10 BT.2020 PQ 视频、两类 HDR10 静态元数据和六条 32 位浮点 PCM。只在本机和已配对设备之间传输。直接使用已有 MKV，或用全范围 BT.2020 PQ 视频及含六轨音频的 OBS 录屏生成 120 秒样片。
+当前脚本默认连接构建 212。复测 0.2.11 硬编时加 `--build 211`。在 212 上验收内置引擎时加 `--native-cpu`，续测也要带同一选项。测试计划写入设备后仍需手动点击开始。样片需包含一条 HEVC Main 10 BT.2020 PQ 视频、两类 HDR10 静态元数据和六条 32 位浮点 PCM。只在本机和已配对设备之间传输。直接使用已有 MKV，或用全范围 BT.2020 PQ 视频及含六轨音频的 OBS 录屏生成 120 秒样片。
 
 ```powershell
 $py = "$env:LOCALAPPDATA\Programs\Sidelight-CLI\device-tools\Scripts\python.exe"
@@ -144,7 +144,7 @@ $py = "$env:LOCALAPPDATA\Programs\Sidelight-CLI\device-tools\Scripts\python.exe"
 
 ## 真机对照测试
 
-使用已配对的单台设备和 Python 3.11 以上版本，需要 pymobiledevice3 11.77.5、FFmpeg 和 ffprobe。脚本校验 180 秒、1080p60 样片的大小及 SHA-256。自动生成样片需要与原测试一致的 FFmpeg 7.1.1 和 NVENC 环境，也可用 `--sample` 指定相同的原片。默认构建号 211，旧版加 `--build 208`、`--build 209` 或 `--build 210`。USB 连接时去掉 `--wifi`。
+使用已配对的单台设备和 Python 3.11 以上版本，需要 pymobiledevice3 11.77.5、FFmpeg 和 ffprobe。脚本校验 180 秒、1080p60 样片的大小及 SHA-256。自动生成样片需要与原测试一致的 FFmpeg 7.1.1 和 NVENC 环境，也可用 `--sample` 指定相同的原片。默认构建号 212，旧版加 `--build 211`、 `--build 208`、`--build 209` 或 `--build 210`。USB 连接时去掉 `--wifi`。
 
 ```powershell
 $py = "$env:LOCALAPPDATA\Programs\Sidelight-CLI\device-tools\Scripts\python.exe"
@@ -157,7 +157,7 @@ $py = "$env:LOCALAPPDATA\Programs\Sidelight-CLI\device-tools\Scripts\python.exe"
 
 ## 自行构建
 
-在装有 Xcode 和 XcodeGen 的 Mac 上，从仓库根目录运行 `python3 -B mobile-local/ios/package.py`。也可手动运行 [iOS device IPA](https://github.com/BCSDL/FrameShrink/actions/workflows/ios-device.yml) 并下载该次运行的构建产物。手动运行只生成构建产物。发布新版本时，工作流会向版本匹配的 Release 附加 IPA 和校验文件，保留已有同名附件。GitHub 构建无需 Apple 账户或个人证书。
+在装有 Xcode、XcodeGen、Python 3.12、pkg-config 和 CMake 3.31.6 的 Mac 上，从仓库根目录运行 `python3 -B mobile-local/ios/package.py`。也可手动运行 [iOS device IPA](https://github.com/BCSDL/FrameShrink/actions/workflows/ios-device.yml) 并下载该次运行的构建产物。手动运行只生成构建产物。发布新版本时，工作流会向版本匹配的 Release 附加 IPA 和校验文件，保留已有同名附件。GitHub 构建无需 Apple 账户或个人证书。
 
 ## 0.2.10 HDR10 锁屏验收
 

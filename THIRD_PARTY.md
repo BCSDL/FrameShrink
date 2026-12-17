@@ -25,12 +25,14 @@ when missing. The pinned upstream builds are [Gyan Essentials 9.1](https://githu
 and [Jellyfin FFmpeg 8.1.3-2 portable GPL](https://github.com/jellyfin/jellyfin-ffmpeg/releases/tag/v8.1.3-2).
 The setup archives do not contain those executables.
 
-## Optional native HEVC builds
+## Native mobile binaries from 0.2.12
 
-The standard Android system-codec APK and standard iOS IPA omit the following
-optional components. Treat combined preview binaries separately from the MIT
-source. Do not publish them without providing the applicable license notices,
-corresponding source and build materials and reviewing distribution terms.
+The combined Android APK is provided under GPLv3 and the combined iOS IPA
+under GPLv2. Original FrameShrink source remains MIT. Each mobile release
+provides the source tree, build scripts and corresponding third-party source
+archives alongside the unsigned binaries. See docs/native-engine.md for build
+commands. These packages come without warranty. Re-distribution must comply
+with the applicable licenses. No patent clearance is implied.
 
 - Android uses [FFmpegKit maintained min-gpl 8.1.9](https://github.com/ffmpegkit-maintained/ffmpeg/tree/469e560b89a9ba4cab357d2c306c676b0c611745)
   and smart-exception-common/java 0.2.1. The APK includes GPLv3 notices and
@@ -51,7 +53,7 @@ and the public mobile website distribute the interface and MIT wrapper. The
 device fetches the pinned runtime directly from the upstream npm distribution
 and verifies its SHA-256 before use. Media processing runs locally. The
 HarmonyOS development HAP embeds the full offline editor alongside the system
-transcoder. The iOS native app uses AVFoundation.
+transcoder. The iOS native app uses AVFoundation and the native engine described above.
 
 Upstream published these versions together in [release v12.15](https://github.com/ffmpegwasm/ffmpeg.wasm/releases/tag/v12.15).
 The [build recipe](https://github.com/ffmpegwasm/ffmpeg.wasm/blob/v12.15/Dockerfile)

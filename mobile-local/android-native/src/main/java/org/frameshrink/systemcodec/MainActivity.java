@@ -107,7 +107,7 @@ public final class MainActivity extends Activity {
                     i.getSystemWindowInsetRight(),i.getSystemWindowInsetBottom()); return i;
         });
         setContentView(scroll);
-        TextView title = text(layout, NativeEngine.INCLUDED ? "帧度 · 原生增强" : "帧度 · 系统编码"); title.setTextSize(26);
+        TextView title = text(layout, "帧度"); title.setTextSize(26);
         operation = choice(layout, "处理方式", "指定大小压缩", "仅变速", "旋转与镜像", "压缩并变速");
         description = text(layout, "");
         pick = button(layout,"选择原视频", v -> {
@@ -128,8 +128,9 @@ public final class MainActivity extends Activity {
         audioPolicy=choice(sizeOptions,"音频策略",AudioPolicy.LABELS);
         text(sizeOptions,"自动判断可能仅保留默认音轨。MKV 降码率支持浮点 PCM 转 AAC，MP4 支持一条 AAC。");
         cpu=new CheckBox(this);cpu.setText("CPU 软解软编");layout.addView(cpu);
-        if (NativeEngine.INCLUDED)
-            text(layout, "勾选后，MKV 中的 HEVC Main 10 由内置 FFmpeg 软件处理，其他规格使用系统软件编解码器。CPU 压缩可能较慢。");
+        text(layout, NativeEngine.INCLUDED
+                ? "勾选后，MKV 中的 HEVC Main 10（4:2:0）由内置 FFmpeg 软件处理，其他规格使用系统软件编解码器。CPU 压缩可能较慢。"
+                : "当前为 32 位进程。勾选后仅使用系统软件编解码器，缺少对应组件时会提示。");
         cpu.setOnCheckedChangeListener((view,checked)->updateControls());
         TextView profile=new TextView(this);
         profile.setVisibility(View.GONE);
@@ -469,7 +470,8 @@ public final class MainActivity extends Activity {
             } else {
                 j.attempt++; j.roundStart = SystemClock.elapsedRealtime();
                 Log.i(EXPORT_LOG, "encoding attempt=" + j.attempt + " bitrate=" + j.bitrate);
-                status.setText("系统编码 · 第 " + j.attempt + " 轮 · " + j.bitrate/1000 + " kb/s · " + j.backend);
+                String encoder = j.nativeEngine == null ? "系统编码" : "FFmpeg · libx265";
+                status.setText(encoder + " · 第 " + j.attempt + " 轮 · " + j.bitrate/1000 + " kb/s · " + j.backend);
             }
             if (j.nativeEngine != null) {
                 if (trial || !j.cpu || j.mkv == null) throw new IOException("原生编码任务配置无效。");
