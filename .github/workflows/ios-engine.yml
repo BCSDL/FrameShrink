@@ -1,0 +1,30 @@
+name: Optional iOS HEVC engine checks
+on:
+  workflow_dispatch:
+  push:
+    branches: ['codex/native-engine*']
+    paths: ['mobile-local/ios/**', '.github/workflows/ios-engine.yml']
+
+permissions:
+  contents: read
+jobs:
+  engine:
+    runs-on: macos-15
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        sdk: [iphoneos, iphonesimulator]
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - name: Build pinned private HEVC libraries
+        run: |
+          command -v pkg-config || brew install pkgconf
+          python3 -B mobile-local/ios/native_engine.py --sdk "${{ matrix.sdk }}"
