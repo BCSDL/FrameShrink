@@ -21,7 +21,7 @@ def long_plan():
                      {0: 500 * 1024**3, 1: 64 * 1024**3}, {0: round(60 * duration), 1: round(50 * duration)}, True,
                      {"keyframes": [(60 * n, 100. + n) for n in range(0, int(duration), 4)],
                       "first_time": 100., "end_time": 100. + duration})
-    return build_plan(info, Settings(target_bytes=target))
+    return build_plan(info, Settings(target_bytes=target, audio_policy="auto"))
 
 
 def samples(plan, ratios, audio_ratio=1):
@@ -162,7 +162,7 @@ def test_real_sample_seeks_and_measures_audio_and_video_in_offset_mkv(tmp_path):
                     "-threads:v", "1", "-c:v", "libx264", "-g", "12", "-c:a", "pcm_s16le",
                     "-output_ts_offset", "3", str(src)], check=True,
                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    plan = build_plan(probe(src), Settings(target_bytes=350_000, preset="fast"))
+    plan = build_plan(probe(src), Settings(target_bytes=350_000, preset="fast", audio_policy="auto"))
     assert plan.audio_actions[0]["codec"] == "aac"
     calls = []
     def progress(*args):

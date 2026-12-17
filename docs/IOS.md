@@ -92,7 +92,7 @@ $py = "$env:LOCALAPPDATA\Programs\Sidelight-CLI\device-tools\Scripts\python.exe"
 & $py -B -X utf8 tools/iphone_obs_trial.py --wifi --sample obs.mkv --mib 1216
 # 或者生成测试样片
 & $py -B -X utf8 tools/iphone_obs_trial.py --wifi --video pq.mp4 --audio recording.mkv
-# 猝然断开连接后，若样片和测试计划已传完，可重新读取
+# 断线后，若样片和测试计划已传完，可重新读取
 & $py -B -X utf8 tools/iphone_obs_trial.py --wifi --resume
 ```
 
