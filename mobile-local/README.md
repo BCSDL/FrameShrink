@@ -8,7 +8,7 @@ iOS 0.2.7 原生工程提供前台监视 MP4、MOV、M4V。可指定新任务的
 
 ## Android 和手机浏览器
 
-Android 10+ 还可安装单独的系统编码版 APK，使用 Media3 调用本机 MediaCodec。它适用于需要手机硬件加速的常规 H.264 短片，显示实际编码器名称及硬件标记，可与下面的离线 WebAssembly 版同时安装。具体输入条件及两种签名包见 [Android 系统编码版](android-native/README.md)。
+Android 10+ 还可安装单独的系统编码版 APK。0.2.11 支持用本机编解码器处理常规 H.264 或 HEVC 的 MP4、MKV，显示编解码能力，可强制选用系统软件编解码器。可以与离线 WebAssembly 版同时安装。具体输入条件及签名见 [Android 系统编码版](android-native/README.md)。
 
 Android 完整短片编辑版首次打开时下载并校验约 31 MiB 的引擎，以后可离线处理。可通过系统文件选择器选原片、编辑并另存。另提供完全内置引擎的开发构建。[Android 构建和安装](android/README.md)
 
@@ -22,7 +22,9 @@ python -m http.server 8080 --bind 127.0.0.1 --directory ../dist/mobile-local
 
 打开站点，等页顶出现“可离线使用”。引擎随站点缓存，文件留在当前设备。在 iPhone 或 iPad 的 Safari 分享菜单选择“添加到主屏幕”。实际导出受浏览器内存限制，切换应用或锁屏可能中断任务。[Apple 的安装说明](https://support.apple.com/en-az/guide/iphone/iphea86e5236/26/ios/26)
 
-手机本地网页版及使用同一引擎的客户端从 0.2.6 起支持以下独立操作。输入文件上限 96 MiB，重编和时间轴处理面向 10 分钟内的短片。可重新编码的画面为 1080p 以内的 H.264、8 位、逐行 SDR。引擎在手机上用 CPU 处理，使用系统硬编的 Android、iOS 等原生入口另列于下方。[ffmpeg.wasm 性能与限制](https://ffmpegwasm.netlify.app/docs/faq/)
+手机本地网页版使用 FFmpeg 在手机 CPU 上处理。文件上限 96 MiB，重编和时间轴处理面向 10 分钟内的短片。画面重编限 1080p 以内的 8 位逐行 SDR，默认保持 H.264。仅在指定大小模式下，可在高级设置允许将 HEVC 转为 H.264，换片或切换模式会重置此选项。已安装的旧版客户端不一定包含这些更新。[ffmpeg.wasm 性能与限制](https://ffmpegwasm.netlify.app/docs/faq/)
+
+仅压缩视频时，音轨原样复制。视频、音频和字幕合计最多十二轨。浏览器实测可保留 MKV 中的六条浮点 PCM，或混合的 PCM、FLAC、AC-3、MP3、AAC 和 E-AC-3。程序逐包比较音频内容、时刻、时长和附带信息，封装或校验不通过会停止。复制成功不代表支持将此格式变速或重新编码。
 
 | 操作 | 导出行为 |
 | --- | --- |
@@ -43,11 +45,11 @@ python -m http.server 8080 --bind 127.0.0.1 --directory ../dist/mobile-local
 
 ## iPhone 和 iPad 原生工程
 
-`ios/` 是 iOS 16 及以上的 SwiftUI 工程。0.2.10 在指定大小模式下，原片小于上限时直接复制，否则对支持的 MP4、M4V 和 MOV 使用 VideoToolbox 重编 H.264 或 HEVC 视频，原样带走音轨。无法容纳原音频时会提示提高上限。仅在明确开启兼容导出后才由系统选择导出参数，音频和元数据可能改变。iOS 26 及以上设备显示「可锁屏」后可锁屏继续，文件夹监视仍需前台运行。[音频格式、锁屏条件与真机数据](../docs/IOS.md)
+`ios/` 是 iOS 16 及以上的 SwiftUI 工程。0.2.11 在指定大小模式下，原片小于上限时直接复制，否则对支持的 MP4、M4V、MOV 和 MKV 使用 VideoToolbox 重编 H.264 或 HEVC 视频，默认保留各条音轨。可以查看本机编解码能力，手动选择强制 CPU 软解软编。兼容导出可能改变音频和元数据，需要手动开启。iOS 26 及以上设备显示「可锁屏」后可锁屏继续，文件夹监视仍需前台运行。[音频格式、锁屏条件与六轨 MKV 真机数据](../docs/IOS.md)
 
 0.2.6 新增仅变速、压缩并变速和旋转镜像。仅变速保留原视频包并改写轨道时间，带 AAC 时使用系统处理音频，默认保持音高。旋转镜像直接更新 MP4、MOV、M4V 的显示矩阵。需要实际改变像素方向、限制帧率或拆分时，可从应用打开本地短片编辑器。
 
-在有 Xcode 的 Mac 上安装 XcodeGen 后，在 `ios` 目录运行 `xcodegen generate` 并打开 `FrameShrink.xcodeproj`。GitHub Actions 在 Mac 上运行封装检查和 iPhone 模拟器测试。在 Windows 上可[下载未签名的真机包](https://github.com/BCSDL/FrameShrink/releases/tag/v0.2.10)，按[安装说明](../docs/IOS.md)在本机签名。也可以用 Safari 打开网页版。
+在有 Xcode 的 Mac 上安装 XcodeGen 后，在 `ios` 目录运行 `xcodegen generate` 并打开 `FrameShrink.xcodeproj`。GitHub Actions 在 Mac 上运行封装检查和 iPhone 模拟器测试。在 Windows 上可[下载未签名的真机包](https://github.com/BCSDL/FrameShrink/releases/tag/v0.2.11)，按[安装说明](../docs/IOS.md)在本机签名。也可以用 Safari 打开网页版。
 
 ## 手机控制电脑
 

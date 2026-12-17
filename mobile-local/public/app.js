@@ -15,7 +15,7 @@ const codecPanel = el("codecSupport").closest("details");
 codecPanel.addEventListener("toggle", async () => {
   if (!codecPanel.open || codecPanel.dataset.checked) return;
   codecPanel.dataset.checked = "1";
-  const lines = ["浏览器接口 · 解码 / 编码（不代表实际硬件路径）"];
+  const lines = ["浏览器接口 · 解码 / 编码（与离线 FFmpeg 的能力独立，不保证使用硬件）"];
   for (const [name,codec] of [["H.264","avc1.640028"],["HEVC 10 位","hvc1.2.4.L120.B0"],["AV1","av01.0.08M.08"]]) {
     const cfg = {codec,hardwareAcceleration:"prefer-hardware"};
     const dec = await codecSupport(globalThis.VideoDecoder,{...cfg,codedWidth:1920,codedHeight:1080});
@@ -51,12 +51,13 @@ el("cancel").onclick = () => {
 function reset() { clearResult(); status(el("source").files[0]?.name || "请选择视频"); }
 function showOptions() {
   const mode=el("mode").value;
-  for (const [id, visible] of Object.entries({sizeOpts:["size","combined"].includes(mode),speedOpts:["speed","combined"].includes(mode),
+  for (const [id, visible] of Object.entries({sizeOpts:["size","combined"].includes(mode),codecOpts:mode==="size",speedOpts:["speed","combined"].includes(mode),
        orientOpts:mode==="orient",splitOpts:mode==="split",qualityNote:mode==="quality"})) el(id).hidden=!visible;
   busy(false);
 }
 el("form").addEventListener("input", reset);
-el("mode").onchange = () => { showOptions(); reset(); };
+el("mode").onchange = () => { el("convertToH264").checked = false; showOptions(); reset(); };
+el("source").onchange = () => { el("convertToH264").checked = false; reset(); };
 showOptions();
 el("form").onsubmit = async event => {
   event.preventDefault();
@@ -68,7 +69,8 @@ el("form").onsubmit = async event => {
   current = ff;
   try {
     const limit = Number(el("cap").value), mode=el("mode").value;
-    const settings={mode,limitMiB:limit,speed:el("speed").value,fps:el("fps").value.trim(),pitch:el("pitch").checked,
+    const settings={mode,limitMiB:limit,convertToH264:mode==="size" && el("convertToH264").checked,
+                    speed:el("speed").value,fps:el("fps").value.trim(),pitch:el("pitch").checked,
                     angle:Number(el("angle").value),mirror:el("mirror").value,method:el("method").value};
     const needsEngine = mode==="size" ? file.size >= Math.floor(limit * 1024 ** 2) : !(mode==="orient" && settings.method==="metadata");
     if (needsEngine) {
@@ -92,7 +94,8 @@ el("form").onsubmit = async event => {
     savedName = result.name || (result.original ? file.name : file.name.replace(/(\.[^.]+)$/, "_"+suffix[mode]+"$1"));
     url = URL.createObjectURL(saved);
     const save = el("save"); save.href = url; save.download = savedName; save.hidden = false;
-    status((result.original ? "已保留原文件" : "已通过校验") + " · " + saved.size.toLocaleString() + " 字节");
+    status((result.original ? "已保留原文件" : result.converted ? "已转为 H.264 并通过校验" : "已通过校验") +
+           " · " + saved.size.toLocaleString() + " 字节");
   } catch (error) {
     if (current === ff) status("未生成成品 · " + (error.message || error));
   } finally {

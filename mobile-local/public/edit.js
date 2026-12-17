@@ -32,7 +32,8 @@ async function packets(ff, path, stream, subtitleData = false) {
     "-show_data_hash",
     "sha256",
     "-show_entries",
-    "packet=pts_time,duration_time,size,data_hash" + (subtitleData ? ",data" : ""),
+    "packet=pts_time,duration_time,size,data_hash" + (subtitleData ? ",data" : "") +
+      ":packet_side_data=side_data_type,skip_samples,discard_padding",
   ];
   if (subtitleData) opts.push("-show_data");
   const p = (await probe(ff, path, opts)).packets || [];
@@ -141,6 +142,24 @@ function verifyProperties(a, b, keys) {
     "轨道标记发生变化。",
   );
   compareTags(a.tags, b.tags);
+}
+function verifyCopiedAudio(a, b, ps, qs) {
+  verifyProperties(a, b, [
+    ...audioKeys, "codec_type", "profile", "bits_per_sample", "bits_per_raw_sample",
+    "codec_tag_string", "extradata_size", "extradata_hash",
+  ]);
+  ensure(!n(a.extradata_size) || a.extradata_hash, "无法核验音轨的编码配置。");
+  ensure(
+    ps.length === qs.length && ps.every((p, i) => {
+      const q = qs[i];
+      return p.data_hash && p.data_hash === q.data_hash && p.size === q.size &&
+        JSON.stringify(p.side_data_list || []) === JSON.stringify(q.side_data_list || []) &&
+        Math.abs(Number(p.pts_time) - Number(q.pts_time)) <= 0.000001 &&
+        (p.duration_time === q.duration_time ||
+          Math.abs(Number(p.duration_time) - Number(q.duration_time)) <= 0.000001);
+    }),
+    "复制音轨的包内容、播放时间或首尾裁剪信息发生变化。",
+  );
 }
 function verifyClock(ps, qs, origin, speed, tol, hashes, checkLengths) {
   ensure(ps.length === qs.length, "数据包数量改变。");
@@ -296,10 +315,9 @@ export async function editClip(ff, file, opt, status) {
     audios = streams.filter((s) => s.codec_type === "audio");
   ensure(
     videos.length === 1 &&
-      audios.length <= 4 &&
       streams.length <= 12 &&
       streams.every((s) => ["video", "audio", "subtitle"].includes(s.codec_type)),
-    "此编辑模式支持一个视频轨、最多四条 AAC 及普通文本字幕。附加数据轨请使用桌面版。",
+    "此编辑模式支持一条视频轨，连同音轨和字幕最多十二条轨道。附加数据轨请使用桌面版。",
   );
   const v = videos[0],
     duration = n(info.format.duration);
@@ -307,10 +325,12 @@ export async function editClip(ff, file, opt, status) {
     duration > 0 && duration <= 600 && duration / speed <= 3600,
     "手机本地支持 10 分钟内的输入；变速后最长 60 分钟。",
   );
-  ensure(
-    !v.disposition?.attached_pic && audios.every((s) => s.codec_name === "aac"),
-    "手机音频处理支持 AAC 音轨。",
-  );
+  ensure(!v.disposition?.attached_pic, "不支持将封面作为视频轨处理。");
+  if (speed !== 1)
+    ensure(
+      audios.length <= 4 && audios.every((s) => s.codec_name === "aac"),
+      "音频变速支持最多四条 AAC。仅压缩视频可保留多轨原声。",
+    );
   ensure(
     !hdrTransfer(v.color_transfer) && !(v.side_data_list || []).some(hdrSideData),
     "此素材包含 HDR，手机时间轴引擎无法核验其全部元数据。",
@@ -337,16 +357,22 @@ export async function editClip(ff, file, opt, status) {
             speed / capFps - Math.min(clock(v), (0.2 * speed) / capFps) - 0.000001,
       ));
   const encode = orient || quality || budgeted || limited;
+  const convert = mode === "size" && v.codec_name === "hevc";
   if (encode) {
     ensure(
-      v.codec_name === "h264" &&
+      (v.codec_name === "h264" || convert) &&
         v.pix_fmt === "yuv420p" &&
         v.width * v.height <= 1920 * 1080 &&
         !["smpte2084", "arib-std-b67"].includes(v.color_transfer) &&
         (!known(v.field_order) || v.field_order === "progressive") &&
         (v.side_data_list || []).every((side) => side.side_data_type === "Display Matrix"),
-      "需重编的手机任务支持 1080p 以内的逐行 H.264 8 位 SDR。MP4 的仅改方向标记可保留其他编码和 HDR。",
+      "画面重编支持 1080p 以内的逐行 H.264 8 位 SDR。指定大小时可另选将 8 位 SDR 的 HEVC 转为 H.264。",
     );
+    if (convert)
+      ensure(
+        opt.convertToH264 === true,
+        "离线引擎暂不能按原视频编码压缩此文件。若接受改为 H.264，请在「高级视频设置」中勾选兼容转换。",
+      );
   }
   const origin = speed === 1 ? 0 : Math.max(0, n(info.format.start_time));
   const splitAudio = speed !== 1 && audios.length > 0;
@@ -449,12 +475,12 @@ export async function editClip(ff, file, opt, status) {
   if (mov) args.push("-movie_timescale", "1000000", "-movflags", "+use_metadata_tags");
   const audioBytes =
     audios.reduce((sum, s) => sum + byStream.get(s.index).reduce((a, p) => a + n(p.size), 0), 0) / speed;
-  let bitrate = Math.floor(((cap * 0.98 - 2048 - audioBytes) * 8) / (duration / speed));
+  let bitrate = Math.floor((((cap - audioBytes) * 0.98 - 2048) * 8) / (duration / speed));
   let out, size;
   for (let attempt = 1; attempt <= (budgeted ? 3 : 1); attempt++) {
     status(
       budgeted
-        ? (combined ? "正在变速并压缩" : "正在压缩") + " · 第 " + attempt + " 轮"
+        ? (combined ? "正在变速并压缩" : convert ? "正在转为 H.264" : "正在压缩") + " · 第 " + attempt + " 轮"
         : orient
           ? "正在无损变换画面"
           : quality
@@ -506,6 +532,7 @@ export async function editClip(ff, file, opt, status) {
     if (s === v) {
       const swapped = orient && target[0] === 0;
       const expected = { ...s, width: swapped ? s.height : s.width, height: swapped ? s.width : s.height };
+      if (convert) expected.codec_name = "h264";
       if (swapped && s.sample_aspect_ratio)
         expected.sample_aspect_ratio = s.sample_aspect_ratio.split(":").reverse().join(":");
       verifyProperties(expected, b, videoKeys);
@@ -562,9 +589,11 @@ export async function editClip(ff, file, opt, status) {
         : n(qs.at(-1).pts_time) + n(qs.at(-1).duration_time);
       ensure(Math.abs(dstEnd - (srcEnd - origin) / speed) <= margin, "变速音轨的结束时间不符。");
     } else {
-      verifyProperties(s, b, s.codec_type === "subtitle" ? ["codec_name"] : audioKeys);
-      if (s.codec_type === "audio") ensure(s.extradata_hash === b.extradata_hash, "复制的音频编码配置改变。");
-      verifyClock(subtitleEvents(s, ps), subtitleEvents(s, qs), origin, speed, tolerance, true, true);
+      if (s.codec_type === "audio") verifyCopiedAudio(s, b, ps, qs);
+      else {
+        verifyProperties(s, b, ["codec_name"]);
+        verifyClock(subtitleEvents(s, ps), subtitleEvents(s, qs), origin, speed, tolerance, true, true);
+      }
     }
   }
   if (mov) {
@@ -594,5 +623,5 @@ export async function editClip(ff, file, opt, status) {
     "成品未通过完整解码。",
   );
   if (quality && size >= file.size) return { blob: file, original: true };
-  return { blob, original: false };
+  return { blob, original: false, converted: convert };
 }

@@ -7,7 +7,10 @@
 <form id="form"><label for="source">原视频</label><input type="file" id="source" accept="video/*,.mkv,.mov,.m4v" required>
 <label for="mode">处理方式</label><select id="mode"><option value="size">指定大小</option><option value="quality">最高画质</option><option value="speed">仅变速</option><option value="combined">压缩并变速</option><option value="orient">旋转与镜像</option><option value="split">原码流拆分</option></select>
 <div id="sizeOpts"><label for="cap">最终大小上限 <small>MiB</small></label><input type="number" id="cap" min="0.001" max="96" step="any" value="8" inputmode="decimal" required>
-<p class="hint">1 MiB = 1,048,576 字节。成品须小于上限。</p></div>
+<p class="hint">1 MiB = 1,048,576 字节。成品须小于上限。</p>
+<details id="codecOpts"><summary>高级视频设置</summary>
+<label class="check"><input type="checkbox" id="convertToH264">允许将 HEVC 转为 H.264</label>
+<p class="hint">仅用于指定大小压缩的 8 位 SDR 视频。更换视频编码会有画质损失，保留原封装、分辨率、播放时间和全部音轨。原片已小于上限时直接复制。</p></details></div>
 <p id="qualityNote" class="hint" hidden>无损编码并核对解码像素。若原文件更小，保留原文件。</p>
 <div id="speedOpts" hidden><label for="speed">播放倍速</label><input id="speed" value="2" type="text" placeholder="例如 0.5、2、3/2" required>
 <p class="hint">按源片当前播放速度计算，默认保留所有原帧和原音高。</p><details><summary>高级设置</summary>
@@ -22,8 +25,8 @@
 <p class="hint">至少填一项。同时填写时按先达到的条件拆分，成品打包为 ZIP。</p></div>
 <details><summary>本机音视频能力</summary>
 <label for="codecMode">处理引擎</label><select id="codecMode"><option value="cpu">CPU 软解软编 · 本地离线引擎</option></select>
-<p class="hint">此编辑器只提供 CPU 处理。原样复制无需解码。硬件压缩请使用对应的原生客户端。</p>
+<p class="hint">离线编辑器自带 FFmpeg，用 CPU 处理。仅压缩视频时原样复制音轨并逐包校验，可保留六条浮点 PCM 或混合格式音轨。连同视频和字幕最多十二条轨道。音频变速支持最多四条 AAC。</p>
 <p id="codecSupport" class="hint" aria-live="polite">展开后检测浏览器可用的编解码格式。</p></details>
 <div class="actions"><button id="start" type="submit">开始处理</button><button type="button" id="cancel" hidden>取消</button></div></form>
 <section aria-live="polite"><strong id="status">请选择视频</strong><progress id="progress" max="1" hidden></progress><a id="save" hidden>保存成品</a></section>
-<footer>手机离线引擎适合 96 MiB 以内的短片。压缩和无损像素编辑支持 10 分钟、1080p 以内的 H.264 8 位 SDR；MP4 方向标记编辑也可保留 HDR。<br><a class="notices" href="./licenses/THIRD_PARTY.txt">开源组件与许可</a></footer></main><script type="module" src="./app.js"></script></body></html>
+<footer>离线引擎适合 96 MiB、10 分钟以内的短片。画面重编支持 1080p 以内的 8 位 SDR，默认保持 H.264。指定大小时可选将 HEVC 转为 H.264。MP4 仅改显示方向也可保留 HDR。<br><a class="notices" href="./licenses/THIRD_PARTY.txt">开源组件与许可</a></footer></main><script type="module" src="./app.js"></script></body></html>

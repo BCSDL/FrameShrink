@@ -79,6 +79,7 @@ def verify(browser, http, source, target, fixtures):
     assert page.locator("#save").is_hidden()
     assert "未生成成品" in page.locator("#status").inner_text()
     verify_edits(page, target, fixtures)
+    verify_cpu_codecs(page, target, fixtures[-1])
     verify_split(page, target)
     context.close()
     return message
@@ -205,6 +206,79 @@ def verify_edits(page, target, fixtures):
     assert page.locator("#save").is_hidden() and "HDR" in page.locator("#status").inner_text()
 
 
+def audio_signature(path):
+    data = media(path, "-select_streams", "a", "-show_data_hash", "sha256", "-show_entries",
+                 "stream=codec_name,sample_rate,channels,channel_layout,sample_fmt,bits_per_sample,"
+                 "bits_per_raw_sample,extradata_hash:stream_disposition:stream_tags=language,title:"
+                 "packet=stream_index,pts_time,duration_time,size,data_hash:packet_side_data")
+    # Interleaving between tracks may change. Each track's ordered packets must match.
+    return data["streams"], sorted(data["packets"], key=lambda p: p["stream_index"])
+
+
+def verify_cpu_codecs(page, target, hdr):
+    def submit():
+        page.click("#start")
+        page.wait_for_function("!document.querySelector('#start').disabled", timeout=120000)
+        return page.locator("#status").inner_text()
+
+    page.select_option("#mode", "size")
+    page.locator("#codecOpts").evaluate("e => e.open = true")
+    conversion = page.locator("#convertToH264")
+    assert not conversion.is_checked()
+    for encoder, codecs in [
+        ("libx265", ["pcm_f32le"] * 6),
+        ("libx264", ["pcm_f32le", "flac", "ac3", "libmp3lame", "aac", "eac3"]),
+    ]:
+        source = target.with_name(encoder + "-audio.mkv")
+        cmd = ["-y", "-f", "lavfi", "-i", "testsrc2=s=160x96:r=24:d=1"]
+        for i in range(len(codecs)):
+            cmd += ["-f", "lavfi", "-i", f"sine=f={400 + i * 100}:r=48000:d=1"]
+        cmd += ["-map", "0:v"]
+        for i, codec in enumerate(codecs):
+            cmd += ["-map", f"{i+1}:a", f"-c:a:{i}", codec, f"-metadata:s:a:{i}", f"title=Track{i + 1}"]
+        if encoder == "libx265":
+            cmd += ["-x265-params", "pools=2:log-level=error"]
+        ff(*cmd, "-c:v", encoder, "-preset", "ultrafast", "-crf", "10", "-pix_fmt", "yuv420p", "-ac", "2",
+           "-disposition:a:0", "default", "-color_range", "tv", "-colorspace", "bt709",
+           "-color_primaries", "bt709", "-color_trc", "bt709", source)
+        cap = source.stat().st_size - 19000
+        page.set_input_files("#source", source)
+        assert not conversion.is_checked()
+        page.fill("#cap", str(cap / 1048576))
+        if encoder == "libx265":
+            assert "高级视频设置" in submit() and page.locator("#save").is_hidden()
+            conversion.set_checked(True)
+        message = submit()
+        assert page.locator("#save").is_visible(), message
+        assert ("已转为 H.264" in message) == (encoder == "libx265")
+        with page.expect_download() as download:
+            page.click("#save")
+        output = target.with_suffix(".mkv")
+        download.value.save_as(output)
+        assert 0 < output.stat().st_size < cap < source.stat().st_size
+        original_audio = audio_signature(source)
+        assert len(original_audio[0]) == 6 and original_audio[1] and original_audio == audio_signature(output)
+        assert media(output, "-select_streams", "v", "-show_streams")["streams"][0]["codec_name"] == "h264"
+        assert sorted(p["pts_time"] for p in video_packets(source)) == sorted(p["pts_time"] for p in video_packets(output))
+        ff("-xerror", "-i", output, "-map", "0", "-f", "null", "-")
+    page.fill("#cap", "0.001")
+    assert "保留音轨" in submit() and page.locator("#save").is_hidden()
+    page.select_option("#mode", "speed")
+    assert conversion.is_hidden()
+    page.fill("#speed", "2")
+    assert "音频变速" in submit() and page.locator("#save").is_hidden()
+    page.select_option("#mode", "size")
+    ten_bit = target.with_name("ten-bit.mkv")
+    ff("-y", "-f", "lavfi", "-i", "testsrc2=s=128x96:r=24:d=0.5", "-c:v", "libx265",
+       "-preset", "ultrafast", "-pix_fmt", "yuv420p10le", "-x265-params", "pools=2:log-level=error", ten_bit)
+    page.set_input_files("#source", ten_bit)
+    conversion.set_checked(True)
+    assert "8 位 SDR" in submit() and page.locator("#save").is_hidden()
+    page.set_input_files("#source", hdr)
+    conversion.set_checked(True)
+    assert "HDR" in submit() and page.locator("#save").is_hidden()
+
+
 def verify_split(page, target):
     source = target.with_name("split-input.mp4")
     ff("-y", "-f","lavfi","-i","testsrc2=s=160x96:r=30:d=3", "-f","lavfi","-i","sine=r=48000:d=3",
@@ -263,7 +337,8 @@ def main():
                     browser = getattr(pw, engine).launch()
                     try:
                         message = verify(browser, http, source, Path(tmp) / "saved.mp4", fixtures)
-                        print(f"{engine} offline export: {message}; copy, cancellation, size, speed, orientation, lossless and split checks passed.", flush=True)
+                        print(f"{engine} offline export: {message}; copy, cancellation, size, speed, orientation, "
+                              "lossless, HEVC conversion, multi-audio and split checks passed.", flush=True)
                     finally:
                         browser.close()
         finally:
