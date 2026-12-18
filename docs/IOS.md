@@ -4,6 +4,8 @@
 
 设备需要 iOS 或 iPadOS 16 及以上。GitHub 提供未签名的 ARM64 真机包，个人签名在本机完成。登录、验证和证书由 Sidelight 管理。无线助手通过已配对的设备连接读取帧度版本，并在本机检查签名后的应用标识、设备和有效期。
 
+0.2.12 已通过 iPhone 原位升级和[六轨 HDR10 真机测试](native-engine.md)。本次测的是 CPU 软解软编，锁屏数据仍以 0.2.11 的硬件测试为准。
+
 ## 第一次安装
 
 1. 安装 [Sidelight 官方 Windows 版](https://github.com/second-light/Sidelight/releases)。首次连接请用 USB 数据线，解锁手机，核实电脑后在手机上确认信任。若电脑看不到手机，先检查 Apple Devices 和 USB 驱动。Sidelight 可能在配对后自动启用[无线同步](https://github.com/second-light/Sidelight/blob/v1.0.2/docs/without-the-cable.md)。
@@ -115,7 +117,7 @@ $py = "$env:LOCALAPPDATA\Programs\Sidelight-CLI\device-tools\Scripts\python.exe"
 & $py -B -X utf8 tools/iphone_obs_trial.py --wifi --resume
 ```
 
-打开帧度，点「开始 OBS 六轨锁屏测试」，等到编码进度开始增长再锁屏。手动启动无需挂载开发者镜像。脚本只接受锁屏后仍有编码进度、结束时受保护数据仍不可读且保持后台的记录。还会核对实际硬编、严格小于大小上限、全片解码、画面时刻、六条音轨的逐包摘要和五处 HDR10 静态信息。手机完成传输并核对目录后回收本次测试文件，电脑只在终端打印摘要。
+打开帧度，点「开始 OBS 六轨锁屏测试」，等到编码进度开始增长再锁屏。手动启动无需挂载开发者镜像。脚本只接受锁屏后仍有编码进度、结束时受保护数据仍不可读且保持后台的记录。还会核对实际编码器是否符合所选模式、严格小于大小上限、全片解码、画面时刻、六条音轨的逐包摘要和五处 HDR10 静态信息。手机完成传输并核对目录后回收本次测试文件，电脑只在终端打印摘要。
 
 ## 0.2.10 音频格式与音轨记录
 

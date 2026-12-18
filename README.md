@@ -148,7 +148,7 @@ Windows 安装后从开始菜单打开帧度。已在本机打包的源码工作
 
 ## 加速和占用
 
-选择「强制 CPU 软解软编」可以一次关闭本次转码的硬件加速。复制的轨道无需编解码，编码器不可用时会提示。桌面端的音频转码走 FFmpeg 软件编解码路径。在 iPhone 和 Android 原生测试版中，可以查看本机报告的音视频编解码能力，缺少所需硬件时可手动切换到 CPU。实际处理仍取决于系统提供的软件编解码器、源片规格和应用支持的封装。[iOS 测试版与锁屏验收](docs/IOS.md) · [Android 系统编码版](mobile-local/android-native/README.md)
+选择「强制 CPU 软解软编」可以一次关闭本次转码的硬件加速。复制的轨道无需编解码，编码器不可用时会提示。桌面端的音频转码走 FFmpeg 软件编解码路径。iPhone 和 Android 可查看系统报告的音视频编解码能力。0.2.12 增加了针对 MKV 内 HEVC Main 10 的 CPU 路径，其他格式仍受系统软件编解码器和封装支持范围限制。[iOS 安装与锁屏验收](docs/IOS.md) · [Android 原生版](mobile-local/android-native/README.md)
 
 - 自动：优先单个兼容 GPU，先预检 NVDEC→NVENC 或 QSV→QSV 的同设备解码／编码，帧不必往返系统内存。硬解失败优先保留 GPU 编码，仅回退 CPU 解码，并在日志中说明；编码也不支持时，自动模式才回退 CPU 编码。
 - CPU：x264、x265、AOM。
