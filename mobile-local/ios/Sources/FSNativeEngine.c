@@ -55,7 +55,11 @@ static int open_encoder(Engine *s) {
     enc->bit_rate = s->bit_rate;
     enc->max_b_frames = 0;
     enc->time_base = s->input->time_base;
-    enc->framerate = av_guess_frame_rate(s->source, s->input, NULL);
+    // Budget against the complete sample table, including variable durations.
+    // Presentation timestamps are still passed through unmodified.
+    enc->framerate = s->input->avg_frame_rate;
+    if (enc->framerate.num <= 0 || enc->framerate.den <= 0)
+        enc->framerate = av_guess_frame_rate(s->source, s->input, NULL);
     CHECK(enc->framerate.num > 0 && enc->framerate.den > 0);
     enc->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
     // Reordering would break the Matroska bridge. The bridge restores the
@@ -69,9 +73,22 @@ static int open_encoder(Engine *s) {
     const int cores = av_cpu_count();
     if (cores > 4) workers = cores >= 6 ? 4 : 3;
 #endif
-    char params[96];
-    snprintf(params, sizeof(params),
+    char params[192];
+    int used = snprintf(params, sizeof(params),
              "bframes=0:pools=%d:frame-threads=2:rc-lookahead=8:log-level=error", workers);
+    CHECK(used > 0 && (size_t)used < sizeof(params));
+    // ABR alone can forget its earlier overshoot after a scene change.
+    // Let the encoder carry a two-second VBV across scenes without filler.
+    // Start with at most one second or 0.84% of the clip, whichever is less.
+    // This limits drift, but only the final byte check can prove compliance.
+    double seconds = s->input->nb_frames * av_q2d(av_inv_q(enc->framerate));
+    const int kbps = s->bit_rate / 1000;
+    if (seconds >= 30 && kbps > 0) {
+        int initial = seconds >= 120 ? 500 : (int)(seconds * (500.0 / 120.0));
+        int added = snprintf(params + used, sizeof(params) - used,
+            ":vbv-maxrate=%d:vbv-bufsize=%d:vbv-init=0.%03d", kbps, kbps * 2, initial);
+        CHECK(added > 0 && (size_t)added < sizeof(params) - used);
+    }
     CALL(av_opt_set(enc->priv_data, "x265-params", params, 0));
     CALL(avcodec_open2(enc, codec, NULL));
     s->step = "写入临时视频头";
