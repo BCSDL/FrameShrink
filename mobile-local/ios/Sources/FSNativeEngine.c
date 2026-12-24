@@ -6,8 +6,12 @@
 #include <string.h>
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
+#include <libavutil/cpu.h>
 #include <libavutil/opt.h>
 #include <libavutil/pixdesc.h>
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#endif
 
 /* A single MP4 video track staged by fs_extract. No URLs, filters,
  * resampling or automatic choice of decoder/encoder/pixel format. */
@@ -58,8 +62,17 @@ static int open_encoder(Engine *s) {
     // source's exact mastering/display SEIs, never guessed luminance values.
     CALL(av_opt_set(enc->priv_data, "preset", "veryfast", 0));
     CALL(av_opt_set(enc->priv_data, "profile", "main10", 0));
-    CALL(av_opt_set(enc->priv_data, "x265-params",
-                    "bframes=0:pools=2:frame-threads=2:rc-lookahead=8:log-level=error", 0));
+    // Give wavefront workers more cores on larger phones. Leave capacity
+    // for the two decoder threads and keep frame buffering unchanged.
+    int workers = 2;
+#if defined(__APPLE__) && TARGET_OS_IOS && !TARGET_OS_SIMULATOR
+    const int cores = av_cpu_count();
+    if (cores > 4) workers = cores >= 6 ? 4 : 3;
+#endif
+    char params[96];
+    snprintf(params, sizeof(params),
+             "bframes=0:pools=%d:frame-threads=2:rc-lookahead=8:log-level=error", workers);
+    CALL(av_opt_set(enc->priv_data, "x265-params", params, 0));
     CALL(avcodec_open2(enc, codec, NULL));
     s->step = "写入临时视频头";
     s->track = avformat_new_stream(s->output, NULL);

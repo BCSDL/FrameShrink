@@ -35,6 +35,15 @@ final class EditTests: XCTestCase {
         return times
     }
 
+    func testNativeBudgetUsesDurationAndVideoBytesOnly() {
+        let b: Int64 = 5_068_000
+        XCTAssertEqual(VideoCompression.initialBudget(available: b, seconds: 4, native: true), 4_941_300)
+        XCTAssertEqual(VideoCompression.initialBudget(available: b, seconds: 1, native: true), 4_915_960)
+        XCTAssertEqual(VideoCompression.initialBudget(available: b, seconds: 120, native: true), 5_017_320)
+        XCTAssertEqual(VideoCompression.initialBudget(available: b, seconds: 4, native: false), 5_017_320)
+        XCTAssertEqual(VideoCompression.initialBudget(available: 5000, seconds: 4, native: true), 4500)
+    }
+
     func testBundledCPUForReorderedHDR10MKV() async throws {
         let fixture = Bundle(for: type(of: self)).url(forResource: "six-hdr", withExtension: "mkv")
         XCTAssertEqual(fixture != nil, NativeEngine.available)
@@ -52,6 +61,10 @@ final class EditTests: XCTestCase {
         XCTAssertTrue(worker.status.contains("libx265"))
         XCTAssertEqual(result.frames, 120)
         XCTAssertTrue((1...3).contains(result.attempts))
+        XCTAssertTrue(result.history.allSatisfy { $0.videoBudget > 0 && $0.seconds > 0 })
+        XCTAssertTrue(result.history.dropLast().allSatisfy { Int64($0.bytes) >= limit })
+        let actual = try XCTUnwrap(output.resourceValues(forKeys: [.fileSizeKey]).fileSize)
+        XCTAssertEqual(result.history.last?.bytes, actual)
         XCTAssertEqual(output.pathExtension, "mkv")
         XCTAssertLessThan(Int64(try XCTUnwrap(output.resourceValues(forKeys: [.fileSizeKey]).fileSize)), limit)
 

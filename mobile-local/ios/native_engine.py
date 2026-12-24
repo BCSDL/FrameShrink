@@ -46,6 +46,12 @@ def compile_engine(work, sdk):
     jobs = str(min(8, os.cpu_count() or 2))
     xsrc = root / "x265_4.1/source"
     build = root / "x265-build"
+    device = sdk == "iphoneos"
+    # x265 4.1 invokes clang++ directly for .S files, bypassing the iOS
+    # toolchain flags. Otherwise an arm64 Mac emits macOS objects that pass
+    # lipo's arch check. ASM_FLAGS is a CMake list, not a shell command.
+    asm_flags = [f"-DASM_FLAGS:STRING=-target;{target};-isysroot;{sdkroot}"] if device else []
+    neon = "ON" if device else "OFF"
     # No shared libraries, command-line tools or host Homebrew libraries.
     subprocess.run([
         "cmake", "-S", xsrc, "-B", build, "-DCMAKE_SYSTEM_NAME=iOS",
@@ -54,11 +60,19 @@ def compile_engine(work, sdk):
         "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_INSTALL_PREFIX=" + str(prefix),
         "-DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY", "-DENABLE_CLI=OFF",
         "-DENABLE_SHARED=OFF", "-DENABLE_PIC=ON", "-DHIGH_BIT_DEPTH=ON",
-        "-DMAIN12=OFF", "-DENABLE_ASSEMBLY=OFF", "-DENABLE_NEON=OFF",
+        "-DMAIN12=OFF", "-DENABLE_ASSEMBLY=" + neon, "-DENABLE_NEON=" + neon, *asm_flags,
+        # x265 disables runtime feature detection on CMAKE_SYSTEM_NAME=iOS.
+        # Use baseline arm64 NEON only, including on older iOS 16 devices.
+        "-DENABLE_NEON_DOTPROD=OFF", "-DENABLE_NEON_I8MM=OFF",
         "-DENABLE_SVE=OFF", "-DENABLE_SVE2=OFF", "-DENABLE_LIBNUMA=OFF",
         "-DENABLE_LIBVMAF=OFF", "-DENABLE_HDR10_PLUS=OFF",
     ], check=True, cwd=root)
     subprocess.run(["cmake", "--build", build, "--parallel", jobs, "--target", "install"], check=True)
+    if device:
+        symbols = subprocess.check_output(["xcrun", "nm", "-gU", prefix / "lib/libx265.a"], text=True)
+        if "_x265_dct16_neon" not in symbols or "setupNeonPrimitives" not in symbols:
+            raise RuntimeError("Missing x265 Main 10 arm64 NEON assembly or dispatch")
+        print("Verified x265 Main 10 NEON assembly and dispatch", target, flush=True)
     ff = root / "ffmpeg-8.1.3"
     flags = f"-target {target} -isysroot {sdkroot}"
     env = dict(os.environ, PKG_CONFIG_PATH="", PKG_CONFIG_LIBDIR=str(prefix / "lib/pkgconfig"))

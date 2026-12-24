@@ -109,6 +109,8 @@ final class DeviceTrial: ObservableObject {
             report = nil
             worker.onExportProgress = nil
             worker.discard()
+            // Keep the final locked export alive through the move and log close.
+            worker.finishBackground(success: phase == "done" && !Task.isCancelled)
         }
         do {
             guard !fm.fileExists(atPath: file.path), fm.createFile(atPath: file.path, contents: nil) else {
@@ -200,7 +202,8 @@ final class DeviceTrial: ObservableObject {
             throw ExportError.message("当前安装包未包含原生 CPU 引擎")
         }
         log("start", ["nativeCPU": nativeCPU])
-        await worker.process(clip, cap: cap, allowConversion: false, cpu: nativeCPU)
+        await worker.process(clip, cap: cap, allowConversion: false, cpu: nativeCPU,
+                             deferBackgroundFinish: name == "lock")
         let elapsed = seconds()
         try Task.checkCancellation()
         guard let product = worker.product, let result = worker.encoding else {
@@ -212,7 +215,10 @@ final class DeviceTrial: ObservableObject {
         }
         let bytes = try product.url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
         try FileManager.default.moveItem(at: product.url, to: output)
-        log("completed", ["bytes": bytes, "elapsed": elapsed, "hardware": result.hardware, "encoder": result.encoder,
+        let passes: [[String: Any]] = result.history.map {
+            ["videoBudget": $0.videoBudget, "bytes": $0.bytes, "seconds": $0.seconds]
+        }
+        log("completed", ["passes": passes, "bytes": bytes, "elapsed": elapsed, "hardware": result.hardware, "encoder": result.encoder,
                           "attempts": result.attempts, "codedFrames": result.frames, "backgroundMode": worker.backgroundMode])
         return String(format: "%.2f 秒，%.2f MiB", elapsed, Double(bytes) / 1048576)
     }

@@ -40,15 +40,17 @@ enum MKVBridge {
         // table cost. Only the finished Matroska file decides acceptance.
         let space = cap - retained
         var videoCap = space + table
-        var attempts = 0
+        var history: [VideoCompression.Attempt] = []
         for _ in 0..<3 {
             try Task.checkCancellation()
-            let previous = attempts
+            let started = ContinuousClock.now
+            let previous = history.count
             let result = try await VideoCompression.run(movie, output: encoded, cap: videoCap, cpu: cpu,
-                                                        mkvVideo: true, maxAttempts: 3 - attempts) { p, pass, frames in
+                                                        mkvVideo: true, maxAttempts: 1) { p, pass, frames in
                 progress(0.04 + 0.90 * p, previous + pass, frames)
             }
-            attempts += result.attempts
+            guard let video = result.history.first else { throw ExportError.message("未能确认视频编码结果") }
+            let attempts = previous + 1
             progress(0.94, attempts, result.frames)
             try check { fs_remux(source.path, work.path, encoded.path, output.path, $0, $1) }
             var fresh = output
@@ -56,14 +58,20 @@ enum MKVBridge {
             guard let bytes = try fresh.resourceValues(forKeys: [.fileSizeKey]).fileSize, bytes > 0 else {
                 throw ExportError.message("MKV 成品写入失败")
             }
+            history.append(.init(videoBudget: video.videoBudget, bytes: bytes, since: started))
             if Int64(bytes) < cap {
                 try AudioStrategy.verifyMKV(output, source: source, folder: work, cap: cap, policy: policy)
                 progress(1, attempts, result.frames)
-                return .init(hardware: result.hardware, encoder: result.encoder, frames: result.frames, attempts: attempts)
+                return .init(hardware: result.hardware, encoder: result.encoder, frames: result.frames, history: history)
             }
             try files.removeItem(at: output)
             try files.removeItem(at: encoded)
-            videoCap -= Int64(bytes) - cap + max(4096, space / 50)
+            // Correct the measured overshoot relative to the video payload.
+            // Subtracting it directly can exhaust the remaining budget when
+            // a very short clip overshoots by more than its own allocation.
+            let ratio = Double(space - 1) / Double(Int64(bytes) - retained)
+            let reduced = Int64(Double(videoCap - table) * min(0.98, ratio * 0.98))
+            videoCap = table + reduced
             guard attempts < 3, videoCap > table + 4096 else { break }
         }
         throw ExportError.message("在当前音轨和画面规格下无法满足上限，未交付超限文件")

@@ -15,6 +15,9 @@ final class ContinuedExport {
     private var cancelWork: (() -> Void)?
     private var shortTask = UIBackgroundTaskIdentifier.invalid
     private var continuedTask: BGTask?
+    private var progressAttempt = 0
+    private var attemptStart: Int64 = 0
+    private var displayedPercent = -1
     private var waiting: CheckedContinuation<String, Never>?
     private var timeout: Task<Void, Never>?
 
@@ -112,7 +115,10 @@ final class ContinuedExport {
                 self.expire("continued")
             }
         }
-        task.progress.totalUnitCount = 1000
+        // Each retry uses the remaining units. Even two retries after 98.5%
+        // must leave enough precision to report a long export continuously.
+        progressAttempt = 0
+        task.progress.totalUnitCount = 1_000_000_000
         task.progress.completedUnitCount = 0
         mode = "continued"
         endShortTask()
@@ -120,17 +126,27 @@ final class ContinuedExport {
     }
     #endif
 
-    func update(_ progress: Double) {
+    func update(_ progress: Double, attempt: Int = 1) {
         #if compiler(>=6.2)
         guard #available(iOS 26.0, *), let task = continuedTask as? BGContinuedProcessingTask,
-              progress.isFinite else { return }
-        // Reserve the last unit until the exported file passes verification.
-        let units = min(999, Int64(max(0, min(1, progress)) * 1000))
+              progress.isFinite, attempt > 0, attempt >= progressAttempt else { return }
         let previous = task.progress.completedUnitCount
+        if attempt > progressAttempt {
+            progressAttempt = attempt
+            attemptStart = previous
+            displayedPercent = -1
+        }
+        let total = task.progress.totalUnitCount
+        let fraction = max(0, min(1, progress))
+        // Reserve the last unit until the exported file passes verification.
+        let units = min(total - 1, attemptStart + Int64(fraction * Double(total - attemptStart)))
         guard units > previous else { return }
         task.progress.completedUnitCount = units
-        if units / 10 != previous / 10 {
-            task.updateTitle(task.title, subtitle: "正在导出 · \(units / 10)%")
+        let percent = min(99, Int(fraction * 100))
+        if percent != displayedPercent {
+            displayedPercent = percent
+            let label = attempt > 1 ? "第 \(attempt) 轮" : "正在导出"
+            task.updateTitle(task.title, subtitle: "\(label) · \(percent)%")
         }
         #endif
     }

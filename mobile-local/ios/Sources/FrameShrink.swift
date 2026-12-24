@@ -59,10 +59,10 @@ final class Exporter: ObservableObject {
     private var continued = false
 
     private func report(_ fraction: Double, _ pass: Int, _ frames: Int) {
-        guard busy && !cancelled else { return }
+        guard busy && !cancelled && pass >= attempt else { return }
         attempt = pass
         processedFrames = frames
-        if continued { ContinuedExport.shared.update(fraction) }
+        if continued { ContinuedExport.shared.update(fraction, attempt: pass) }
         let mode = backgroundMode == "continued" ? "可锁屏" : "建议保持前台"
         let label = pass > 1 ? "第 \(pass) 次 · " : ""
         status = "\(label)\(Int(fraction * 100))% · 已处理 \(frames) 帧 · \(mode)"
@@ -84,9 +84,16 @@ final class Exporter: ObservableObject {
         pending = nil
     }
 
+    func finishBackground(success: Bool) {
+        guard continued else { return }
+        continued = false
+        ContinuedExport.shared.finish(success: success)
+    }
+
     func process(_ source: URL, cap: Int64, allowConversion: Bool, edit: MovieEdit = .none,
-                 manual: Bool = true, audio: AudioPolicy = .copy, cpu: Bool = false) async {
-        guard !busy else { return }
+                 manual: Bool = true, audio: AudioPolicy = .copy, cpu: Bool = false,
+                 deferBackgroundFinish: Bool = false) async {
+        guard !busy, !continued else { return }
         busy = true
         product = nil
         cancelled = false
@@ -94,12 +101,11 @@ final class Exporter: ObservableObject {
         attempt = 0
         processedFrames = 0
         backgroundMode = "foreground"
-        continued = false
         discard()
         defer {
             if continued {
                 backgroundMode = ContinuedExport.shared.mode
-                ContinuedExport.shared.finish(success: product != nil)
+                if !deferBackgroundFinish { finishBackground(success: product != nil) }
             }
             busy = false
             session = nil

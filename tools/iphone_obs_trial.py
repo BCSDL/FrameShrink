@@ -270,7 +270,7 @@ if __name__ == "__main__":
     parser.add_argument("--wifi", action="store_true")
     parser.add_argument("--native-cpu", action="store_true",
                         help="指定 CPU 测试，核对帧度实际使用了 FFmpeg 和 libx265")
-    parser.add_argument("--build", type=int, choices=(211, 212), default=BUILD)
+    parser.add_argument("--build", type=int, choices=tuple(b for b in trial.VERSIONS if b >= 211), default=BUILD)
     parser.add_argument("--mib", type=int, default=1216)
     options = parser.parse_args()
     if options.native_cpu and options.build < 212:

@@ -4,11 +4,25 @@ import VideoToolbox
 /// Only the video elementary stream passes through an encoder. All other
 /// tracks and the movie-level timeline come from the original container.
 enum VideoCompression {
+    struct Attempt: Sendable {
+        let videoBudget: Int64
+        let bytes: Int
+        let seconds: Double
+
+        init(videoBudget: Int64, bytes: Int, since start: ContinuousClock.Instant) {
+            self.videoBudget = videoBudget
+            self.bytes = bytes
+            let t = start.duration(to: .now).components
+            seconds = Double(t.seconds) + Double(t.attoseconds) / 1e18
+        }
+    }
+
     struct Result: Sendable {
         let hardware: Bool
         let encoder: String
         let frames: Int
-        let attempts: Int
+        let history: [Attempt]
+        var attempts: Int { history.count }
     }
     typealias Progress = @Sendable (Double, Int, Int) -> Void
     static let nativeEncoder = "HEVC Main 10 · FFmpeg / libx265"
@@ -313,6 +327,14 @@ enum VideoCompression {
         return (frames, accelerated)
     }
 
+    // The initial x265 ABR overshoot is concentrated in the first few
+    // seconds. Reserve a fraction of the video allocation only, never PCM.
+    static func initialBudget(available: Int64, seconds: Double, native: Bool) -> Int64 {
+        let margin = native && seconds < 10 ? min(0.03, 0.10 / seconds) : 0.01
+        let safety = margin > 0.01 ? Int64(Double(available) * margin) : available / 100
+        return available - min(available / 10, max(2048, safety))
+    }
+
     static func run(_ source: URL, output: URL, cap: Int64, cpu: Bool = false, mkvVideo: Bool = false,
                     maxAttempts: Int = 3, progress: @escaping Progress) async throws -> Result {
         guard ["mp4", "m4v", "mov"].contains(source.pathExtension.lowercased()) else {
@@ -339,11 +361,13 @@ enum VideoCompression {
         guard available > 4096, Double(available) * 8 / range.duration.seconds > 8000 else {
             throw error("上限不足以容纳原音轨、其他轨道和视频，请提高上限")
         }
-        var budget = available - min(available / 10, max(2048, available / 100))
+        var budget = initialBudget(available: available, seconds: range.duration.seconds, native: native)
+        var history: [Attempt] = []
         let files = FileManager.default
         guard (1...3).contains(maxAttempts) else { throw error("已达到重试次数上限") }
         for pass in 1...maxAttempts {
             try Task.checkCancellation()
+            let started = ContinuousClock.now
             progress(0, pass, 0)
             let video = output.deletingLastPathComponent()
                 .appendingPathComponent(native ? "native.mp4" : UUID().uuidString + ".mp4")
@@ -374,7 +398,10 @@ enum VideoCompression {
             fresh.removeAllCachedResourceValues()
             let size = try fresh.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
             guard size > 0 else { throw error("未能生成完整文件") }
-            if Int64(size) >= cap {
+            history.append(Attempt(videoBudget: budget, bytes: size, since: started))
+            // In MKV mode this MP4 is temporary. Its new sample table can
+            // differ in size. Only the actual remux should trigger a retry.
+            if !mkvVideo && Int64(size) >= cap {
                 try files.removeItem(at: output)
                 let ratio = Double(available) / Double(max(1, Int64(size) - retained))
                 budget = Int64(Double(budget) * min(0.97, ratio * 0.975))
@@ -391,7 +418,7 @@ enum VideoCompression {
                   abs(try await videoTrack.load(.timeRange).duration.seconds - range.duration.seconds) <= 0.001
             else { throw error("成品轨道、方向或时长校验失败") }
             try format.verify(outDescription)
-            return Result(hardware: accelerated, encoder: native ? nativeEncoder : format.name, frames: frames, attempts: pass)
+            return Result(hardware: accelerated, encoder: native ? nativeEncoder : format.name, frames: frames, history: history)
         }
         throw error("编码器无法在保留原参数的情况下满足大小上限，未交付超限文件")
     }
