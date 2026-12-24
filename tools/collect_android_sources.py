@@ -314,6 +314,11 @@ Rebuilding FrameShrink
 Use mobile-local/android-native/README.md from the matching FrameShrink
 source archive for the app toolchain. Build with
 python mobile-local/android-native/package.py
+Install Ninja and CMake 3.22 or newer. The package.py recipe builds
+libx265_main.so (8-bit) with NDK r27d from the included upstream/x265.tar.gz.
+FFmpegKit provides the 10-bit encoder. Set FRAMESHRINK_ENGINE_DIR to the
+folder containing x265.tar.gz, ffmpeg.tar.gz, the AAR and both JARs to
+build from already downloaded dependencies.
 The default build retrieves checksum-pinned binaries. To use a rebuilt AAR,
 place it and the two smart-exception JARs under their file names in the
 ENGINE dictionary of package.py in a directory of your choice. Set

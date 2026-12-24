@@ -81,13 +81,16 @@ def _check_android_engine(archive: ZipFile) -> None:
         required.update(f"lib/{abi}/libframeshrink_{suffix}.so" for suffix in ("edges", "mkv"))
     for abi in ("arm64-v8a", "x86_64"):
         required.update(f"lib/{abi}/lib{library}.so" for library in (
-            "avcodec", "avdevice", "avfilter", "avformat", "avutil", "c++_shared", "frameshrink_split",
+            "avcodec", "avdevice", "avfilter", "avformat", "avutil", "c++_shared", "frameshrink_split", "x265_main",
             "ffmpegkit", "ffmpegkit_abidetect", "swresample", "swscale"))
     if not required.issubset(archive.namelist()) or any(not archive.getinfo(name).file_size for name in required):
         raise ValueError("Android package is missing native libraries or license notices")
     for abi in ("arm64-v8a", "x86_64"):
-        if b"libx265" not in archive.read(f"lib/{abi}/libavcodec.so"):
-            raise ValueError(f"Missing libx265 encoder for {abi}")
+        codec = archive.read(f"lib/{abi}/libavcodec.so")
+        if any(item not in codec for item in (b"libx265_main.so", b"x265_api_get_192", b"libx264")):
+            raise ValueError(f"Missing FFmpeg x264/x265 dispatch for {abi}")
+        if b"x265_api_get_192" not in archive.read(f"lib/{abi}/libx265_main.so"):
+            raise ValueError(f"Missing 8-bit HEVC entry point for {abi}")
 
 
 def publish_apks(project: Path, variants: list[tuple[Path, str]], family: str, edition: str) -> None:

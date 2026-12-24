@@ -46,6 +46,8 @@ jobs:
         if: github.event_name != 'push'
       - run: python3 -B mobile-local/android/package.py --release --download-engine
         if: github.event_name != 'push'
+      - name: Check native build tools
+        run: cmake --version && ninja --version
       - name: Build and validate the standard Android package
         run: python3 -B mobile-local/android-native/package.py
       - uses: actions/upload-artifact@v4

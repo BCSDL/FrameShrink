@@ -44,7 +44,7 @@ def adb(*args):
 
 def build_pair(work, gradle, offline, package):
     """Use the real release UI and R8, changing only IDs and test file plumbing."""
-    project = stage_project(work)
+    project = stage_project(work, abis=("arm64-v8a",))
     test = work / "driver"
     test.mkdir()
     for name in ("ExportBench.java", "FixtureProvider.java", "AndroidManifest.xml"):

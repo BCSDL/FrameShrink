@@ -74,11 +74,62 @@ def stage_split(project):
                 (lib / abi / (name + ".so")).write_bytes(archive.read(f"jni/{abi}/{name}.so"))
 
 
-def stage_project(work):
+def build_main8(project, abis=("arm64-v8a", "x86_64")):
+    """x265 3.4 loads libx265_main.so for 8-bit requests from a 10-bit build.
+
+    Build the companion at the same pinned ABI. Do not convert 8-bit sources to
+    10-bit or replace FFmpegKit's existing Main 10 path.
+    """
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    from tools import collect_android_sources as source
+    from package_tools import android_tools
+    ndk = android_tools(project).parents[1] / "ndk/27.3.13750724"
+    cmake = shutil.which("cmake")
+    if not cmake or not shutil.which("ninja"):
+        raise RuntimeError("CMake and Ninja are required for the Android x265 Main encoder")
+    folder = project / "engine/main8"
+    folder.mkdir(exist_ok=True)
+    local = os.environ.get("FRAMESHRINK_ENGINE_DIR")
+    path = Path(local) / "x265.tar.gz" if local else None
+    data = (source.checked(path.read_bytes(), source.REPOS["x265"][3], "x265 3.4")
+            if path and path.is_file() else next(iter(source.repo("x265").values())))
+    with tarfile.open(fileobj=BytesIO(data), mode="r:gz") as archive:
+        archive.extractall(folder, filter="data")
+    # CMake 4 removed these legacy behaviours. Modify only the staged recipe.
+    script = folder / "x265-3.4/source/CMakeLists.txt"
+    script.write_text(script.read_text(encoding="utf8").replace("CMP0025 OLD", "CMP0025 NEW")
+                      .replace("CMP0054 OLD", "CMP0054 NEW")
+                      .replace("list(APPEND PLATFORM_LIBS pthread)", "# pthread is provided by Android libc"), encoding="utf8")
+    (folder / "CMakeLists.txt").write_text(
+        "cmake_minimum_required(VERSION 3.16)\nproject(main8 LANGUAGES C CXX)\n"
+        "add_subdirectory(x265-3.4/source x265)\n"
+        'set_target_properties(x265-shared PROPERTIES OUTPUT_NAME x265_main LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/out")\n',
+        encoding="utf8")
+    for abi in abis:
+        build = folder / abi
+        subprocess.run([cmake, "-G", "Ninja", "-S", folder, "-B", build,
+                        "-DCMAKE_TOOLCHAIN_FILE=" + (ndk / "build/cmake/android.toolchain.cmake").as_posix(),
+                        "-DCMAKE_POLICY_VERSION_MINIMUM=3.5", "-DANDROID_ABI=" + abi, "-DANDROID_PLATFORM=android-29",
+                        "-DANDROID_STL=c++_static", "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON",
+                        "-DCMAKE_BUILD_TYPE=Release", "-DENABLE_SHARED=ON", "-DENABLE_CLI=OFF",
+                        "-DENABLE_ASSEMBLY=OFF", "-DENABLE_PIC=ON", "-DENABLE_LIBNUMA=OFF",
+                        "-DHIGH_BIT_DEPTH=OFF", "-DNATIVE_BUILD=OFF", "-DENABLE_HDR10_PLUS=OFF",
+                        "-DCMAKE_SHARED_LINKER_FLAGS=-Wl,-z,max-page-size=16384"], check=True)
+        subprocess.run([cmake, "--build", build, "--target", "x265-shared", "--parallel", "6"], check=True)
+        lib = build / "out/libx265_main.so"
+        if b"x265_api_get_192" not in lib.read_bytes():
+            raise ValueError("Incompatible x265 Main companion library")
+        dest = project / "src/main/jniLibs" / abi
+        dest.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(lib, dest / lib.name)
+
+
+def stage_project(work, *, abis=("arm64-v8a", "x86_64")):
     here = Path(__file__).resolve().parent
     project = stage_android(here, work)
     stage_engine(project / "engine")
     stage_split(project)
+    build_main8(project, abis)
     bridge = project.parent / "ios" / "Sources"
     bridge.mkdir(parents=True)
     for name in ("FSBridge.c", "FSBridge.h", "FSSplit.c", "FSSplit.h"):
