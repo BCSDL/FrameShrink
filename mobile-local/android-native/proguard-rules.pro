@@ -10,3 +10,5 @@
 -keepclasseswithmembernames class org.frameshrink.systemcodec.MkvJob {
     native <methods>;
 }
+
+-keep class org.frameshrink.systemcodec.NativeSplit { *; }

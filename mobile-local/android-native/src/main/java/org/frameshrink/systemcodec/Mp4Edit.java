@@ -275,6 +275,100 @@ final class Mp4Edit {
         if (videos.size() != 1)
             throw bad("需要一条主视频轨。");
     }
+    // Validate self-contained sample tables before and after native encoding.
+    // No per-packet ffprobe output is retained in the Java heap.
+    static long sampleBytes(Box track) throws IOException {
+        Box st=table(track),size=st.need("stsz");
+        byte[] fmt=st.need("stsd").data;
+        if(u32(fmt,4)!=1 || st.one("senc")!=null || type(fmt,12).matches("enca|encv"))
+            throw bad("不支持加密轨道或动态切换样本描述。");
+        long n=u32(size.data,8),fixed=u32(size.data,4);
+        if(n<=0 || (fixed==0 && n*4!=size.data.length-12))throw bad("无效的样本大小表。");
+        if(fixed>0)return Math.multiplyExact(n,fixed);
+        long sum=0;
+        for(int i=0;i<n;i++)sum+=u32(size.data,12+i*4);
+        return sum;
+    }
+
+    static long frameCount(Box track) throws IOException {return u32(table(track).need("stsz").data,8);}
+    static long videoClock(Box track) throws IOException {return clock(track.need("mdia").need("mdhd"));}
+
+    // Reorder only the few frames around each B-frame group. Compare relative
+    // presentation timestamps in original video ticks, independent of DTS.
+    static byte[] presentation(Box video) throws IOException {
+        Box st=table(video),times=st.need("stts"),ct=st.one("ctts");
+        long expected=frameCount(video);
+        if(expected>100_000_000)throw bad("视频帧数太多，无法核验。");
+        int n=rows(times,8),entries=ct==null?0:rows(ct,8),current=0;
+        long dts=0,remaining=0,offset=0,frames=0,first=Long.MIN_VALUE;
+        PriorityQueue<Long> queue=new PriorityQueue<>();
+        java.security.MessageDigest digest=digest();
+        ByteBuffer stamp=ByteBuffer.allocate(8);
+        for(int i=0;i<n;i++){
+            long count=u32(times.data,8+i*8),delta=u32(times.data,12+i*8);
+            if(count>expected-frames)throw bad("视频帧数与时码不符。");
+            frames+=count;
+            for(long j=0;j<count;j++){
+                if(ct!=null) {
+                    if(remaining==0){
+                        if(current>=entries)throw bad("视频显示时码不完整。");
+                        remaining=u32(ct.data,8+current*8);offset=u32(ct.data,12+current*8);
+                        if(version(ct)==1)offset=(int)offset;
+                        current++;
+                    }
+                    if(--remaining<0)throw bad("视频显示时码无效。");
+                }
+                queue.add(Math.addExact(dts,offset));dts=Math.addExact(dts,delta);
+                if(queue.size()>64){
+                    long next=queue.remove();
+                    if(first==Long.MIN_VALUE)first=next;
+                    digest.update(stamp.putLong(0,next-first).array());
+                }
+            }
+        }
+        if(remaining!=0 || current!=entries || frames!=expected)throw bad("视频时码不完整。");
+        while(!queue.isEmpty()){
+            long next=queue.remove();
+            if(first==Long.MIN_VALUE)first=next;
+            digest.update(stamp.putLong(0,next-first).array());
+        }
+        return digest.digest();
+    }
+    private static java.security.MessageDigest digest(){
+        try{return java.security.MessageDigest.getInstance("SHA-256");}
+        catch(java.security.NoSuchAlgorithmException e){throw new AssertionError(e);}
+    }
+    byte[] audioFingerprint(Box track,BooleanSupplier stopped) throws IOException {
+        java.security.MessageDigest hash=digest();
+        Box st=table(track),sz=st.need("stsz"),runs=st.need("stsc"),offsets=st.one("co64");
+        if(offsets==null)offsets=st.need("stco");
+        int width=offsets.kind.equals("co64")?8:4,chunks=rows(offsets,width),n=rows(runs,12),run=0;
+        if(n<1||u32(runs.data,8)!=1)throw bad("缺少音频区块索引。");
+        hash.update(sz.data);
+        hash.update(st.need("stts").data);
+        long samples=u32(sz.data,8),fixed=u32(sz.data,4),used=0;
+        try(RandomAccessFile in=new RandomAccessFile(file,"r")){
+            byte[] buffer=new byte[65536];
+            for(int i=0;i<chunks;i++){
+                if(run+1<n && u32(runs.data,8+12*(run+1))==i+1)run++;
+                long count=u32(runs.data,12+12*run);
+                if(count>samples-used)throw bad("音频区块样本数不符。");
+                long bytes=Math.multiplyExact(fixed,count);
+                if(fixed==0)for(long j=0;j<count;j++)bytes+=u32(sz.data,12+4*(int)(used+j));
+                used+=count;
+                long offset=width==8?i64(offsets.data,8+i*8):u32(offsets.data,8+i*4);
+                if(offset<0 || bytes>in.length()-offset)throw bad("音频数据越界。");
+                in.seek(offset);
+                while(bytes>0){
+                    stop(stopped);
+                    int len=(int)Math.min(buffer.length,bytes);
+                    in.readFully(buffer,0,len);hash.update(buffer,0,len);bytes-=len;
+                }
+            }
+        }
+        if(used!=samples)throw bad("原音轨样本缺失。");
+        return hash.digest();
+    }
     private static int[] compose(int[] m, int[] a) {
         return new int[] {m[0] * a[0] + m[1] * a[2], m[0] * a[1] + m[1] * a[3], m[2] * a[0] + m[3] * a[2],
                 m[2] * a[1] + m[3] * a[3]};
@@ -582,6 +676,19 @@ final class Mp4Edit {
             }
         }
         throw bad("系统音轨缺少索引。");
+    }
+    // FFmpeg writes one mdat and one edit starting at the encoder delay.
+    // Keep counts in the audio timescale so short 44.1 kHz clips stay exact.
+    static long[] encodedAudio(File file, int sampleRate) throws IOException {
+        Box track=childAudio(file).need("trak");
+        Box mdhd=track.need("mdia").need("mdhd"),edit=track.need("edts").need("elst");
+        int wide=version(edit)==1?8:4;
+        long count=u32(table(track).need("stsz").data,8);
+        if(clock(mdhd)!=sampleRate || rows(edit,2*wide+4)!=1 || count==0)
+            throw bad("无法验证音轨时基、样本数或编码延迟。");
+        long skip=ticks(edit,8+wide);
+        if(skip<1||skip>8192)throw bad("音频编码延迟超出支持范围。");
+        return new long[]{audioData(file)[1], count, skip};
     }
     private static void replaceChild(Box parent, Box replacement) throws IOException {
         Box b = parent.need(replacement.kind);

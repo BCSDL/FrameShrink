@@ -53,8 +53,9 @@ enum NativeEngine {
         #endif
     }
 
+    @discardableResult
     static func encode(input: URL, output: URL, rate: Int, tenBit: Bool, hevc: Bool, movie: Bool = false,
-                       progress: @escaping @Sendable (Int, Double) -> Void) async throws {
+                       progress: @escaping @Sendable (Int, Double) -> Void) async throws -> StaticHDR {
         try Task.checkCancellation()
         #if FSR_NATIVE_ENGINE
         let staged = input.lastPathComponent == "video.mp4" &&
@@ -69,6 +70,7 @@ enum NativeEngine {
         var committed = false
         defer { if !committed { try? FileManager.default.removeItem(at: output) } }
         var message = [CChar](repeating: 0, count: 768)
+        var hdr = [UInt8](repeating: 0, count: 29)
         // No detached task. The C callback runs synchronously on this task and
         // observes cancellation during decode, encode and encoder draining.
         let result = withExtendedLifetime(Reporter(progress)) { reporter in
@@ -78,7 +80,7 @@ enum NativeEngine {
                     let object = Unmanaged<Reporter>.fromOpaque(context).takeUnretainedValue()
                     object.update(Int(frames), seconds: seconds)
                     return 0
-                }, Unmanaged.passUnretained(reporter).toOpaque(), buffer.baseAddress!, Int32(buffer.count))
+                }, Unmanaged.passUnretained(reporter).toOpaque(), &hdr, buffer.baseAddress!, Int32(buffer.count))
             }
         }
         try Task.checkCancellation()
@@ -86,7 +88,11 @@ enum NativeEngine {
             let detail = String(cString: message)
             throw ExportError.message(detail.isEmpty ? "原生 CPU 编码失败" : detail)
         }
+        var metadata = StaticHDR()
+        if hdr[0] & 1 != 0 { try metadata.add("mdcv", Data(hdr[1..<25])) }
+        if hdr[0] & 2 != 0 { try metadata.add("clli", Data(hdr[25..<29])) }
         committed = true
+        return metadata
         #else
         throw ExportError.message("此版本未内置原生 FFmpeg 引擎")
         #endif

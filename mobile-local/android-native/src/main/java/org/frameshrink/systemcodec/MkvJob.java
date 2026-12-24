@@ -16,6 +16,9 @@ final class MkvJob {
     private final BooleanSupplier stopped;
     private final boolean cpu;
     private Track[] tracks;
+    private NativeEngine engine;
+    private String codec;
+    private long videoDurationUs;
     private int primary;
     private AudioPolicy policy;
     private long overhead,audio;
@@ -59,7 +62,10 @@ final class MkvJob {
         process(source.getPath(),folder.getPath(),-1,null,null);
         check();
     }
-    void prepare(int requested,long cap,Consumer<String> report) throws IOException {
+    void prepare(int requested,long cap,NativeEngine engine,int encoder,long durationUs,Consumer<String> report) throws IOException {
+        this.engine=engine;
+        this.codec=NativeAudio.codec(encoder);
+        videoDurationUs=durationUs;
         try(BufferedReader r=new BufferedReader(new FileReader(new File(folder,"info.txt")))) {
             long[] info=numbers(r,4);
             if(info[0]==0||info[1]==0||info[1]>source.length()||info[2]>source.length()-info[1]||info[3]>256)
@@ -96,8 +102,15 @@ final class MkvJob {
             long allowance=policy.mode==AudioPolicy.PROPORTIONAL?
                     AudioPolicy.share(target,a.bytes,policy.original):target;
             if(a.bytes<=allowance) {audio+=a.bytes;continue;}
+            if(engine!=null) {
+                report.accept("FFmpeg · 音轨 "+(i+1)+" / "+tracks.length+" → "+codec);
+                long us=a.float32?(long)(a.bytes*250000d/a.channels/a.rate):videoDurationUs;
+                audio+=NativeAudio.replace(engine,source,folder,i,codec,a.rate,a.channels,allowance,us,stopped);
+                changed++;
+                continue;
+            }
             if(!a.float32||a.channels<1||a.channels>6||a.rate<8000||a.rate>96000)
-                throw new IOException("此音轨仅支持原样保留，当前 MKV 仅可将 32 位浮点 PCM 转为 AAC。请提高上限。");
+                throw new IOException("系统模式只可将 1–6 声道浮点 PCM 转为 AAC。请改用 CPU 软解软编或保留音轨。");
             DeviceCodecs.aacEncoder(a.rate,a.channels,cpu);
             report.accept("音轨 "+(i+1)+" / "+tracks.length+" · 32 位浮点 PCM → AAC");
             File pcm=new File(folder,i+".pcm");
@@ -123,7 +136,7 @@ final class MkvJob {
     }
     long reserved() { return overhead+audio; }
     String summary() {
-        return "MKV · 保留 "+kept+" / "+tracks.length+" 轨 · "+(changed>0?changed+" 轨转 AAC":"音频原样复制");
+        return "MKV · 保留 "+kept+" / "+tracks.length+" 轨 · "+(changed>0?changed+" 轨转 "+codec.toUpperCase(java.util.Locale.ROOT):"音频原样复制");
     }
     void remux(File output,Consumer<String> report) throws IOException {
         report.accept("正在封装，核对 MKV 时间轴…");

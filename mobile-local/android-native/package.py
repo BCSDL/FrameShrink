@@ -5,6 +5,8 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+from io import BytesIO
+import tarfile
 import sys
 from urllib.request import urlopen
 from zipfile import ZipFile
@@ -44,13 +46,42 @@ def stage_engine(folder):
     shutil.copyfile(Path(__file__).with_name("ENGINE-NOTICE.txt"), notices / "ENGINE-NOTICE.txt")
 
 
+def stage_split(project):
+    # Use public headers from the exact FFmpeg revision linked by our AAR.
+    # Only headers and link-time inputs enter this temporary build directory.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    from tools import collect_android_sources as source
+    local = os.environ.get("FRAMESHRINK_ENGINE_DIR")
+    path = Path(local) / "ffmpeg.tar.gz" if local else None
+    data = (source.checked(path.read_bytes(), source.REPOS["ffmpeg"][3], "FFmpeg headers")
+            if path and path.is_file() else next(iter(source.repo("ffmpeg").values())))
+    lib = project / "engine/link"
+    names = ("libavcodec", "libavformat", "libavutil")
+    with tarfile.open(fileobj=BytesIO(data), mode="r:gz") as archive:
+        for item in archive:
+            parts = item.name.split("/")
+            if len(parts) == 3 and parts[1] in names and item.isfile() and parts[2].endswith(".h"):
+                dest = lib / parts[1] / parts[2]
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(archive.extractfile(item).read())
+    # Both supported Android ABIs are little endian with unaligned access.
+    (lib / "libavutil/avconfig.h").write_text(
+        "#define AV_HAVE_BIGENDIAN 0\n#define AV_HAVE_FAST_UNALIGNED 1\n", encoding="ascii")
+    with ZipFile(project / "engine/ffmpeg-kit.aar") as archive:
+        for abi in ("arm64-v8a", "x86_64"):
+            (lib / abi).mkdir()
+            for name in names:
+                (lib / abi / (name + ".so")).write_bytes(archive.read(f"jni/{abi}/{name}.so"))
+
+
 def stage_project(work):
     here = Path(__file__).resolve().parent
     project = stage_android(here, work)
     stage_engine(project / "engine")
+    stage_split(project)
     bridge = project.parent / "ios" / "Sources"
     bridge.mkdir(parents=True)
-    for name in ("FSBridge.c", "FSBridge.h"):
+    for name in ("FSBridge.c", "FSBridge.h", "FSSplit.c", "FSSplit.h"):
         shutil.copy2(here.parent / "ios" / "Sources" / name, bridge / name)
     return project
 

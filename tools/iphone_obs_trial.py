@@ -5,6 +5,8 @@ Once staged, tap the OBS test in FrameShrink, wait for progress and lock the dev
 If disconnected, --resume uses the device's verified input; no local media is kept.
 Use --native-cpu to request the bundled engine on build 212 or later.
 Build 213 and later must also report every completed MKV attempt.
+With build 214, --split-mib or --split-seconds requests a second, lossless
+split of the original under the same background task.
 """
 import argparse
 import asyncio
@@ -196,11 +198,40 @@ def evidence(rows, plan, *, native_cpu=False, build=None):
     return stats
 
 
-async def reclaim(files, plan, data, size):
+async def collect_parts(files, work, plan, rows):
+    start, = [r for r in rows if r["event"] == "splitStarted"]
+    end, = [r for r in rows if r["event"] == "splitCompleted"]
+    count = end["count"]
+    if (type(count) is not int or not 1 <= count <= 10_000 or not _valid_seconds(end["elapsed"])
+            or (start["cap"], start["micros"]) != (plan["splitBytes"], plan["splitMicros"])):
+        raise ValueError("设备拆分记录异常")
+    folder = ROOT + "/parts"
+    names = [f"part-{i+1:05d}.mkv" for i in range(count)]
+    if set(await files.listdir(folder)) != set(names):
+        raise ValueError("设备拆分目录与记录不符")
+    outputs = work / "parts"
+    outputs.mkdir(exist_ok=True)
+    lengths = {}
+    for name in names:
+        st = await files.stat(folder + "/" + name)
+        length = int(st["st_size"])
+        if (st["st_ifmt"] != "S_IFREG" or length <= 0
+                or (plan["splitBytes"] and length >= plan["splitBytes"])):
+            raise ValueError("分段超过预定大小或文件异常")
+        dest = outputs / name
+        await files.pull(folder + "/" + name, str(dest), progress_bar=False)
+        if dest.stat().st_size != length:
+            raise ValueError("分段传输不完整")
+        lengths[name] = length
+    return lengths
+
+
+async def reclaim(files, plan, data, size, parts=None):
     expected = {"input.mkv": plan["bytes"], "plan.json": None, "events.jsonl": len(data)}
     if size:
         expected["lock.mkv"] = size
-    if (set(await files.listdir(ROOT)) != set(expected)
+    names = set(expected) | ({"parts"} if parts else set())
+    if (set(await files.listdir(ROOT)) != names
             or json.loads(await files.get_file_contents(ROOT + "/plan.json")) != plan
             or await files.get_file_contents(ROOT + "/events.jsonl") != data):
         raise ValueError("设备记录已变化，保留测试目录")
@@ -208,6 +239,18 @@ async def reclaim(files, plan, data, size):
         st = await files.stat(ROOT + "/" + name)
         if st["st_ifmt"] != "S_IFREG" or (length is not None and int(st["st_size"]) != length):
             raise ValueError("设备测试文件不符，暂不删除")
+    if parts:
+        folder = ROOT + "/parts"
+        if (set(parts) != {f"part-{i+1:05d}.mkv" for i in range(len(parts))}
+                or set(await files.listdir(folder)) != set(parts)):
+            raise ValueError("设备分段目录已变化")
+        for name, length in parts.items():
+            st = await files.stat(folder + "/" + name)
+            if st["st_ifmt"] != "S_IFREG" or int(st["st_size"]) != length:
+                raise ValueError("设备分段文件已变化")
+        for name in parts:
+            await files.rm_single(folder + "/" + name)
+        await files.rm_single(folder)
     for name in expected:
         await files.rm_single(ROOT + "/" + name)
     if not await files.listdir(ROOT):
@@ -259,14 +302,15 @@ async def stage(files, source, plan, resume):
     return plan
 
 
-async def _await_result(files, timeout=WAIT_SECONDS):
+async def _await_result(files, timeout=WAIT_SECONDS, *, split=False):
     try:
         async with asyncio.timeout(timeout):
             while True:
                 if await files.exists(ROOT + "/events.jsonl"):
                     data = await files.get_file_contents(ROOT + "/events.jsonl")
                     rows = [json.loads(row) for row in data.split(b"\n")[:-1]]
-                    if rows and rows[-1]["event"] in ("finished", "stopped", "completed"):
+                    if rows and (rows[-1]["event"] in ("finished", "stopped")
+                                 or (not split and rows[-1]["event"] == "completed")):
                         return data, rows
                 await asyncio.sleep(2)
     except TimeoutError as exc:
@@ -280,6 +324,12 @@ async def run(work, args):
             source = fixture(work, args.video, args.audio)
         inventory(source)
         plan = {"sha256": digest(source), "bytes": source.stat().st_size, "cap": args.mib * 1048576}
+        split, seconds = getattr(args, "split_mib", 0), getattr(args, "split_seconds", 0)
+        if split or seconds:
+            if (args.build < 214 or not 0 <= split * 1048576 < plan["bytes"]
+                    or not 0 <= seconds <= 86400):
+                raise ValueError("拆分测试需要 214 或更新版及有效的上限")
+            plan.update(splitBytes=split * 1048576, splitMicros=seconds * 1000000)
         if args.native_cpu:
             plan["nativeCPU"] = True
         if not 0 < plan["cap"] < plan["bytes"]:
@@ -290,9 +340,11 @@ async def run(work, args):
             raise ValueError("设备上的引擎选择不符，请保持原有 --native-cpu 设置再续测。")
         print("本轮使用 FFmpeg 和 libx265。" if args.native_cpu else "本轮验证硬件编码。", flush=True)
         print("在帧度中点「开始 OBS 六轨锁屏测试」，有进度后锁屏。", flush=True)
-        data, rows = await _await_result(files)
+        splitting = "splitBytes" in plan
+        data, rows = await (_await_result(files, split=True) if splitting else _await_result(files))
         if rows[-1]["event"] == "stopped":
-            await reclaim(files, plan, data, None)
+            produced = next((r["bytes"] for r in rows if r["event"] == "completed"), None)
+            await reclaim(files, plan, data, produced)
             raise ValueError(rows[-1]["error"])
         stats = evidence(rows, plan, native_cpu=args.native_cpu, build=args.build)
         if source is None:
@@ -310,8 +362,15 @@ async def run(work, args):
             extra = json.loads(latest[len(data):])
             if extra.get("event") == "finished" and extra.get("phase") == "done":
                 data = latest
-        await reclaim(files, plan, data, output.stat().st_size)
+        if splitting:
+            parts = await collect_parts(files, work, plan, rows)
+            await reclaim(files, plan, data, output.stat().st_size, parts)
+        else:
+            await reclaim(files, plan, data, output.stat().st_size)
     report = audit_pair(source, output, plan["cap"])
+    if splitting:
+        from tools.verify_mobile_parts import audit
+        report["split"] = audit(source, work / "parts", plan["splitBytes"], plan["splitMicros"])
     end = stats["export"]
     passed = (report["strict_match"] and stats["locked_to_finish"] and stats["engine_verified"]
               and end.get("codedFrames") == report["output"]["video"]["decoded_frames"])
@@ -330,6 +389,8 @@ if __name__ == "__main__":
     parser.add_argument("--native-cpu", action="store_true",
                         help="指定 CPU 测试，核对帧度实际使用了 FFmpeg 和 libx265")
     parser.add_argument("--build", type=int, choices=tuple(b for b in trial.VERSIONS if b >= 211), default=BUILD)
+    parser.add_argument("--split-mib", type=int, default=0)
+    parser.add_argument("--split-seconds", type=int, default=0)
     parser.add_argument("--mib", type=int, default=1216)
     options = parser.parse_args()
     if options.native_cpu and options.build < 212:

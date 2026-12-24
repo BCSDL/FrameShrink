@@ -2,8 +2,15 @@ import Foundation
 
 enum NativeSplit {
     private final class Listener {
-        let update: @Sendable (Int) -> Void
-        init(_ update: @escaping @Sendable (Int) -> Void) { self.update = update }
+        private let notify: @Sendable (Int) -> Void
+        private var last = -1
+        // The native callback is synchronous and serial, including cancellation polls.
+        func update(_ value: Int) {
+            guard value > last else { return }
+            last = value
+            notify(value)
+        }
+        init(_ update: @escaping @Sendable (Int) -> Void) { self.notify = update }
     }
 
     /// Creates only a new, private directory. The caller publishes it after verification.

@@ -44,6 +44,11 @@ public final class MainActivity extends Activity {
     private CheckBox npu;
     private Spinner operation, rotation, mirror, audioPolicy;
     private CheckBox cpu;
+    private TextView cpuHint;
+    private LinearLayout splitOptions, splitBySize, splitByTime, audioEncoderOptions;
+    private Spinner splitMode, audioEncoder;
+    private EditText partSize, partSeconds;
+    private SplitFiles verifiedParts;
     private LinearLayout sizeOptions, speedOptions, turnOptions, advanced;
     private EditText factor;
     private CheckBox changePitch;
@@ -74,6 +79,9 @@ public final class MainActivity extends Activity {
         final File temp;
         File editFile, audioFile, audioInput;
         MkvJob mkv;
+        SplitFiles parts;
+        Runnable revoke;
+        final int audioEncoder;
         NativeEngine nativeEngine;
         final int policy;
         final boolean cpu;
@@ -90,6 +98,7 @@ public final class MainActivity extends Activity {
             source = src; cap = limit; temp = tmp;
             policy=settings.optInt("audio",AudioPolicy.COPY);
             cpu=settings.optBoolean("cpu",false);
+            audioEncoder=cpu&&policy!=AudioPolicy.COPY&&NativeEngine.INCLUDED?settings.optInt("audioEncoder",0):0;
             usePlanner=settings.optBoolean("npu",false)&&!cpu;
         }
         File encodingTarget(){return mkv==null?temp:mkv.encoded;}
@@ -108,11 +117,11 @@ public final class MainActivity extends Activity {
         });
         setContentView(scroll);
         TextView title = text(layout, "帧度"); title.setTextSize(26);
-        operation = choice(layout, "处理方式", "指定大小压缩", "仅变速", "旋转与镜像", "压缩并变速");
+        operation = choice(layout, "处理方式", "指定大小压缩", "仅变速", "旋转与镜像", "压缩并变速", "原码流拆分");
         description = text(layout, "");
         pick = button(layout,"选择原视频", v -> {
             Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("video/*")
-                    .putExtra(Intent.EXTRA_MIME_TYPES,new String[]{"video/mp4","video/x-matroska","video/matroska"});
+                    .putExtra(Intent.EXTRA_MIME_TYPES,new String[]{"video/mp4","video/x-matroska","video/matroska","video/quicktime","video/x-m4v","video/webm"});
             startActivityForResult(intent,1);
         });
         selected = text(layout,"尚未选择文件");
@@ -126,10 +135,19 @@ public final class MainActivity extends Activity {
         npu.setChecked(NPU_DEFAULT_ON && kirin980() && !cpuReference);
         sizeOptions.addView(npu);
         audioPolicy=choice(sizeOptions,"音频策略",AudioPolicy.LABELS);
-        text(sizeOptions,"自动判断可能仅保留默认音轨。MKV 降码率支持浮点 PCM 转 AAC，MP4 支持一条 AAC。");
+        text(sizeOptions,"自动判断可能仅保留默认音轨。若要保留所有原始音频包，请用默认策略。");
+        audioEncoderOptions=group(sizeOptions);
+        audioEncoder=choice(audioEncoderOptions,"原生音频编码器","按策略降至 AAC","AAC","AC-3","E-AC-3","ALAC（MP4 / MOV）","FLAC（MP4）");
+        text(audioEncoderOptions,"仅在所选策略要求音轨转码时生效。无损编码可能无法满足空间预算。");
+        splitOptions=group(layout);
+        splitMode=choice(splitOptions,"拆分方式","按大小","按时长","组合 · 先到为准");
+        splitBySize=group(splitOptions);
+        partSize=decimal(splitBySize,"每段大小（MiB）","256");
+        splitByTime=group(splitOptions);
+        partSeconds=decimal(splitByTime,"每段时长（秒）","60");
         cpu=new CheckBox(this);cpu.setText("CPU 软解软编");layout.addView(cpu);
-        text(layout, NativeEngine.INCLUDED
-                ? "勾选后，MKV 中的 HEVC Main 10（4:2:0）由内置 FFmpeg 软件处理，其他规格使用系统软件编解码器。CPU 压缩可能较慢。"
+        cpuHint=text(layout, NativeEngine.INCLUDED
+                ? "指定大小时，CPU 模式使用内置 FFmpeg 处理 H.264、HEVC 和多音轨。软件编码可能较慢。"
                 : "当前为 32 位进程。勾选后仅使用系统软件编解码器，缺少对应组件时会提示。");
         cpu.setOnCheckedChangeListener((view,checked)->updateControls());
         TextView profile=new TextView(this);
@@ -165,12 +183,18 @@ public final class MainActivity extends Activity {
         start = button(layout,"开始兼容导出",v -> begin());
         cancel = button(layout,"取消当前任务",v -> stopJob());
         bar = new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal); bar.setMax(100); layout.addView(bar);
-        status = text(layout,"原片小于上限时按字节复制。");
+        status = text(layout,"原片小于上限时按字节复制。");status.setContentDescription("处理进度");
         save = button(layout,"选择保存位置",v -> {
-            boolean mkv=verified!=null&&verified.getName().endsWith(".mkv");
+            if (verifiedParts!=null) {
+                startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION),3);
+                return;
+            }
+            if(verified==null)return;
+            String ext=verified.getName().substring(verified.getName().lastIndexOf('.')+1);
             Intent create = new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-                    .setType(mkv?"video/x-matroska":"video/mp4").putExtra(Intent.EXTRA_TITLE,
-                    name.replaceFirst("(?i)\\.(mp4|mkv)$", "") + "_export."+(mkv?"mkv":"mp4"));
+                    .setType(SplitFiles.mime(ext)).putExtra(Intent.EXTRA_TITLE,
+                    name.replaceFirst("(?i)\\.(mp4|mkv|mov|m4v)$", "") + "_export."+ext);
             startActivityForResult(create,2);
         });
         watch = new FolderWatch(this, layout);
@@ -182,8 +206,22 @@ public final class MainActivity extends Activity {
                 if(!busy){clearVerified();status.setText("");updateControls();}
             }
         });
+        AdapterView.OnItemSelectedListener selectedOption=new AdapterView.OnItemSelectedListener() {
+            public void onNothingSelected(AdapterView<?> a) { }
+            public void onItemSelected(AdapterView<?> a, View v, int p, long id) { updateControls(); }
+        };
+        splitMode.setOnItemSelectedListener(selectedOption);
+        audioPolicy.setOnItemSelectedListener(selectedOption);
         layout.setFocusableInTouchMode(true); layout.requestFocus();
         updateControls();
+    }
+    private EditText decimal(LinearLayout parent,String title,String value) {
+        text(parent,title);
+        EditText field=new EditText(this);
+        field.setContentDescription(title);field.setSingleLine();field.setText(value);
+        field.setInputType(InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        parent.addView(field);
+        return field;
     }
     private TextView text(LinearLayout parent,String value) {
         TextView t = new TextView(this); t.setText(value); t.setTextSize(16); t.setTextColor(Color.rgb(27,56,48));
@@ -204,18 +242,27 @@ public final class MainActivity extends Activity {
         sizeOptions.setVisibility(op==0||op==3?View.VISIBLE:View.GONE);
         speedOptions.setVisibility(op==1||op==3?View.VISIBLE:View.GONE);
         turnOptions.setVisibility(op==2?View.VISIBLE:View.GONE);
-        cpu.setVisibility(op==2?View.GONE:View.VISIBLE);
-        for(View v:new View[]{operation,rotation,mirror,factor,changePitch,advancedButton,audioPolicy,cpu})v.setEnabled(!busy);
-        start.setText(op==0?"开始兼容导出":"开始导出");
-        description.setText(op==2?"修改 MP4 显示方向标记。原视频、HDR、音轨、字幕和章节保留。显示效果取决于播放器。":
+        cpu.setVisibility(op==2||op==4?View.GONE:View.VISIBLE);
+        cpuHint.setVisibility(cpu.getVisibility());
+        splitOptions.setVisibility(op==4?View.VISIBLE:View.GONE);
+        splitBySize.setVisibility(splitMode.getSelectedItemPosition()==1?View.GONE:View.VISIBLE);
+        splitByTime.setVisibility(splitMode.getSelectedItemPosition()==0?View.GONE:View.VISIBLE);
+        audioEncoderOptions.setVisibility(cpu.isChecked()&&NativeEngine.INCLUDED&&audioPolicy.getSelectedItemPosition()!=AudioPolicy.COPY?View.VISIBLE:View.GONE);
+        for(View v:new View[]{operation,rotation,mirror,factor,changePitch,advancedButton,audioPolicy,cpu,
+                audioEncoder,splitMode,partSize,partSeconds})v.setEnabled(!busy);
+        start.setText(op==0?"开始兼容导出":op==4?"开始拆分":"开始导出");
+        description.setText(op==4?"按独立关键帧拆分 MKV、MP4、M4V、MOV 或 WebM，复制原码流。切点可能提前。完成后选择保存目录。":
+                op==2?"修改 MP4 显示方向标记。原视频、HDR、音轨、字幕和章节保留。显示效果取决于播放器。":
                 op==1?"按原片播放速度变速。原视频包全部保留，AAC 跟随变速并默认保持音高。支持普通 MP4 文本字幕及章节。":
                 op==3?"先变速，再压缩 MP4。支持一条 H.264 或 HEVC 视频和最多一条 AAC。":
-                "MKV 或 MP4，支持 H.264 和 HEVC。默认仅使用硬件编解码。MKV 保留多轨，MP4 支持一条 AAC。");
+                cpu.isChecked()&&NativeEngine.INCLUDED?"H.264 或 HEVC。支持 MKV、MP4、MOV 和 M4V，保留原音轨。":
+                "MKV 或 MP4，支持 H.264 和 HEVC。默认使用硬件编解码。MKV 保留多轨，MP4 支持一条 AAC。");
         pick.setEnabled(!busy); cap.setEnabled(!busy); start.setEnabled(source != null && !busy);
         npu.setEnabled(!busy && !cpu.isChecked() && (kirin980() || cpuReference));
         cancel.setVisibility(job == null ? View.GONE : View.VISIBLE);
         bar.setVisibility(job == null ? View.GONE : View.VISIBLE);
-        save.setVisibility(verified == null ? View.GONE : View.VISIBLE); save.setEnabled(!busy);
+        save.setVisibility(verified == null&&verifiedParts==null ? View.GONE : View.VISIBLE); save.setEnabled(!busy);
+        save.setText(verifiedParts==null?"选择保存位置":"选择分段保存目录");
     }
     @Override protected void onActivityResult(int code,int result,Intent data) {
         super.onActivityResult(code,result,data);
@@ -232,6 +279,16 @@ public final class MainActivity extends Activity {
                 }
             } catch (RuntimeException ignored) { }
             selected.setText(name); status.setText("可开始兼容导出。"); updateControls();
+        } else if (code == 3 && verifiedParts!=null && !busy) {
+            final SplitFiles parts=verifiedParts;final String original=name;
+            busy=true;updateControls();
+            worker.execute(()->{
+                try {
+                    String output=parts.save(getContentResolver(),uri,original,
+                            count->main.post(()->{if (!isDestroyed())status.setText("已保存并回读 "+count+" 段…");}));
+                    main.post(()->{if (!isDestroyed()){clearVerified();saved("已保存全部分段 · "+output);}});
+                } catch(Exception e){main.post(()->saved("保存失败，可重试。"+e.getMessage()));}
+            });
         } else if (code == 2 && verified != null && !busy) {
             if (uri.equals(source)) { status.setText("请选择另一个文件，原片和成品不能共用目标。"); return; }
             final File ready = verified; busy = true; updateControls();
@@ -262,15 +319,16 @@ public final class MainActivity extends Activity {
     }
     JSONObject watchPreset() throws Exception {
         int op = operation.getSelectedItemPosition();
+        if (op == 4) throw new IOException("请手动开始拆分，文件夹监视暂不支持多段输出。");
         if (op == 0 || op == 3) capBytes(cap.getText().toString());
         if (op == 1 || op == 3) Mp4Edit.Rate.parse(factor.getText().toString());
         return new JSONObject().put("op", op).put("limit", cap.getText().toString())
                 .put("factor", factor.getText().toString()).put("angle", rotation.getSelectedItemPosition()*90)
                 .put("mirror", mirror.getSelectedItemPosition()).put("pitch", changePitch.isChecked())
                 .put("audio",audioPolicy.getSelectedItemPosition()).put("cpu",cpu.isChecked())
-                .put("npu", npu.isChecked());
+                .put("audioEncoder",audioEncoder.getSelectedItemPosition()).put("npu", npu.isChecked());
     }
-    boolean watchReady() { return foreground && !busy && automatic == null && verified == null && !isDestroyed(); }
+    boolean watchReady() { return foreground && !busy && automatic == null && verified == null && verifiedParts == null && !isDestroyed(); }
     boolean watchConfigurable() { return !busy && automatic == null && !isDestroyed(); }
     void beginWatched(FolderWatch.Item entry, JSONObject preset) {
         if (!watchReady()) return;
@@ -279,8 +337,56 @@ public final class MainActivity extends Activity {
     }
     private void begin() {
         if (busy || source == null) return;
+        if (operation.getSelectedItemPosition()==4) {beginSplit();return;}
         try { begin(source, inputSize, watchPreset()); }
         catch(Exception e) { status.setText("请输入有效的大小或倍速。"); }
+    }
+    private void keepRunning(Job j) {
+        j.revoke=()->{
+            if(!active(j))return;
+            stopJob();status.setText("导出失败 · 系统已结束后台任务，请返回前台重试。");
+        };
+        if (!ExportService.begin(this,j.revoke)) {
+            j.revoke=null;
+            Toast.makeText(this,"无法申请后台处理，请保持前台。",Toast.LENGTH_LONG).show();
+        }
+    }
+    private void beginSplit() {
+        if (!NativeEngine.INCLUDED) {status.setText("原码流拆分需要 64 位设备。");return;}
+        final long limit,us;
+        final String ext;
+        try {
+            int mode=splitMode.getSelectedItemPosition();
+            limit=mode==1?0:capBytes(partSize.getText().toString());
+            us=mode==0?0:SplitFiles.durationUs(partSeconds.getText().toString());
+            ext=SplitFiles.extension(name);
+            clearVerified();
+            job=new Job(source,Long.MAX_VALUE,File.createTempFile("fs-split-","."+ext,getCacheDir()),new JSONObject());
+        } catch(Exception e){status.setText("导出失败 · 请核对封装、每段大小或时长。");return;}
+        Job j=job;busy=true;keepRunning(j);updateControls();
+        status.setText("读取原片，准备拆分…");bar.setIndeterminate(true);
+        worker.execute(()->{
+            try {
+                try(InputStream in=getContentResolver().openInputStream(j.source); OutputStream out=new FileOutputStream(j.temp)){
+                    if(copy(in,out,j.stopped::get)==0)throw new IOException("原文件为空。");
+                }
+                j.parts=new SplitFiles(this,ext);
+                int count=j.parts.create(j.temp,limit,us,j.stopped::get,
+                        p->main.post(()->{
+                            if(!active(j))return;
+                            bar.setIndeterminate(false);bar.setProgress(p);status.setText("原码流拆分与校验 · "+p+"%");
+                        }));
+                j.temp.delete();
+                main.post(()->{
+                    if(!active(j))return;
+                    ExportService.end(this,j.revoke);
+                    verifiedParts=j.parts;j.parts=null;job=null;busy=false;
+                    status.setText(String.format(Locale.ROOT,"校验通过 · %d 段 · %.3f 秒",count,(SystemClock.elapsedRealtime()-j.start)/1000.0));
+                    updateControls();
+                });
+            } catch(Exception e){main.post(()->fail(j,e));}
+              catch(LinkageError e){main.post(()->fail(j,new IOException("无法加载原生拆分引擎。")));}
+        });
     }
     private void begin(Uri input, long reportedBytes, JSONObject settings) {
         final boolean automated = automatic != null;
@@ -289,9 +395,14 @@ public final class MainActivity extends Activity {
             long bytes = (op==0||op==3)?capBytes(settings.getString("limit")):Long.MAX_VALUE;
             Mp4Edit.Rate speed=(op==1||op==3)?Mp4Edit.Rate.parse(settings.getString("factor")):new Mp4Edit.Rate(1,1);
             String sourceName=automated?automatic.name:name;
-            boolean mkv=sourceName.toLowerCase(Locale.ROOT).endsWith(".mkv");
+            String extension=SplitFiles.extension(sourceName);
+            boolean mkv=extension.equals("mkv");
+            if(!mkv&&!extension.equals("mp4")&&!(op==0&&settings.optBoolean("cpu")&&NativeEngine.INCLUDED&&
+                    (extension.equals("mov")||extension.equals("m4v"))))
+                throw new IOException("此操作不支持当前封装。MOV 和 M4V 指定大小请勾选 CPU。");
             if(mkv&&op!=0)throw new IOException("MKV 目前仅支持指定大小压缩。");
-            clearVerified(); job = new Job(input,bytes,File.createTempFile("fs-native-",mkv?".mkv":".mp4", getCacheDir()),settings);
+            clearVerified(); job = new Job(input,bytes,File.createTempFile("fs-native-","."+extension, getCacheDir()),settings);
+            keepRunning(job);
             if(op!=0) {
                 startEdit(job,op,speed,settings.getInt("angle"),settings.getInt("mirror"),settings.getBoolean("pitch"));
                 return;
@@ -320,7 +431,8 @@ public final class MainActivity extends Activity {
                     prepareCompression(j);
                     return;
                 }
-                if (j.inputBytes < 0 || j.inputBytes < j.cap) {
+                boolean nativeMovie=j.cpu&&NativeEngine.INCLUDED;
+                if (nativeMovie || j.inputBytes < 0 || j.inputBytes < j.cap) {
                     // Providers can omit or misreport size; count the actual stream before accepting it.
                     try (InputStream in=getContentResolver().openInputStream(j.source); OutputStream out=new FileOutputStream(j.temp)) {
                         j.inputBytes=copy(in,out,j.stopped::get);
@@ -328,6 +440,11 @@ public final class MainActivity extends Activity {
                     if (j.inputBytes == 0) throw new IOException("原文件为空。");
                     if (automated && j.inputBytes < j.cap) new Mp4Edit(j.temp);
                     if (j.inputBytes < j.cap) { main.post(() -> finish(j,"原片已低于上限，按字节复制")); return; }
+                }
+                if(nativeMovie) {
+                    j.editFile=File.createTempFile("fs-native-movie-",".mp4",getCacheDir());
+                    java.nio.file.Files.move(j.temp.toPath(),j.editFile.toPath(),java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                    encodeMovie(j); return;
                 }
                 j.before = MediaCheck.inspect(this,j.source,j.stopped::get);
                 prepareCompression(j);
@@ -337,13 +454,30 @@ public final class MainActivity extends Activity {
     private void report(Job j,String text) {
         main.post(()->{if(active(j))status.setText(text);});
     }
+    private void encodeMovie(Job j)throws IOException{
+        j.nativeEngine=new NativeEngine();
+        j.backend="ffmpeg_cpu";
+        j.analysisStart=SystemClock.elapsedRealtime();
+        NativeMovie movie=new NativeMovie(j.editFile,j.temp,j.nativeEngine,j.stopped::get,j.cap,j.policy,j.audioEncoder);
+        j.bitrate=movie.bitrate;
+        logPlan(j,j.bitrate,0);
+        String result=movie.run(msg->report(j,msg),frames->main.post(()->{
+            if(!active(j))return;
+            bar.setIndeterminate(false);
+            bar.setProgress((int)Math.min(99,frames*100L/movie.frames()));
+            status.setText("FFmpeg · "+movie.label+" · 第 "+movie.attempt+" 轮\n"+frames+" / "+movie.frames()+" 帧");
+        }));
+        j.attempt=movie.attempt;
+        j.firstBytes=movie.firstBytes;
+        main.post(()->finish(j,result));
+    }
     private void prepareCompression(Job j)throws IOException {
-        if (NativeEngine.INCLUDED && j.cpu && j.mkv != null && j.before.tenBit && "video/hevc".equals(j.before.videoMime)) {
+        if (NativeEngine.INCLUDED && j.cpu && j.mkv != null) {
             j.nativeEngine = new NativeEngine();
             j.backend = "ffmpeg_cpu";
         } else DeviceCodecs.requireVideo(j.before,j.cpu);
         if(j.mkv!=null){
-            j.mkv.prepare(j.policy,j.cap,msg->report(j,msg));
+            j.mkv.prepare(j.policy,j.cap,j.nativeEngine,j.audioEncoder,j.before.durationUs,msg->report(j,msg));
             j.reserved=j.mkv.reserved();
         }
         else {
@@ -355,7 +489,8 @@ public final class MainActivity extends Activity {
             }
         }
         double videoBudget=Math.floor((j.cap-j.reserved)*.978);
-        j.bitrate=(int)Math.min(Integer.MAX_VALUE,Math.floor(videoBudget*8000000d/j.before.durationUs));
+        j.bitrate=j.nativeEngine!=null?NativeEngine.bitrate(j.cap-j.reserved,j.before.durationUs):
+                (int)Math.min(Integer.MAX_VALUE,Math.floor(videoBudget*8000000d/j.before.durationUs));
         if(j.bitrate<8000)throw new IOException("保留音轨后视频空间不足。");
         prepareFirstRound(j);
     }
@@ -418,11 +553,12 @@ public final class MainActivity extends Activity {
         j.editFile=File.createTempFile("fs-native-retimed-",".mp4",getCacheDir());
         if(!j.temp.renameTo(j.editFile))throw new IOException("无法暂存变速文件。");
         j.source=Uri.fromFile(j.editFile);
+        if(j.cpu && NativeEngine.INCLUDED){encodeMovie(j);return;}
         j.before=MediaCheck.inspect(j.editFile,j.stopped::get);
         j.inputBytes=j.editFile.length();
         prepareCompression(j);
     }
-    private static void cleanInputs(Job j){if(j.mkv!=null)j.mkv.close();if(j.editFile!=null)j.editFile.delete();if(j.audioFile!=null)j.audioFile.delete();if(j.audioInput!=null)j.audioInput.delete();}
+    private static void cleanInputs(Job j){if(j.parts!=null)j.parts.clear();if(j.mkv!=null)j.mkv.close();if(j.editFile!=null)j.editFile.delete();if(j.audioFile!=null)j.audioFile.delete();if(j.audioInput!=null)j.audioInput.delete();}
     private boolean active(Job j) { return job == j && !j.stopped.get() && !isDestroyed(); }
     private static boolean kirin980() {
         return Build.VERSION.SDK_INT == 29 && "LYA-AL10".equalsIgnoreCase(Build.MODEL) &&
@@ -470,7 +606,7 @@ public final class MainActivity extends Activity {
             } else {
                 j.attempt++; j.roundStart = SystemClock.elapsedRealtime();
                 Log.i(EXPORT_LOG, "encoding attempt=" + j.attempt + " bitrate=" + j.bitrate);
-                String encoder = j.nativeEngine == null ? "系统编码" : "FFmpeg · libx265";
+                String encoder = j.nativeEngine == null ? "系统编码" : "FFmpeg · CPU";
                 status.setText(encoder + " · 第 " + j.attempt + " 轮 · " + j.bitrate/1000 + " kb/s · " + j.backend);
             }
             if (j.nativeEngine != null) {
@@ -537,7 +673,8 @@ public final class MainActivity extends Activity {
     }
     private void encodeNative(Job j) {
         int attempt = j.attempt;
-        String heading = "FFmpeg · CPU · HEVC 10 位 · 第 " + attempt + " 轮";
+        String codec = "video/hevc".equals(j.before.videoMime)?"libx265":"libx264";
+        String heading = "FFmpeg · CPU · " + codec + " · 第 " + attempt + " 轮";
         status.setText(heading);
         worker.execute(() -> {
             try {
@@ -550,7 +687,7 @@ public final class MainActivity extends Activity {
                 MediaCheck after = MediaCheck.inspect(j.mkv.encoded, j.stopped::get);
                 j.before.verify(after, false);
                 j.mkv.remux(j.temp, msg -> report(j, msg));
-                main.post(() -> checkSize(j, "FFmpeg · libx265（CPU 软解软编）", after));
+                main.post(() -> checkSize(j, "FFmpeg · "+codec+"（CPU 软解软编）", after));
             } catch (Exception e) { main.post(() -> fail(j, e)); }
         });
     }
@@ -572,8 +709,9 @@ public final class MainActivity extends Activity {
                 }
                 if(oversized) {
                     double allowed=j.cap-(double)j.reserved;
-                    double stepLimit=j.attempt==1?.80:.25;
-                    j.bitrate=(int)(j.bitrate*Math.min(stepLimit,.95*allowed/Math.max(1,size-j.reserved)));
+                    double stepLimit=j.nativeEngine!=null?.98:(j.attempt==1?.80:.25);
+                    double safety=j.nativeEngine!=null?.98:.95;
+                    j.bitrate=(int)(j.bitrate*Math.min(stepLimit,safety*allowed/Math.max(1,size-j.reserved)));
                     if(j.bitrate<8000)throw new IOException("当前系统编码器无法满足此上限。");
                 }
                 encode(j,false);return;
@@ -599,7 +737,7 @@ public final class MainActivity extends Activity {
     private void finish(Job j,String message) {
         if (!active(j)) return;
         if (j.temp.length() <= 0 || j.temp.length() >= j.cap) { fail(j,new IOException("成品大小未通过校验。")); return; }
-        cleanInputs(j);verified=j.temp; job=null; busy=false;
+        ExportService.end(this,j.revoke);cleanInputs(j);verified=j.temp; job=null; busy=false;
         Log.i(EXPORT_LOG, "verified bytes=" + verified.length() + " attempts=" + j.attempt + " total_ms="
                 + (SystemClock.elapsedRealtime()-j.start) + " " + message);
         long elapsed = SystemClock.elapsedRealtime() - j.start;
@@ -627,7 +765,7 @@ public final class MainActivity extends Activity {
     }
     private void fail(Job j,Exception ex) {
         if (!active(j)) return;
-        transformer=null; job=null; busy=false; j.temp.delete();cleanInputs(j);
+        ExportService.end(this,j.revoke);transformer=null; job=null; busy=false; j.temp.delete();cleanInputs(j);
         Log.w(EXPORT_LOG, "failed attempts=" + j.attempt + " exception=" + ex.getClass().getSimpleName());
         status.setText("导出失败 · "+ex.getMessage()); watchFailed(ex.getMessage()); updateControls();
     }
@@ -639,13 +777,15 @@ public final class MainActivity extends Activity {
     }
     private void stopJob() {
         Job j = job; if(j == null) return;
-        j.stopped.set(true); if(transformer!=null) transformer.cancel();
+        ExportService.end(this,j.revoke);j.stopped.set(true); if(transformer!=null) transformer.cancel();
         if (j.nativeEngine != null) j.nativeEngine.cancel();
         transformer=null; job=null; busy=false; worker.execute(()->{j.temp.delete();cleanInputs(j);});
         if (automatic != null && !isFinishing() && !isDestroyed()) watchFailed("已取消");
         status.setText("已取消。"); updateControls();
     }
-    private void clearVerified() { if (verified != null) { verified.delete(); verified=null; } }
+    private void clearVerified() {
+        if (verifiedParts!=null) {SplitFiles ready=verifiedParts;verifiedParts=null;worker.execute(ready::clear);}
+        if (verified != null) { verified.delete(); verified=null; } }
     @Override protected void onResume() {
         super.onResume(); foreground = true;
         if (watch != null) watch.resume();
@@ -658,6 +798,7 @@ public final class MainActivity extends Activity {
         automatic = null;
         if (watch != null) watch.close();
         stopJob();
+        if (verifiedParts!=null){SplitFiles ready=verifiedParts;verifiedParts=null;worker.execute(ready::clear);}
         if (verified != null) { File f = verified; verified = null; worker.execute(f::delete); }
         main.removeCallbacksAndMessages(null); worker.shutdown(); super.onDestroy();
     }

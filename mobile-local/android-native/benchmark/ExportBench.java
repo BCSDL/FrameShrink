@@ -47,6 +47,8 @@ public final class ExportBench extends Instrumentation {
         s.put("level", i.getIntExtra(BatteryManager.EXTRA_LEVEL,-1));
         s.put("plugged", i.getIntExtra(BatteryManager.EXTRA_PLUGGED,-1));
         s.put("screen_on", pm.isInteractive());
+        s.put("locked", getTargetContext().getSystemService(android.app.KeyguardManager.class).isKeyguardLocked());
+        s.put("bench_wake", wake != null && wake.isHeld());
         return s;
     }
     private void event(String kind, JSONObject s) throws Exception {
@@ -90,6 +92,8 @@ public final class ExportBench extends Instrumentation {
             find(EditText.class,null).setText(args.getString("cap","55"));
             described(Spinner.class,"音频策略").setSelection(Integer.parseInt(args.getString("audio","0")));
             find(CheckBox.class,"CPU 软解软编").setChecked("1".equals(args.getString("software")));
+            if (args.containsKey("audioEncoder"))
+                described(Spinner.class,"原生音频编码器").setSelection(Integer.parseInt(args.getString("audioEncoder")));
         });
     }
     private String extension(){return "mkv".equals(args.getString("ext"))?"mkv":"mp4";}
@@ -106,6 +110,39 @@ public final class ExportBench extends Instrumentation {
     private <T extends View> T described(Class<T> cls,String desc){
         for(View v:flatten(app.getWindow().getDecorView()))if(cls.isInstance(v)&&desc.contentEquals(v.getContentDescription()==null?"":v.getContentDescription()))return cls.cast(v);
         throw new IllegalStateException("Missing "+desc);
+    }
+    private void splitTrial() throws Exception {
+        selectActivity(false);
+        runOnMainSync(()->{
+            described(Spinner.class,"处理方式").setSelection(4);
+            described(Spinner.class,"拆分方式").setSelection(Integer.parseInt(args.getString("splitMode","2")));
+            described(EditText.class,"每段大小（MiB）").setText(args.getString("partSize","512"));
+            described(EditText.class,"每段时长（秒）").setText(args.getString("partSeconds","54"));
+        });
+        waitForIdleSync();
+        long started=now();
+        event("splitBegin",battery());
+        runOnMainSync(()->{
+            Spinner op=described(Spinner.class,"处理方式");
+            op.getOnItemSelectedListener().onItemSelected(op,op.getSelectedView(),4,op.getSelectedItemId());
+            Button go=find(Button.class,"开始拆分");
+            if(go==null || !go.isEnabled() || !go.performClick())throw new IllegalStateException("Split unavailable");
+        });
+        String outcome;
+        while(!(outcome=status()).contains("校验通过")){
+            if(outcome.contains("失败")||now()-started>1200000) throw new IllegalStateException("Split: "+outcome);
+            Thread.sleep(250);
+        }
+        File[] dirs=getTargetContext().getCacheDir().listFiles(f->f.isDirectory()&&f.getName().startsWith("fs-parts-"));
+        if(dirs==null||dirs.length!=1)throw new IOException("Expected one result folder");
+        File[] parts=dirs[0].listFiles();
+        if(parts==null||parts.length<2)throw new IOException("Expected multiple parts");
+        event("splitEnd",battery().put("elapsed_ms",now()-started).put("count",parts.length).put("ui",outcome));
+        File dest=new File(getTargetContext().getExternalFilesDir(null),session);
+        for(File part:parts){
+            if(!part.isFile()||!part.getName().matches("part-[0-9]{5,}[.]"+extension()))throw new IOException("Unexpected part");
+            java.nio.file.Files.copy(part.toPath(),new File(dest,part.getName()).toPath());
+        }
     }
     private void editTrial(String mode,int index) throws Exception {
         selectActivity(false);
@@ -155,12 +192,17 @@ public final class ExportBench extends Instrumentation {
         String outcome="";
         for(;;){
             JSONObject sample=battery();
+            if("1".equals(args.getString("noWake"))) {
+                AtomicReference<String> detail=new AtomicReference<>("");
+                runOnMainSync(()->detail.set(described(TextView.class,"处理进度").getText().toString()));
+                sample.put("progress",detail.get());
+            }
             event("sample",sample.put("trial",trial));
             if(unplugged && sample.getInt("plugged")!=0) throw new IllegalStateException("Power cable connected during discharge trial");
             outcome=status();
             if(outcome.contains("失败")) throw new IllegalStateException(outcome);
             if(outcome.contains("校验通过")) break;
-            if(now()-runStart>600000) throw new IllegalStateException("Export timeout");
+            if(now()-runStart>3600000) throw new IllegalStateException("Export timeout");
             Thread.sleep(1000);
         }
         event("end",battery().put("trial",trial).put("elapsed_ms",now()-runStart).put("ui",outcome));
@@ -177,7 +219,7 @@ public final class ExportBench extends Instrumentation {
         }
         log.waitFor();
         runOnMainSync(()->activityResult(2, "out-"+trial+"."+extension()));
-        for(int i=0;i<120;i++){
+        for(int i=0;i<720;i++){
             Thread.sleep(250);
             String saved=status();
             if(saved.contains("失败")) throw new IllegalStateException(saved);
@@ -194,7 +236,7 @@ public final class ExportBench extends Instrumentation {
             pm=(PowerManager)getTargetContext().getSystemService(Context.POWER_SERVICE);
             wake=pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"FrameShrinkBench:Offline");
             // Media3 requests WAKE_LOCK. Do not change OS battery or idle settings.
-            if(getTargetContext().checkSelfPermission("android.permission.WAKE_LOCK")==android.content.pm.PackageManager.PERMISSION_GRANTED)
+            if(!"1".equals(args.getString("noWake")) && getTargetContext().checkSelfPermission("android.permission.WAKE_LOCK")==android.content.pm.PackageManager.PERMISSION_GRANTED)
                 wake.acquire(60*60*1000L);
             data=new PrintWriter(new OutputStreamWriter(getTargetContext().getContentResolver().openOutputStream(uri("events.jsonl")),"UTF-8"));
             event("ready",battery());
@@ -213,6 +255,7 @@ public final class ExportBench extends Instrumentation {
                 result.putString("codecs",details.get());
                 modes=new String[]{"probe"};
             }
+            if("1".equals(args.getString("split"))) splitTrial();
             if(!modes[0].equals("probe")) {
                 boolean wait="1".equals(args.getString("unplug"));
                 if(wait) {

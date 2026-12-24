@@ -48,6 +48,7 @@ typedef struct {
     int begin, end, fd, created;
     AVFormatContext *mux;
     int64_t written;
+    unsigned chapter_count;
 } Part;
 typedef struct {
     const char *source, *folder, *ext, *format, *demux;
@@ -66,7 +67,7 @@ typedef struct {
 } Split;
 
 static int problem(Split *s, const char *message) {
-    if (!*s->error) snprintf(s->error, s->capacity, "%s", message);
+    if (!s->error[0]) snprintf(s->error, s->capacity, "%s", message);
     return -1;
 }
 static int tick(Split *s, int p) {
@@ -318,6 +319,7 @@ static int chapters(Split *s, AVFormatContext *in, Part *part) {
         AVChapter *dest = av_mallocz(sizeof(*dest));
         if (!dest) return -1;
         out->chapters[out->nb_chapters++] = dest;
+        ++part->chapter_count;
         dest->id = src->id;
         dest->time_base = AV_TIME_BASE_Q;
         dest->start = FFMAX(start, a) - start;
@@ -425,6 +427,19 @@ static int write_parts(Split *s, AVFormatContext *in) {
 }
 
 
+static int preserve_display_data(const AVCodecParameters *a, const AVCodecParameters *b) {
+    const enum AVPacketSideDataType types[] = {AV_PKT_DATA_DISPLAYMATRIX,
+        AV_PKT_DATA_MASTERING_DISPLAY_METADATA, AV_PKT_DATA_CONTENT_LIGHT_LEVEL,
+        AV_PKT_DATA_DOVI_CONF, AV_PKT_DATA_STEREO3D};
+    for (size_t n = 0; n < sizeof(types) / sizeof(*types); ++n) {
+        const AVPacketSideData *x = av_packet_side_data_get(a->coded_side_data, a->nb_coded_side_data, types[n]);
+        if (!x) continue;
+        const AVPacketSideData *y = av_packet_side_data_get(b->coded_side_data, b->nb_coded_side_data, types[n]);
+        if (!y || x->size != y->size || (x->size && memcmp(x->data, y->data, x->size))) return -1;
+    }
+    return 0;
+}
+
 static int validate_tracks(Split *s, AVFormatContext *src, AVFormatContext *out) {
     for (int i = 0; i < s->tracks; ++i) {
         int j = s->map[i];
@@ -433,6 +448,7 @@ static int validate_tracks(Split *s, AVFormatContext *src, AVFormatContext *out)
         AVCodecParameters *a = src->streams[i]->codecpar, *b = out->streams[j]->codecpar;
         if (a->codec_type != b->codec_type || a->codec_id != b->codec_id ||
             a->width != b->width || a->height != b->height || a->format != b->format ||
+            (a->codec_type == AVMEDIA_TYPE_VIDEO && preserve_display_data(a, b)) ||
             a->ch_layout.nb_channels != b->ch_layout.nb_channels || a->sample_rate != b->sample_rate ||
             a->color_primaries != b->color_primaries || a->color_trc != b->color_trc ||
             a->color_space != b->color_space || a->color_range != b->color_range ||
@@ -489,7 +505,8 @@ static int verify(Split *s, AVFormatContext *src) {
         av_free(path);
         if (code) return -1;
         int64_t size = avio_size(out->pb), duration = out->duration;
-        if (size != t->written || duration <= 0) code = problem(s, "无法核对分段的实际体积及时长");
+        if (out->nb_chapters != t->chapter_count) code = problem(s, "分段章节数不匹配");
+        else if (size != t->written || duration <= 0) code = problem(s, "无法核对分段的实际体积及时长");
         else if ((s->cap && size >= s->cap) || (s->us && duration > s->us)) {
             if (t->end - t->begin <= 1) code = problem(s, "单个独立关键帧区间已超过限制，请提高大小或时长上限");
             t->written = -1;
@@ -563,7 +580,7 @@ static int perform(Split *s) {
 
 int fs_split(const char *input, const char *folder, int64_t cap, int64_t us, FSSplitProgress progress,
              void *context, char *error, int capacity) {
-    if (!input || !folder || !error || capacity < 1) return -1;
+    if (!input || !*input || !folder || !*folder || !error || capacity < 1) return -1;
     *error = 0;
     Split s = { .source=input, .folder=folder, .cap=cap, .us=us, .callback=progress,
                 .context=context, .error=error, .capacity=capacity };

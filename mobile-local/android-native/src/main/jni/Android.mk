@@ -12,3 +12,13 @@ LOCAL_C_INCLUDES := $(LOCAL_PATH)/../../../../ios/Sources
 LOCAL_CFLAGS := -std=c11 -D_FILE_OFFSET_BITS=64 -D_GNU_SOURCE
 LOCAL_LDLIBS := -lm
 include $(BUILD_SHARED_LIBRARY)
+
+ifneq ($(filter arm64-v8a x86_64,$(TARGET_ARCH_ABI)),)
+include $(CLEAR_VARS)
+LOCAL_MODULE := frameshrink_split
+LOCAL_SRC_FILES := split_jni.c ../../../../ios/Sources/FSSplit.c
+LOCAL_C_INCLUDES := $(LOCAL_PATH)/../../../../ios/Sources $(LOCAL_PATH)/../../../engine/link
+LOCAL_CFLAGS := -std=c11 -D_FILE_OFFSET_BITS=64 -D_GNU_SOURCE -DFSR_NATIVE_ENGINE
+LOCAL_LDLIBS := -L$(LOCAL_PATH)/../../../engine/link/$(TARGET_ARCH_ABI) -lavformat -lavcodec -lavutil -lm
+include $(BUILD_SHARED_LIBRARY)
+endif

@@ -5,11 +5,12 @@
 #ifdef FSR_NATIVE_ENGINE
 #include "FSSplit.h"
 #include "FSNativeAudio.h"
-// This internal file pair comes only from FSBridge's private staging folder.
+// Source is local. The output is a fresh, private staging file.
 // Returning nonzero from the callback requests cancellation.
+// hdr receives flags (bit 0 = mdcv, bit 1 = clli), 24 bytes of mdcv and 4 of clli.
 typedef int (*FSEngineProgress)(void *context, int frames, double seconds);
 int fs_native_encode(const char *source, const char *destination, int bit_rate,
-                     FSEngineProgress progress, void *context, char *error, int capacity);
+                     FSEngineProgress progress, void *context, uint8_t hdr[29], char *error, int capacity);
 #endif
 
 #endif

@@ -374,16 +374,18 @@ enum VideoCompression {
             guard !files.fileExists(atPath: video.path) else { throw error("视频缓存文件已存在，请重试") }
             defer { try? files.removeItem(at: video) }
             let accelerated: Bool
+            var hdr = format.hdr
             if native {
                 let seconds = range.duration.seconds
                 let rate = Int(min(Double(Int32.max), Double(budget) * 8 / seconds))
                 guard rate >= 8000 else { throw error("剩余空间不足以按原规格编码视频") }
-                try await NativeEngine.encode(input: source, output: video, rate: rate, tenBit: tenBit,
+                let decoded = try await NativeEngine.encode(input: source, output: video, rate: rate, tenBit: tenBit,
                                               hevc: hevc, movie: !mkvVideo) {
                     count, elapsed in
                     guard elapsed.isFinite, elapsed >= 0, count > 0 else { return }
                     progress(min(0.98, elapsed / seconds * 0.98), pass, count)
                 }
+                for (key, bytes) in decoded.values { try hdr.add(key, bytes) }
                 accelerated = false
             } else {
                 let result = try await encode(asset, track: track, format: format, to: video, budget: budget,
@@ -391,7 +393,7 @@ enum VideoCompression {
                 accelerated = result.1
             }
             try Task.checkCancellation()
-            let frames = try MovieTimeline.replaceVideo(source, encoded: video, output: output, hdr: format.hdr,
+            let frames = try MovieTimeline.replaceVideo(source, encoded: video, output: output, hdr: hdr,
                                                         verifyEveryStart: native)
             progress(0.985, pass, frames)
             try Task.checkCancellation()

@@ -3,11 +3,13 @@ name: Build Android APK
 on:
   workflow_dispatch:
   push:
-    branches: ['codex/native-engine*']
+    branches: ['codex/native-engine*', 'codex/ios-mobile-*']
     paths:
       - 'mobile-local/android-native/**'
       - 'mobile-local/ios/Sources/FSBridge.c'
       - 'mobile-local/ios/Sources/FSBridge.h'
+      - 'mobile-local/ios/Sources/FSSplit.*'
+      - 'tools/collect_android_sources.py'
       - 'mobile-local/package_tools.py'
       - 'tools/artifact_cleanup.py'
       - '.github/workflows/android.yml'

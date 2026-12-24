@@ -81,7 +81,7 @@ def _check_android_engine(archive: ZipFile) -> None:
         required.update(f"lib/{abi}/libframeshrink_{suffix}.so" for suffix in ("edges", "mkv"))
     for abi in ("arm64-v8a", "x86_64"):
         required.update(f"lib/{abi}/lib{library}.so" for library in (
-            "avcodec", "avdevice", "avfilter", "avformat", "avutil", "c++_shared",
+            "avcodec", "avdevice", "avfilter", "avformat", "avutil", "c++_shared", "frameshrink_split",
             "ffmpegkit", "ffmpegkit_abidetect", "swresample", "swscale"))
     if not required.issubset(archive.namelist()) or any(not archive.getinfo(name).file_size for name in required):
         raise ValueError("Android package is missing native libraries or license notices")

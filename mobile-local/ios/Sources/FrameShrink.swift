@@ -449,11 +449,11 @@ private struct ExportView: View {
                 }.disabled(model.busy || trial.running)
                 if operation == .split { splitFields } else {
                     Section {
-                    NavigationLink("监视文件夹 · 自动队列") {
-                        FolderWatchView(model:watch, preset:folderPreset)
-                    }
-                    Link("打开完整本地短片编辑器", destination: URL(string: "https://bcsdl.github.io/FrameShrink/")!)
-                    Text("可在此设备的浏览器中选择短片并进行像素旋转或限制帧率。").font(.footnote)
+                        NavigationLink("监视文件夹 · 自动队列") {
+                            FolderWatchView(model:watch, preset:folderPreset)
+                        }
+                        Link("打开完整本地短片编辑器", destination: URL(string: "https://bcsdl.github.io/FrameShrink/")!)
+                        Text("可在此设备的浏览器中选择短片并进行像素旋转或限制帧率。").font(.footnote)
                     }.disabled(model.busy || trial.running)
                 }
                 if needsCap {

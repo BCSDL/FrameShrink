@@ -1,0 +1,59 @@
+package org.frameshrink.systemcodec;
+
+import java.io.File;
+import java.io.IOException;
+import java.util.Locale;
+import java.util.function.BooleanSupplier;
+import java.util.function.IntConsumer;
+
+/** The app supplies a private input copy and a freshly-created output directory. */
+final class NativeSplit {
+    private final BooleanSupplier stopped;
+    private final IntConsumer progress;
+    private int last = -1;
+
+    private NativeSplit(BooleanSupplier stopped, IntConsumer progress) {
+        this.stopped = stopped;
+        this.progress = progress;
+    }
+
+    private boolean update(int percent) {
+        if (stopped.getAsBoolean()) return true;
+        if (percent > last) { last = percent; progress.accept(percent); }
+        return false;
+    }
+
+    private native int process(String input, String folder, long bytes, long micros) throws IOException;
+
+    static File[] split(File input, File folder, long bytes, long micros, BooleanSupplier stopped,
+                        IntConsumer progress) throws IOException {
+        if (!android.os.Process.is64Bit()) throw new IOException("原生拆分需要 64 位应用。");
+        String name = input.getName();
+        String ext = name.substring(name.lastIndexOf('.') + 1).toLowerCase(Locale.ROOT);
+        if (!ext.matches("mp4|m4v|mov|mkv|webm") || !input.isFile() || input.length() == 0)
+            throw new IOException("请选择本机 MP4、MOV、M4V、MKV 或 WebM 视频。");
+        if (bytes < 0 || micros < 0 || (bytes == 0 && micros == 0) || bytes >= input.length())
+            throw new IOException("请指定有效的分段时长或小于原片的单段大小。");
+        String[] existing = folder.list();
+        if (existing == null || existing.length != 0) throw new IOException("拆分需要新的临时目录。");
+        int count;
+        try {
+            System.loadLibrary("frameshrink_split");
+            count = new NativeSplit(stopped, progress).process(input.getAbsolutePath(),
+                    folder.getAbsolutePath(), bytes, micros);
+        } catch (LinkageError ex) {
+            throw new IOException("无法加载原生 FFmpeg 拆分引擎。", ex);
+        }
+        String[] names = folder.list();
+        if (count <= 0 || names == null || names.length != count) throw new IOException("拆分文件数量不符。");
+        File[] parts = new File[count];
+        for (int i=0; i<count; ++i) {
+            if (stopped.getAsBoolean()) throw new IOException("已取消。");
+            File part = new File(folder, String.format(Locale.ROOT, "part-%05d.%s", i+1, ext));
+            if (!part.isFile() || part.length() <= 0 || (bytes > 0 && part.length() >= bytes))
+                throw new IOException("拆分结果缺失或超过指定大小。");
+            parts[i] = part;
+        }
+        return parts;
+    }
+}

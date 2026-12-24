@@ -11,13 +11,16 @@ import org.json.JSONException;
 import org.json.JSONObject;
 import java.io.File;
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Locale;
 import java.util.function.BooleanSupplier;
 import java.util.function.IntConsumer;
 
 /**
- * Local CPU backend for HEVC Main 10. Only the two private, video-only MP4
- * files produced/consumed by FSBridge are ever passed to the native library.
- * No SAF path or user supplied text becomes a command line.
+ * Local CPU backend. File arguments always point into private cache and
+ * demuxers are explicit. No SAF path or user text becomes a command line.
  */
 final class NativeEngine {
     // The pinned FFmpegKit library ships ARM64 and x86_64 only. A 32-bit
@@ -25,7 +28,7 @@ final class NativeEngine {
     static final boolean INCLUDED = android.os.Process.is64Bit();
     private volatile FFmpegSession running;
 
-    private static String load() throws IOException {
+    static String load() throws IOException {
         if (!INCLUDED) throw new IOException("32 位进程仅支持系统编解码器。");
         try {
             String version = FFmpegKitConfig.getFFmpegVersion();
@@ -45,7 +48,9 @@ final class NativeEngine {
         if (!INCLUDED) return "\n\n当前为 32 位进程，仅使用系统编解码器。";
         try {
             return "\n\n附带的原生引擎 · FFmpeg " + load() +
-                    "\nCPU 软解软编 · MKV 中的 HEVC Main 10（4:2:0），保留 HDR10 静态信息。" +
+                    "\nCPU 软解软编 · H.264 / HEVC 逐行 4:2:0，8 位或 10 位。" +
+                    "\nMKV、非分片 MP4 / MOV / M4V 多轨复制。转码支持 AAC、AC-3、E-AC-3。" +
+                    "\nMP4 / MOV 还可编码 ALAC，MP4 可编码 FLAC。音频选项受采样率、声道和封装限制。" +
                     "\n本应用使用 GPLv3 组件，许可及来源见 APK 的 assets/ENGINE-NOTICE.txt。";
         } catch (IOException | RuntimeException e) {
             return "\n\nFFmpeg 原生引擎不可用。";
@@ -60,28 +65,65 @@ final class NativeEngine {
     private static final String FIELDS = "codec_name,profile,pix_fmt,width,height,color_range," +
             "color_space,color_primaries,color_transfer,chroma_location,field_order";
 
+
+    static JSONObject inspect(String... args) throws IOException {
+        FFprobeSession probe = FFprobeKit.executeWithArguments(args);
+        if (!ReturnCode.isSuccess(probe.getReturnCode())) throw new IOException("FFmpeg 无法读取媒体规格。");
+        try { return new JSONObject(probe.getOutput()); }
+        catch (JSONException e) { throw new IOException("FFmpeg 未返回完整媒体规格。",e); }
+    }
+
+    static void requireVideo(JSONObject v) throws IOException {
+        String fields = v.optString("field_order","unknown");
+        String codec = v.optString("codec_name");
+        String pix = v.optString("pix_fmt");
+        if (!("hevc".equals(codec) || "h264".equals(codec)) ||
+                !("yuv420p10le".equals(pix) || "yuv420p".equals(pix) || "yuvj420p".equals(pix)) ||
+                !("progressive".equals(fields) || "unknown".equals(fields)))
+            throw new IOException("原生 CPU 编码要求逐行 H.264 或 HEVC、8/10 位 4:2:0。检测到 " +
+                    codec + " / " + v.optString("profile") + " / " + pix + " / " + fields);
+    }
+
     private static JSONObject probe(File video) throws IOException {
-        FFprobeSession probe = FFprobeKit.executeWithArguments(new String[]{
-            "-v", "error", "-protocol_whitelist", "file", "-f", "mov", "-i", video.getAbsolutePath(),
-            "-show_entries", "stream=" + FIELDS, "-of", "json"
-        });
-        if (!ReturnCode.isSuccess(probe.getReturnCode())) throw new IOException("FFmpeg 无法读取视频规格。");
         try {
-            JSONObject v = new JSONObject(probe.getOutput()).getJSONArray("streams").getJSONObject(0);
-            // Some embedded ffprobe builds return AV_PROFILE_HEVC_MAIN_10 (2)
-            // instead of the profile name. Require the exact pixel format too.
-            String profile = v.optString("profile");
-            String fields = v.optString("field_order", "unknown");
-            if (!"hevc".equals(v.optString("codec_name")) || !("Main 10".equals(profile) || "2".equals(profile))
-                    || !"yuv420p10le".equals(v.optString("pix_fmt")) ||
-                    !("progressive".equals(fields) || "unknown".equals(fields)))
-                throw new IOException("原生 CPU 编码要求逐行 HEVC Main 10、10 位 4:2:0。检测到 " +
-                        v.optString("codec_name") + " / " + v.optString("profile") + " / " +
-                        v.optString("pix_fmt") + " / " + v.optString("field_order", "未标记"));
+            JSONObject v = inspect("-v","error","-protocol_whitelist","file","-f","mov","-i",video.getAbsolutePath(),
+                    "-show_entries","stream=" + FIELDS,"-of","json").getJSONArray("streams").getJSONObject(0);
+            requireVideo(v);
             return v;
-        } catch (JSONException e) {
-            throw new IOException("FFmpeg 未返回完整视频规格。", e);
+        } catch (JSONException e) { throw new IOException("FFmpeg 未返回完整视频规格。", e); }
+    }
+
+    static int bitrate(long available, long durationUs) throws IOException {
+        if (available < 4096 || durationUs <= 0) throw new IOException("视频可用空间或时长不足。");
+        double seconds = durationUs / 1e6;
+        double margin = Math.max(.01, Math.min(.03, .10 / seconds));
+        long room = available - Math.min(available / 10,Math.max(2048,(long)(available*margin)));
+        int rate = (int)Math.min(Integer.MAX_VALUE,room*8.0/seconds);
+        if (rate < 8000) throw new IOException("保留音轨后视频空间不足。");
+        return rate;
+    }
+
+    static void videoOptions(List<String> args, JSONObject v, long durationUs, int bitrate, String hdr) {
+        boolean hevc = "hevc".equals(v.optString("codec_name"));
+        String pix = v.optString("pix_fmt");
+        String params = "bframes=0:open-gop=0:" + (hevc
+                ? "pools=4:frame-threads=2:rc-lookahead=8:log-level=error" + hdr : "threads=4");
+        // Bound ABR drift across cuts with a two-second VBV. Initial credit
+        // stays below one second and 0.84% of total runtime, as on iOS.
+        double seconds = durationUs / 1e6;
+        if (seconds >= 30) {
+            int kbps = bitrate / 1000;
+            int initial = seconds >= 120 ? 500 : (int)(seconds * (500.0 / 120.0));
+            params += String.format(Locale.ROOT,":vbv-maxrate=%d:vbv-bufsize=%d:vbv-init=0.%03d",
+                    kbps,2*kbps,initial);
         }
+        // No rescaling or frame-rate conversion. Reject interlaced frames
+        // through the exact packet count check if field_order was absent.
+        args.addAll(Arrays.asList("-vf","select=not(interlace_type)",
+                "-c:v",hevc?"libx265":"libx264","-preset","veryfast","-pix_fmt","+"+pix,
+                "-bf","0","-b:v",Integer.toString(bitrate),"-fps_mode","passthrough","-enc_time_base","-1",
+                hevc?"-x265-params":"-x264-params",params));
+        if (hevc) args.addAll(Arrays.asList("-profile:v",pix.equals("yuv420p10le")?"main10":"main"));
     }
 
     void encode(MkvJob input, MediaCheck before, int bitrate, BooleanSupplier stopped,
@@ -89,21 +131,29 @@ final class NativeEngine {
         load();
         if (stopped.getAsBoolean()) throw new IOException("已取消。");
         JSONObject original = probe(input.video);
-        // No B-frames or rate conversion. Keep the bridge's presentation
-        // time base and require the decoder's 10-bit planar format exactly.
-        String[] args = {
-            "-hide_banner", "-nostdin", "-v", "error", "-xerror", "-n",
-            "-protocol_whitelist", "file", "-noautorotate", "-hwaccel", "none",
-            "-threads", "3", "-c:v", "hevc", "-f", "mov", "-i", input.video.getAbsolutePath(),
-            // A missing field-order label is common. Keep only actually progressive
-            // decoded frames and require an exact count and PTS match before delivery.
-            "-map", "0:v:0", "-an", "-sn", "-dn", "-vf", "select=not(interlace_type)",
-            "-c:v", "libx265", "-preset", "veryfast",
-            "-pix_fmt", "+yuv420p10le", "-profile:v", "main10", "-bf", "0", "-b:v", Integer.toString(bitrate),
-            "-fps_mode", "passthrough", "-enc_time_base", "-1", "-tag:v", "hvc1",
-            "-x265-params", "bframes=0:open-gop=0:pools=4:frame-threads=2:log-level=error",
-            "-f", "mp4", input.encoded.getAbsolutePath()
-        };
+        boolean hevc = "hevc".equals(original.optString("codec_name"));
+        List<String> args = new ArrayList<>(Arrays.asList(
+            "-hide_banner","-nostdin","-v","error","-xerror","-n",
+            "-protocol_whitelist","file","-noautorotate","-hwaccel","none",
+            "-threads","3","-c:v",hevc?"hevc":"h264","-f","mov","-i",input.video.getAbsolutePath(),
+            "-map","0:v:0","-an","-sn","-dn"));
+        videoOptions(args,original,before.durationUs,bitrate,"");
+        args.addAll(Arrays.asList("-tag:v",hevc?"hvc1":"avc1","-f","mp4",input.encoded.getAbsolutePath()));
+        execute(input.folder,args.toArray(new String[0]),stopped,progress);
+        verifyVideo(original,probe(input.encoded));
+    }
+
+    static void verifyVideo(JSONObject original, JSONObject output) throws IOException {
+        requireVideo(output);
+        for (String key : FIELDS.split(",")) {
+            if (key.equals("field_order") || key.equals("profile")) continue;
+            if (!original.optString(key).equals(output.optString(key)))
+                throw new IOException("FFmpeg 改变了视频规格（" + key + " " +
+                        original.optString(key) + " → " + output.optString(key) + "），已停止交付。");
+        }
+    }
+
+    void execute(File folder, String[] args, BooleanSupplier stopped, IntConsumer progress) throws IOException {
         FFmpegSession session = FFmpegSession.create(args, null, null,
                 s -> progress.accept(s.getVideoFrameNumber()), LogRedirectionStrategy.NEVER_PRINT_LOGS);
         running = session;
@@ -116,15 +166,8 @@ final class NativeEngine {
         }
         if (stopped.getAsBoolean()) throw new IOException("已取消。");
         if (!ReturnCode.isSuccess(session.getReturnCode())) {
-            String details = session.getAllLogsAsString().replace(input.folder.getAbsolutePath(), "…").trim();
+            String details = session.getAllLogsAsString().replace(folder.getAbsolutePath(), "…").trim();
             throw new IOException("FFmpeg 软编失败 · " + details.substring(0, Math.min(270, details.length())));
-        }
-        JSONObject output = probe(input.encoded);
-        for (String key : FIELDS.split(",")) {
-            if (key.equals("field_order") || key.equals("profile")) continue; // Both validated by probe().
-            if (!original.optString(key).equals(output.optString(key)))
-                throw new IOException("FFmpeg 改变了视频规格（" + key + " " +
-                        original.optString(key) + " → " + output.optString(key) + "），已停止交付。");
         }
     }
 }

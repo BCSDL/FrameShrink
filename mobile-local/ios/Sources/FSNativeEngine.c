@@ -7,6 +7,8 @@
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
 #include <libavutil/cpu.h>
+#include <libavutil/intreadwrite.h>
+#include <libavutil/mastering_display_metadata.h>
 #include <libavutil/opt.h>
 #include <libavutil/pixdesc.h>
 #ifdef __APPLE__
@@ -25,6 +27,7 @@ typedef struct {
     void *context;
     int bit_rate, submitted, written, hevc, profile;
     int64_t first_pts, last_pts;
+    uint8_t *hdr;
     const char *step;
 } Engine;
 
@@ -33,6 +36,57 @@ typedef struct {
 
 static int cancelled(Engine *s) {
     return s->report && s->report(s->context, s->written, s->last_pts * av_q2d(s->input->time_base));
+}
+
+// MP4 can carry HDR10 only in frame SEI, with no matching entry in hvcC.
+// Preserve exact ST 2086/CLL fields in addition to the container-level tags.
+static int hdr_number(uint8_t *dst, AVRational value, int scale, int wide) {
+    CHECK(value.num >= 0 && value.den > 0);
+    int64_t n = (int64_t)value.num * scale;
+    CHECK(n % value.den == 0);
+    n /= value.den;
+    CHECK(n <= (wide ? UINT32_MAX : UINT16_MAX));
+    if (wide) AV_WB32(dst, n);
+    else AV_WB16(dst, n);
+    return 0;
+}
+
+static int frame_hdr(Engine *s, const AVFrame *f) {
+    s->step = "检查动态 HDR 或杜比视界附加层（暂不支持重编码）";
+    CHECK(!av_frame_get_side_data(f, AV_FRAME_DATA_DYNAMIC_HDR_PLUS) &&
+          !av_frame_get_side_data(f, AV_FRAME_DATA_DYNAMIC_HDR_VIVID) &&
+          !av_frame_get_side_data(f, AV_FRAME_DATA_DOVI_RPU_BUFFER) &&
+          !av_frame_get_side_data(f, AV_FRAME_DATA_DOVI_METADATA));
+    s->step = "核对 HDR10 静态元数据";
+    AVFrameSideData *master = av_frame_get_side_data(f, AV_FRAME_DATA_MASTERING_DISPLAY_METADATA);
+    AVFrameSideData *light = av_frame_get_side_data(f, AV_FRAME_DATA_CONTENT_LIGHT_LEVEL);
+    if (master) {
+        CHECK(s->hevc && master->size >= sizeof(AVMasteringDisplayMetadata));
+        const AVMasteringDisplayMetadata *m = (const AVMasteringDisplayMetadata *)master->data;
+        CHECK(m->has_primaries && m->has_luminance);
+        uint8_t payload[24];
+        for (int i = 0; i < 6; i++)
+            CALL(hdr_number(payload + i * 2, m->display_primaries[(i / 2 + 1) % 3][i % 2], 50000, 0));
+        CALL(hdr_number(payload + 12, m->white_point[0], 50000, 0));
+        CALL(hdr_number(payload + 14, m->white_point[1], 50000, 0));
+        CALL(hdr_number(payload + 16, m->max_luminance, 10000, 1));
+        CALL(hdr_number(payload + 20, m->min_luminance, 10000, 1));
+        CHECK(!s->submitted || ((s->hdr[0] & 1) && !memcmp(s->hdr + 1, payload, 24)));
+        s->hdr[0] |= 1;
+        memcpy(s->hdr + 1, payload, 24);
+    }
+    if (light) {
+        CHECK(s->hevc && light->size >= sizeof(AVContentLightMetadata));
+        const AVContentLightMetadata *m = (const AVContentLightMetadata *)light->data;
+        CHECK(m->MaxCLL <= UINT16_MAX && m->MaxFALL <= UINT16_MAX);
+        uint8_t payload[4];
+        AV_WB16(payload, m->MaxCLL);
+        AV_WB16(payload + 2, m->MaxFALL);
+        CHECK(!s->submitted || ((s->hdr[0] & 2) && !memcmp(s->hdr + 25, payload, 4)));
+        s->hdr[0] |= 2;
+        memcpy(s->hdr + 25, payload, 4);
+    }
+    return 0;
 }
 
 static int open_encoder(Engine *s) {
@@ -62,8 +116,12 @@ static int open_encoder(Engine *s) {
         enc->framerate = av_guess_frame_rate(s->source, s->input, NULL);
     CHECK(enc->framerate.num > 0 && enc->framerate.den > 0);
     enc->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
-    // Reordering would break the Matroska bridge. The bridge restores the
-    // source's exact mastering/display SEIs, never guessed luminance values.
+    // Copy only verified static HDR fields, never unrelated side data.
+    for (int i = 0; i < f->nb_side_data; i++) {
+        AVFrameSideData *sd = f->side_data[i];
+        if (sd->type == AV_FRAME_DATA_MASTERING_DISPLAY_METADATA || sd->type == AV_FRAME_DATA_CONTENT_LIGHT_LEVEL)
+            CALL(av_frame_side_data_clone(&enc->decoded_side_data, &enc->nb_decoded_side_data, sd, 0));
+    }
     CALL(av_opt_set(enc->priv_data, "preset", "veryfast", 0));
     const char *profile = s->hevc ? (s->profile == AV_PROFILE_HEVC_MAIN_10 ? "main10" : "main")
         : (s->profile == AV_PROFILE_H264_HIGH ? "high" : s->profile == AV_PROFILE_H264_MAIN ? "main" : "baseline");
@@ -120,6 +178,7 @@ static int encode_frame(Engine *s, AVFrame *f) {
               f->height == s->input->codecpar->height && !f->decode_error_flags &&
               !(f->flags & (AV_FRAME_FLAG_CORRUPT | AV_FRAME_FLAG_INTERLACED)) &&
               f->pts != AV_NOPTS_VALUE && (s->submitted ? f->pts > s->last_pts : f->pts == 0));
+        CALL(frame_hdr(s, f));
         if (!s->encoder) CALL(open_encoder(s));
         AVCodecContext *e = s->encoder;
         s->step = "检查视频中途变更的色彩与像素比例";
@@ -229,9 +288,11 @@ static int run(Engine *s, const char *source, const char *dest) {
 }
 
 int fs_native_encode(const char *source, const char *destination, int bit_rate,
-                     FSEngineProgress report, void *context, char *error, int capacity) {
-    if (!source || !destination || bit_rate <= 0 || !error || capacity < 1) return -1;
-    Engine s = {.report = report, .context = context, .bit_rate = bit_rate};
+                     FSEngineProgress report, void *context, uint8_t hdr[29], char *error, int capacity) {
+    if (!source || !destination || !strcmp(source, destination) || bit_rate <= 0 || !error || !hdr || capacity < 1)
+        return -1;
+    memset(hdr, 0, 29);
+    Engine s = {.report = report, .context = context, .bit_rate = bit_rate, .hdr = hdr};
     int rc = run(&s, source, destination);
     if (rc < 0) {
         char detail[AV_ERROR_MAX_STRING_SIZE] = {0};
