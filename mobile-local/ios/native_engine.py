@@ -1,4 +1,4 @@
-"""Build the static HEVC Main 10 engine from pinned sources inside scratch."""
+"""Build the static mobile codec stack from pinned sources inside scratch."""
 import argparse
 import hashlib
 import os
@@ -11,7 +11,10 @@ import tarfile
 from urllib.request import urlopen
 
 HERE = Path(__file__).resolve().parent
+X264 = "x264-0.164.3108+git31e19f9"
 PINNED = {
+    X264: ("https://deb.debian.org/debian/pool/main/x/x264/x264_0.164.3108+git31e19f9.orig.tar.gz",
+           "41606cb8e788a7f8c4514290646d4ba5c7bc68d9e1ccd1a73f446a90546913eb"),
     "x265_4.1": ("https://download.videolan.org/pub/videolan/x265/x265_4.1.tar.gz",
                  "a31699c6a89806b74b0151e5e6a7df65de4b49050482fe5ebf8a4379d7af8f29"),
     "ffmpeg-8.1.3": ("https://ffmpeg.org/releases/ffmpeg-8.1.3.tar.xz",
@@ -52,30 +55,47 @@ def compile_engine(work, sdk):
     # lipo's arch check. ASM_FLAGS is a CMake list, not a shell command.
     asm_flags = [f"-DASM_FLAGS:STRING=-target;{target};-isysroot;{sdkroot}"] if device else []
     neon = "ON" if device else "OFF"
-    # No shared libraries, command-line tools or host Homebrew libraries.
-    subprocess.run([
+    # Static multilib, following upstream build/linux/multilib.sh. Use the
+    # non-exporting 10-bit namespace and let the 8-bit API dispatch both.
+    x265 = [
         "cmake", "-S", xsrc, "-B", build, "-DCMAKE_SYSTEM_NAME=iOS",
         "-DCMAKE_POLICY_VERSION_MINIMUM=3.5", "-DCMAKE_OSX_SYSROOT=" + sdkroot,
         "-DCMAKE_OSX_ARCHITECTURES=" + arch, "-DCMAKE_OSX_DEPLOYMENT_TARGET=16.0",
         "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_INSTALL_PREFIX=" + str(prefix),
         "-DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY", "-DENABLE_CLI=OFF",
-        "-DENABLE_SHARED=OFF", "-DENABLE_PIC=ON", "-DHIGH_BIT_DEPTH=ON",
+        "-DENABLE_SHARED=OFF", "-DENABLE_PIC=ON",
         "-DMAIN12=OFF", "-DENABLE_ASSEMBLY=" + neon, "-DENABLE_NEON=" + neon, *asm_flags,
         # x265 disables runtime feature detection on CMAKE_SYSTEM_NAME=iOS.
         # Use baseline arm64 NEON only, including on older iOS 16 devices.
         "-DENABLE_NEON_DOTPROD=OFF", "-DENABLE_NEON_I8MM=OFF",
         "-DENABLE_SVE=OFF", "-DENABLE_SVE2=OFF", "-DENABLE_LIBNUMA=OFF",
         "-DENABLE_LIBVMAF=OFF", "-DENABLE_HDR10_PLUS=OFF",
-    ], check=True, cwd=root)
+    ]
+    ten = root / "x265-10"
+    subprocess.run([*x265[:4], ten, *x265[5:], "-DHIGH_BIT_DEPTH=ON", "-DEXPORT_C_API=OFF"],
+                   check=True, cwd=root)
+    subprocess.run(["cmake", "--build", ten, "--parallel", jobs, "--target", "x265-static"], check=True)
+    subprocess.run([*x265, "-DHIGH_BIT_DEPTH=OFF", "-DEXTRA_LIB=x265_main10.a", "-DLINKED_10BIT=ON"],
+                   check=True, cwd=root)
     subprocess.run(["cmake", "--build", build, "--parallel", jobs, "--target", "install"], check=True)
+    subprocess.run(["xcrun", "libtool", "-static", "-o", prefix / "lib/libx265.a",
+                    build / "libx265.a", ten / "libx265.a"], check=True)
     if device:
         symbols = subprocess.check_output(["xcrun", "nm", "-gU", prefix / "lib/libx265.a"], text=True)
-        if "_x265_dct16_neon" not in symbols or "setupNeonPrimitives" not in symbols:
+        if not all(sym in symbols for sym in ("x265_dct16_neon", "x265_10bit_dct16_neon", "setupNeonPrimitives")):
             raise RuntimeError("Missing x265 Main 10 arm64 NEON assembly or dispatch")
         print("Verified x265 Main 10 NEON assembly and dispatch", target, flush=True)
     ff = root / "ffmpeg-8.1.3"
     flags = f"-target {target} -isysroot {sdkroot}"
     env = dict(os.environ, PKG_CONFIG_PATH="", PKG_CONFIG_LIBDIR=str(prefix / "lib/pkgconfig"))
+    subprocess.run([
+        "./configure", "--prefix=" + str(prefix), "--host=" + ("aarch64" if arm else arch) + "-apple-darwin",
+        "--enable-static", "--enable-pic", "--disable-cli", "--disable-opencl",
+        "--bit-depth=8", "--chroma-format=420", "--extra-cflags=" + flags,
+        "--extra-asflags=" + flags, "--extra-ldflags=" + flags,
+        *([] if arm else ["--disable-asm"]),
+    ], cwd=root / X264, env=dict(env, CC="clang"), check=True)
+    subprocess.run(["make", "-j" + jobs, "install"], cwd=root / X264, env=env, check=True)
     subprocess.run([
         "./configure", "--prefix=" + str(prefix), "--target-os=darwin",
         "--arch=" + ("aarch64" if arm else arch), "--enable-cross-compile",
@@ -84,14 +104,18 @@ def compile_engine(work, sdk):
         "--extra-libs=-lc++", "--disable-autodetect", "--disable-everything",
         "--disable-shared", "--enable-static", "--enable-pic",
         "--disable-programs", "--disable-doc", "--disable-debug", "--disable-network",
-        "--disable-avdevice", "--disable-avfilter", "--disable-swresample", "--disable-swscale",
+        "--disable-avdevice", "--disable-avfilter", "--enable-swresample", "--disable-swscale",
         "--disable-videotoolbox", "--disable-audiotoolbox", "--disable-x86asm",
-        "--enable-gpl", "--enable-libx265", "--enable-encoder=libx265",
-        "--enable-decoder=hevc", "--enable-parser=hevc", "--enable-demuxer=mov",
-        "--enable-muxer=mp4", "--enable-protocol=file",
+        "--enable-gpl", "--enable-libx265", "--enable-libx264",
+        "--enable-encoder=libx264,libx265,aac,ac3,eac3",
+        "--enable-decoder=h264,hevc,vp8,vp9,av1,aac,aac_latm,ac3,eac3,alac,flac,opus,vorbis,"
+        "mp3float,mp2float,dca,truehd,mlp,pcm_f32le,pcm_f32be,pcm_s16le,pcm_s16be,pcm_s24le,"
+        "pcm_s24be,pcm_s32le,pcm_s32be,pcm_f64le,pcm_f64be,pcm_u8,movtext,subrip,ass,webvtt",
+        "--enable-parsers", "--enable-bsfs", "--enable-demuxer=mov,matroska",
+        "--enable-muxer=mp4,mov,ipod,matroska,webm", "--enable-protocol=file",
     ], cwd=ff, env=env, check=True)
     subprocess.run(["make", "-j" + jobs, "install"], cwd=ff, env=env, check=True)
-    for lib in ("avformat", "avcodec", "avutil", "x265"):
+    for lib in ("avformat", "avcodec", "avutil", "swresample", "x265", "x264"):
         subprocess.run(["xcrun", "lipo", prefix / f"lib/lib{lib}.a", "-verify_arch", arch], check=True)
     print("Validated native libraries", target, flush=True)
     return prefix
@@ -112,9 +136,10 @@ def prepare(work, project, sdk):
         GCC_PREPROCESSOR_DEFINITIONS: "$(inherited) FSR_NATIVE_ENGINE=1"
         HEADER_SEARCH_PATHS: ['$(inherited)', '$(SRCROOT)/../../native/install/include']
         LIBRARY_SEARCH_PATHS: ['$(inherited)', '$(SRCROOT)/../../native/install/lib']
-        OTHER_LDFLAGS: "$(inherited) -lavformat -lavcodec -lavutil -lx265 -lc++"
+        OTHER_LDFLAGS: "$(inherited) -lavformat -lavcodec -lswresample -lavutil -lx264 -lx265 -lc++"
 """.rstrip()), encoding="utf-8")
     for src, dest in (("ffmpeg-8.1.3/COPYING.GPLv2", "FFmpeg-GPLv2.txt"),
+                      (X264 + "/COPYING", "x264-COPYING.txt"),
                       ("x265_4.1/COPYING", "x265-COPYING.txt")):
         shutil.copyfile(work / "native" / src, project / "Sources" / dest)
     shutil.copyfile(HERE / "ENGINE-NOTICE.txt", project / "Sources/ENGINE-NOTICE.txt")

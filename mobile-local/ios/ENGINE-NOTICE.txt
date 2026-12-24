@@ -1,12 +1,15 @@
-FrameShrink for iOS — HEVC Main 10 CPU engine
+FrameShrink for iOS — FFmpeg CPU engine
 
-This build uses FFmpeg 8.1.3 with GPL enabled and x265 4.1. The combined
+This build uses FFmpeg 8.1.3 with GPL enabled, x264 and x265 4.1. The combined
 application is provided under the GPL v2. The MIT license for original FrameShrink
-sources does not cover these libraries. Read FFmpeg-GPLv2.txt and
+sources does not cover these libraries. Read FFmpeg-GPLv2.txt, x264-COPYING.txt and
 x265-COPYING.txt in the app bundle.
 
 FFmpeg is copyright the FFmpeg developers.
 https://ffmpeg.org/releases/ffmpeg-8.1.3.tar.xz
+
+x264 is copyright VideoLAN, x264 LLC and contributing developers.
+https://deb.debian.org/debian/pool/main/x/x264/x264_0.164.3108+git31e19f9.orig.tar.gz
 
 x265 is copyright MulticoreWare and contributing developers.
 https://download.videolan.org/pub/videolan/x265/x265_4.1.tar.gz
