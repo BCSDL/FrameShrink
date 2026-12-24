@@ -4,7 +4,7 @@
 
 ## 下载与平台状态
 
-**[移动端 0.2.12 正式版](https://github.com/BCSDL/FrameShrink/releases/tag/v0.2.12)** 将硬件加速和 [FFmpeg 软解软编](docs/native-engine.md)放入同一个应用。MKV 指定大小压缩默认复制所有原音轨。遇到 HEVC Main 10 编码器缺失，可手动勾选 CPU，在 iPhone、iPad 和 64 位 Android 设备上压缩逐行 10 位 4:2:0 视频。原生组合安装包和第三方依赖的授权见[许可说明](THIRD_PARTY.md)。新版[桌面安装器](docs/DESKTOP.md)可在 Windows 和 macOS 缺少 FFmpeg 时为帧度安装专用副本。
+**[移动端 0.2.14 正式版](https://github.com/BCSDL/FrameShrink/releases/tag/v0.2.14)** 将硬件加速和 [FFmpeg 软解软编](docs/native-engine.md)放入同一个应用。指定大小压缩默认复制所有原音轨。新增独立的原码流拆分，可按大小、时长或两者先到为准。遇到 HEVC Main 10 编码器缺失，可手动勾选 CPU，在 iPhone、iPad 和 64 位 Android 设备上压缩逐行 10 位 4:2:0 视频。原生组合安装包和第三方依赖的授权见[许可说明](THIRD_PARTY.md)。新版[桌面安装器](docs/DESKTOP.md)可在 Windows 和 macOS 缺少 FFmpeg 时为帧度安装专用副本。
 
 **[移动端 0.2.11 预发布](https://github.com/BCSDL/FrameShrink/releases/tag/v0.2.11)** 支持 MKV 指定大小压缩，默认原样复制音轨。可查看设备音视频能力，也可强制使用 CPU 软解软编。iPhone 锁屏测试中，120 秒 HDR10 样片首轮用时 60.20 秒，压到 1,210.48 MiB，上限 1,216 MiB。六条八声道浮点 PCM 逐包一致。[iOS 使用说明和测试范围](docs/IOS.md) · [真机记录](docs/iphone-0.2.11-obs-test.json) · [Android 麒麟 980 测试和限制](mobile-local/android-native/README.md)
 
@@ -17,8 +17,8 @@ Android 0.2.3 增加「NPU 辅助首轮码率（实验）」。在麒麟 980 真
 | Windows | 下载 Windows Setup ZIP，解压后双击 `install.cmd`。源码工作区也可双击 `启动帧度.bat` | 安装后完成无损压缩、拆分、半速导出及旋转镜像。RTX 4090 Laptop 实测见[验收记录](VALIDATION.md) |
 | Linux | Debian 13 使用 `.deb`，其他发行版可通过 wheel 和系统 FFmpeg 安装 | Debian 13 容器内安装后完成四项导出。WSL2 Ubuntu 另有 NVIDIA 硬解硬编实测 |
 | macOS | 将 macOS 包中的 FrameShrink.app 拖入「应用程序」，首次启动安装依赖 | Apple Silicon 运行器挂载 DMG 后通过四项导出。此包未经 Developer ID 签名及公证，Intel Mac 和 VideoToolbox 硬编待实机验证 |
-| Android | [原生版 APK](https://github.com/BCSDL/FrameShrink/releases/download/v0.2.12/FrameShrink-0.2.12-android-system-unsigned.apk) 需自行签名，支持硬编与 CPU 软编。原有的网页编辑器封装版另提供无损像素旋转、限帧和拆分。两个 APK 可以同时安装 | 麒麟 980 真机验证 120 fps 原片加减速、音高、海思硬编和 HDR10 方向标记。增强版首次联网安装引擎后可离线编辑 |
-| iOS／iPadOS | [下载 0.2.12 未签名 IPA](https://github.com/BCSDL/FrameShrink/releases/download/v0.2.12/FrameShrink-0.2.12-iOS-unsigned.ipa)，按 [Windows 与 Sidelight 安装说明](docs/IOS.md) 自行签名。也可用 Safari 打开手机本地编辑器 | 支持 iOS／iPadOS 16 及以上。持续后台任务要求系统 26 及以上且获准运行。iPhone 实测 H.264 和 HEVC Main 10 压缩，iPad 待实机验证 |
+| Android | [原生版 APK](https://github.com/BCSDL/FrameShrink/releases/download/v0.2.14/FrameShrink-0.2.14-android-system-unsigned.apk) 需自行签名，支持硬编与 CPU 软编。原有的网页编辑器封装版另提供无损像素旋转、限帧和拆分。两个 APK 可以同时安装 | 麒麟 980 真机验证 120 fps 原片加减速、音高、海思硬编和 HDR10 方向标记。增强版首次联网安装引擎后可离线编辑 |
+| iOS／iPadOS | [下载 0.2.14 未签名 IPA](https://github.com/BCSDL/FrameShrink/releases/download/v0.2.14/FrameShrink-0.2.14-iOS-unsigned.ipa)，按 [Windows 与 Sidelight 安装说明](docs/IOS.md) 自行签名。也可用 Safari 打开手机本地编辑器 | 支持 iOS／iPadOS 16 及以上。持续后台任务要求系统 26 及以上且获准运行。iPhone 实测 H.264 和 HEVC Main 10 压缩，iPad 待实机验证 |
 | 原生鸿蒙 | 浏览器可打开编辑器。ArkTS 原生工程提供系统压缩和内置编辑器两个入口 | DevEco 已构建未签名 HAP，包内编辑资源已核对。ArkWeb 的系统选片、导出与保存待真机验证 |
 
 桌面安装所需依赖、命令和日志目录见 [桌面安装说明](docs/DESKTOP.md)。手机本机压缩和远程使用电脑显卡的入口见 [移动端说明](mobile-local/README.md) 和 [手机控制电脑](mobile/README.md)。麒麟 980 真机推理测试、高通、联发科、三星、Google、苹果和原生鸿蒙的媒体及推理接口见 [移动芯片与 NPU](docs/移动芯片与NPU.md)。桌面基准及上游源码对照见 [性能与开源项目](docs/性能与开源项目.md)。
@@ -148,7 +148,7 @@ Windows 安装后从开始菜单打开帧度。已在本机打包的源码工作
 
 ## 加速和占用
 
-选择「强制 CPU 软解软编」可以一次关闭本次转码的硬件加速。复制的轨道无需编解码，编码器不可用时会提示。桌面端的音频转码走 FFmpeg 软件编解码路径。iPhone 和 Android 可查看系统报告的音视频编解码能力。0.2.12 增加了针对 MKV 内 HEVC Main 10 的 CPU 路径，其他格式仍受系统软件编解码器和封装支持范围限制。[iOS 安装与锁屏验收](docs/IOS.md) · [Android 原生版](mobile-local/android-native/README.md)
+选择「强制 CPU 软解软编」可以一次关闭本次转码的硬件加速。复制的轨道无需编解码，编码器不可用时会提示。桌面端的音频转码走 FFmpeg 软件编解码路径。iPhone 和 Android 可查看系统报告的音视频编解码能力。0.2.14 的 CPU 路径支持单视频轨 MKV 和普通 MP4、MOV、M4V 的 H.264 或 HEVC 压缩，默认保留原音轨。可按策略启用 AAC 等音频转码。[iOS 安装与锁屏验收](docs/IOS.md) · [Android 原生版](mobile-local/android-native/README.md)
 
 - 自动：优先单个兼容 GPU，先预检 NVDEC→NVENC 或 QSV→QSV 的同设备解码／编码，帧不必往返系统内存。硬解失败优先保留 GPU 编码，仅回退 CPU 解码，并在日志中说明；编码也不支持时，自动模式才回退 CPU 编码。
 - CPU：x264、x265、AOM。

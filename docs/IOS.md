@@ -1,15 +1,15 @@
 # 帧度 · 在 Windows 上安装 iPhone 和 iPad 版
 
-0.2.12 在原应用中内置 [FFmpeg 和 libx265](native-engine.md)。默认硬件加速。手动勾选「强制 CPU 软解软编」后，符合条件的 HEVC Main 10 MKV 可用内置引擎指定大小压缩。更新沿用原有的应用标识和签名团队，无需另装第二个帧度。
+0.2.14 在同一个应用中集成 [FFmpeg、libx264 和 libx265](native-engine.md)。默认硬件加速，保留所有原音轨。勾选「强制 CPU 软解软编」后，可用内置引擎处理兼容的 H.264 和 HEVC 文件。单独的「原码流拆分」可以按大小或时间分段。沿用原有的应用标识和签名团队。
 
 设备需要 iOS 或 iPadOS 16 及以上。GitHub 提供未签名的 ARM64 真机包，个人签名在本机完成。登录、验证和证书由 Sidelight 管理。无线助手通过已配对的设备连接读取帧度版本，并在本机检查签名后的应用标识、设备和有效期。
 
-0.2.12 已通过 iPhone 原位升级和[六轨 HDR10 真机测试](native-engine.md)。本次测的是 CPU 软解软编，锁屏数据仍以 0.2.11 的硬件测试为准。
+锁屏导出需要系统允许持续后台处理。请等待应用显示「可锁屏」，导出过程中不要划掉应用。请参阅[实际支持范围](native-engine.md)。
 
 ## 第一次安装
 
 1. 安装 [Sidelight 官方 Windows 版](https://github.com/second-light/Sidelight/releases)。首次连接请用 USB 数据线，解锁手机，核实电脑后在手机上确认信任。若电脑看不到手机，先检查 Apple Devices 和 USB 驱动。Sidelight 可能在配对后自动启用[无线同步](https://github.com/second-light/Sidelight/blob/v1.0.2/docs/without-the-cable.md)。
-2. 打开 [0.2.12 下载页](https://github.com/BCSDL/FrameShrink/releases/tag/v0.2.12)，下载 `FrameShrink-0.2.12-iOS-unsigned.ipa` 和相邻的 `.ipa.sha256`。用 PowerShell 的 `Get-FileHash` 核对 SHA-256，或使用下方助手自动校验。
+2. 打开 [0.2.14 下载页](https://github.com/BCSDL/FrameShrink/releases/tag/v0.2.14)，下载 `FrameShrink-0.2.14-iOS-unsigned.ipa` 和相邻的 `.ipa.sha256`。用 PowerShell 的 `Get-FileHash` 核对 SHA-256，或使用下方助手自动校验。
 3. 点击 Sidelight 中央的 **Drop an app here** 选择 IPA，也可以拖入。核对左上角目标设备、应用名「帧度」、原始标识 `org.frameshrink.mobile` 和版本。在 Sidelight 本机登录自己的 Apple 账户。遇到要求撤销现有证书的提示，先取消，以免影响同一账户下其他应用。
 4. 只安装时保持 **Auto Refresh** 关闭，点击 **Install**。如需自动续签，在点击安装前打开该开关，首次启用可能会让 Sidelight 随 Windows 登录启动。等到 **Finished!** 后在手机上打开帧度。若系统要求，请在设备上核对开发者身份，按 [Apple 开发者模式说明](https://developer.apple.com/documentation/xcode/enabling-developer-mode-on-a-device) 自行操作。
 5. 先用一段短视频试导出，检查文件可播放、画面方向、声音同步和目标体积。原生版监视文件夹需保持应用在前台。确认外部保存的文件可用后再清理测试副本。

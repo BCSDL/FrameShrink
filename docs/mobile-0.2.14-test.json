@@ -1,0 +1,209 @@
+{
+  "date": "2026-12-24",
+  "version": "0.2.14",
+  "connection": "USB 供电，未测能耗。未上传媒体或设备日志。",
+  "fixture": "从本地 HLG 录像取 240 秒画面，转为 BT.2020 PQ，添加测试用静态 HDR10。六轨取自同一录音，各自起点错开。无设备序列号、原始文件路径或签名数据。",
+  "video": "MKV / HEVC Main 10, 1280x720 30 fps, closed GOP 90, B frames, YUV 4:2:0 10-bit, limited range, MaxCLL 1000 MaxFALL 400",
+  "audio": "6 x 8-channel PCM float32, 48 kHz",
+  "audio_payload_bytes": 2211840000,
+  "source_bytes": 2569459455,
+  "cap_bytes": 2359296000,
+  "audit": "完整解码，比较视频规格和显示时间、5 处静态 HDR10，以及逐音轨的包长度、内容摘要、PTS、时长与填充。分段另比对每轨全部包和段内时间，检查每段可独立解码。时间为应用内验收时间，不含 USB 和电脑复核。拆分验收覆盖生成的私有目录，未测试每种文件提供商的保存对话框。",
+  "iOS": {
+    "device": "iPhone18,2",
+    "system": "iOS 27.3.1",
+    "build": 214,
+    "ipa_sha256": "48fea033cd0976af5d14ab85b782c48a0fc1304eb8365aae2f87e555d380b201",
+    "commit": "9467033f79afbaab9d47a559d6735b0289a6fe46",
+    "encoder": "VideoToolbox HEVC",
+    "hardware": true,
+    "attempts": 1,
+    "seconds": 28.114,
+    "bytes": 2357836252,
+    "background": "continued",
+    "locked_to_finish": true,
+    "protected_data_unavailable_first_observation_seconds": 12.977,
+    "first_locked_frame": 4448,
+    "last_locked_frame": 7200,
+    "checks": {
+      "video": true,
+      "hdr10": true,
+      "audio": [
+        true,
+        true,
+        true,
+        true,
+        true,
+        true
+      ],
+      "size": true,
+      "frames": true
+    },
+    "split_seconds": 26.97,
+    "split_completed_locked": true
+  },
+  "Android": {
+    "device": "Kirin 980, LYA-AL10",
+    "system": "Android 10",
+    "build": "0.2.14 临时包名优化构建。主样片使用首轮候选的 Main 10 码率参数，后续增加 8 位库，分段补充字幕和元数据检查。",
+    "encoder": "FFmpeg libx265 CPU",
+    "attempts": 1,
+    "seconds": 1430.153,
+    "bytes": 2357405309,
+    "checks": {
+      "video": true,
+      "hdr10": true,
+      "audio": [
+        true,
+        true,
+        true,
+        true,
+        true,
+        true
+      ],
+      "size": true
+    },
+    "test_driver_wake_lock": false,
+    "continuous_from_first_lock": false,
+    "locked_to_finish_last_interval": true,
+    "screen_off_and_keyguard_locked": [
+      {
+        "first_frame": 5,
+        "last_frame": 1854,
+        "seconds": 275.854
+      },
+      {
+        "first_frame": 2310,
+        "last_frame": 2377,
+        "seconds": 19.182
+      },
+      {
+        "first_frame": 2782,
+        "last_frame": 2842,
+        "seconds": 11.092
+      },
+      {
+        "first_frame": 4612,
+        "last_frame": 7187,
+        "seconds": 700.178
+      }
+    ],
+    "split_seconds": 60.29,
+    "split_instrumentation_ms": 60518,
+    "split_completed_locked": false,
+    "extra_480x270_hdr10_stereo_six_track": {
+      "120s": {
+        "source_bytes": 333385020,
+        "cap_bytes": 304087040,
+        "bytes": 303813837,
+        "seconds": 399.237,
+        "attempts": 1,
+        "checks": {
+          "video": true,
+          "hdr10": true,
+          "audio": [
+            true,
+            true,
+            true,
+            true,
+            true,
+            true
+          ],
+          "size": true
+        },
+        "locked_to_finish": false,
+        "continuous_from_first_lock": false,
+        "intervals": [
+          {
+            "first_frame": 72,
+            "last_frame": 2985,
+            "seconds": 354.356
+          }
+        ]
+      },
+      "60s": {
+        "source_bytes": 167055723,
+        "cap_bytes": 152043520,
+        "bytes": 151778928,
+        "seconds": 190.71,
+        "attempts": 1,
+        "checks": {
+          "video": true,
+          "hdr10": true,
+          "audio": [
+            true,
+            true,
+            true,
+            true,
+            true,
+            true
+          ],
+          "size": true
+        },
+        "locked_to_finish": true,
+        "continuous_from_first_lock": true,
+        "intervals": [
+          {
+            "first_frame": 50,
+            "last_frame": 1786,
+            "seconds": 188.296
+          }
+        ]
+      }
+    },
+    "audio_tests": "临时包名的最终版引擎。HEVC Main 8 位 MKV 的两条 8 声道音轨各自转 AAC。H.264 MKV 双轨 24 位 PCM 分别测试转 AAC、AC-3、E-AC-3。MP4 双轨 AAC 验证复制包摘要及降码率，单轨应急模式转 FLAC 和 ALAC 验证解码采样摘要。",
+    "final_engine_commit": "92c7f1dea1ac6cc8b6833c4eaf675fc6b25e8127",
+    "released_unsigned_apk_sha256": "5f19c330cd690f0cc2b29847318618e1609168e03a8de6fba507d25bb5445abb",
+    "split_repeat": {
+      "seconds": 58.948,
+      "instrumentation_ms": 59068,
+      "same_checks_and_parts": true,
+      "completed_locked": false
+    }
+  },
+  "split": {
+    "max_bytes_exclusive": 536870912,
+    "max_seconds": 54,
+    "same_part_sizes_both_devices": true,
+    "parts": [
+      {
+        "bytes": 512966165,
+        "seconds": 48.02,
+        "frames": 1440
+      },
+      {
+        "bytes": 503990030,
+        "seconds": 45.018,
+        "frames": 1350
+      },
+      {
+        "bytes": 509077049,
+        "seconds": 48.018,
+        "frames": 1440
+      },
+      {
+        "bytes": 534377735,
+        "seconds": 51.02,
+        "frames": 1530
+      },
+      {
+        "bytes": 509065195,
+        "seconds": 48.0,
+        "frames": 1440
+      }
+    ],
+    "packet_counts": [
+      7200,
+      11251,
+      11251,
+      11251,
+      11251,
+      11251,
+      11251
+    ],
+    "payload_and_timeline_match": true,
+    "independent_decode": true,
+    "hdr10": true
+  },
+  "limits": "4 分钟素材，原音频占上限 93.75%。未验证数小时视频、所有设备和文件提供商、移动端后台重启续作或动态 HDR。"
+}

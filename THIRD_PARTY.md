@@ -35,10 +35,13 @@ commands. These packages come without warranty. Re-distribution must comply
 with the applicable licenses. No patent clearance is implied.
 
 - Android uses [FFmpegKit maintained min-gpl 8.1.9](https://github.com/ffmpegkit-maintained/ffmpeg/tree/469e560b89a9ba4cab357d2c306c676b0c611745)
-  and smart-exception-common/java 0.2.1. The APK includes GPLv3 notices and
+  and smart-exception-common/java 0.2.1. From 0.2.14, the Android build also compiles
+  an 8-bit x265 3.4 companion from the same pinned source for HEVC Main.
+  The APK includes GPLv3 notices and
   the [BSD 3-Clause notice](mobile-local/android-native/ENGINE-NOTICE.txt).
 - iOS builds [FFmpeg 8.1.3](https://ffmpeg.org/releases/ffmpeg-8.1.3.tar.xz)
-  with GPL enabled and [x265 4.1](https://download.videolan.org/pub/videolan/x265/x265_4.1.tar.gz)
+  with GPL enabled, [x264 r3108](https://deb.debian.org/debian/pool/main/x/x264/x264_0.164.3108+git31e19f9.orig.tar.gz)
+  (from 0.2.14), and [x265 4.1](https://download.videolan.org/pub/videolan/x265/x265_4.1.tar.gz)
   from verified source. See the [iOS notices](mobile-local/ios/ENGINE-NOTICE.txt)
   and [build recipe](mobile-local/ios/native_engine.py).
 
