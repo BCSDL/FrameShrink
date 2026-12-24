@@ -12,7 +12,10 @@ extern "C" {
  * followed by one line for each audio track, in order:
  *   index bytes rate channels defaultFlag isFloatPCM
  * fs_pcm exports the requested zero-based float32 track as N.pcm.
- * fs_remux copies all audio unless N.drop or N.m4a (AAC LC) is present.
+ * fs_remux copies all audio unless N.drop or N.m4a (AAC-LC, AC-3, E-AC-3)
+ * is present. FFmpeg replacements also provide N.samples and N.skip as
+ * decimal decoded samples and encoder delay, both per channel. Legacy PCM
+ * conversion derives the input length from the original byte count.
  * The video in encodedMP4 must preserve frame count, timestamps, dimensions,
  * codec and depth, and be encoded without frame reordering. */
 int fs_extract(const char *inputMKV, const char *folder, char *err, int errlen);

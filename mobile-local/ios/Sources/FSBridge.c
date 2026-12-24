@@ -62,7 +62,8 @@ typedef struct {
     Box entry, priv;
     I id, bytes, rate, channels, depth, def, first, defaultNS, delay;
     W uid;
-    int type, pcm, audio, drop, aac, hasFirst;
+    int type, pcm, audio, drop, hasFirst;
+    U audioCodec, blockSamples;
     char codec[96];
     Media replacement;
 } Track;
@@ -832,6 +833,57 @@ static U rows(Job *j, Input *r, Box b, int stride) {
     valid(n <= MAX_SAMPLES && LEN(b) == 8 + (I)n * stride);
     return n;
 }
+// The native decoders write sample counts per channel, before encoder
+// delay and trailing padding. Never infer decoded duration from compressed bytes.
+static I audioCount(Job *j, const char *file, I max) {
+    FILE *fp = fopen(file, "rb");
+    valid(fp);
+    char text[32] = {0};
+    size_t n = fread(text, 1, sizeof(text) - 1, fp);
+    int ok = feof(fp) && !ferror(fp);
+    fclose(fp);
+    valid(ok && n && n < sizeof(text) - 1);
+    I result = 0;
+    for (size_t i = 0; i < n; i++) {
+        int digit = text[i] - '0';
+        valid(digit >= 0 && digit <= 9 && result <= (max - digit) / 10);
+        result = result * 10 + digit;
+    }
+    return result;
+}
+
+// Read the bounded MPEG-4 descriptor chain from FFmpeg's private MP4.
+// In particular a 5.1(side) PCE cannot be reconstructed from channel count.
+static Box descriptor(Job *j, Input *r, Box parent, U id, I skip) {
+    valid(skip >= 0 && LEN(parent) > skip);
+    I p = parent.body + skip;
+    valid(num(j, r, p++, 1) == id);
+    U size = 0;
+    for (int i = 0; i < 4; i++) {
+        valid(p < parent.end);
+        U part = (U)num(j, r, p++, 1);
+        size = (size << 7) | (part & 127);
+        if (!(part & 128)) {
+            valid(size > 0 && parent.end - p >= size);
+            return (Box){id, parent.body + skip, p, p + size};
+        }
+    }
+    fail(j, "AAC 描述符长度无效");
+}
+
+static Box audioConfig(Job *j, Input *r, Box entry) {
+    valid(LEN(entry) >= 28 && num(j, r, entry.body + 8, 2) == 0);
+    entry.body += 28;
+    Box es = descriptor(j, r, find(r, entry, "esds"), 3, 4);
+    valid(LEN(es) >= 3 && !(num(j, r, es.body + 2, 1) & 0xE0));
+    Box decoder = descriptor(j, r, es, 4, 3);
+    valid(LEN(decoder) >= 13 && num(j, r, decoder.body, 1) == 0x40);
+    Box asc = descriptor(j, r, decoder, 5, 13);
+    require(LEN(asc) >= 2 && LEN(asc) <= 4096 && (num(j, r, asc.body, 1) >> 3) == 2,
+            "需要可验证的 AAC-LC 声道配置");
+    return asc;
+}
+
 static void readMedia(Job *j, Track *t, const char *file) {
     Media *m = &t->replacement;
     Input *r = &m->in;
@@ -879,10 +931,13 @@ static void readMedia(Job *j, Track *t, const char *file) {
                 require(!read32(j, r, ct, 12 + i * 8), "请关闭编码器的帧重排");
         }
     } else {
-        require(entry.id == FOUR("mp4a") && m->scale == (U)t->rate && t->pcm && t->channels <= 6 &&
-                    m->skip <= 8192,
-                "AAC 格式或采样率不匹配");
-        valid(t->bytes % (4 * t->channels) == 0);
+        int aac = entry.id == FOUR("mp4a");
+        require((aac || entry.id == FOUR("ac-3") || entry.id == FOUR("ec-3")) &&
+                    m->scale == (U)t->rate && (t->channels <= 6 || (aac && t->channels == 8)) &&
+                    m->skip <= 8192 && (aac || t->rate == 32000 || t->rate == 44100 || t->rate == 48000),
+                "音频编码格式、声道或采样率不匹配");
+        t->audioCodec = entry.id;
+        t->blockSamples = aac ? 1024 : 1536;
     }
     Box sizes = find(r, table, "stsz"), sc = find(r, table, "stsc"), offsets = maybe(r, table, "stco");
     int w = 4;
@@ -942,22 +997,38 @@ static void readMedia(Job *j, Track *t, const char *file) {
         }
         valid(k == m->count);
     } else {
-        I real = t->bytes / (4 * t->channels), extra = (I)m->count * 1024 - real;
+        I total = (I)m->count * t->blockSamples;
+        const char *counts = path(j, t->audio, "samples");
+        int decoded = exists(j, counts);
+        I real = decoded ? audioCount(j, counts, total) : 0;
+        if (decoded && t->audioCodec == FOUR("mp4a"))
+            m->config = audioConfig(j, r, entry);
+        if (t->pcm) {
+            valid(t->bytes % (4 * t->channels) == 0);
+            I source = t->bytes / (4 * t->channels);
+            require(!real || real == source, "PCM 解码样本数与原片不一致");
+            real = source;
+        }
+        require(real > 0 && real <= total, "缺少原音轨的有效解码样本数");
+        I extra = total - real;
+        Box times = find(r, table, "stts");
+        U groups = rows(j, r, times, 8), packets = 0;
+        for (U i = 0; i < groups; i++) {
+            U run = read32(j, r, times, 8 + i * 8), duration = read32(j, r, times, 12 + i * 8);
+            require(run && run <= m->count - packets && (duration == t->blockSamples ||
+                    (run == 1 && packets + 1 == m->count && duration && duration < t->blockSamples)),
+                    "音频包时间不连续或帧长度不符");
+            packets += run;
+        }
+        valid(packets == m->count);
         const char *skipPath = path(j, t->audio, "skip");
         if (exists(j, skipPath)) {
-            FILE *fp = fopen(skipPath, "rb");
-            valid(fp);
-            char s[32] = {0};
-            size_t got = fread(s, 1, 31, fp);
-            fclose(fp);
-            long value = strtol(s, NULL, 10);
-            valid(got && value >= 0 && value <= 8192);
-            m->skip = (U)value;
-        } else if (!m->skip && extra >= 1024)
+            m->skip = (U)audioCount(j, skipPath, 8192);
+        } else if (!m->skip && extra >= 1024 && t->pcm && t->audioCodec == FOUR("mp4a"))
             m->skip = 1024;
-        require(extra >= m->skip && extra - m->skip < 4096, "AAC 样本长度与原音轨不一致");
+        require(extra >= m->skip && extra - m->skip < (decoded ? t->blockSamples : 4096),
+                "音频编码延迟或尾部填充与原音轨不一致");
         m->tail = (U)(extra - m->skip);
-        t->aac = 1;
     }
 }
 
@@ -1040,18 +1111,31 @@ static void extract(Job *j) {
     closeOut(j);
 }
 
-static void writeAAC(Job *j, Track *t) {
+static void writeAudioCodec(Job *j, Track *t) {
     static const U rates[] = {96000, 88200, 64000, 48000, 44100, 32000, 24000,
                               22050, 16000, 12000, 11025, 8000,  7350};
-    U index = 0;
-    while (index < 13 && rates[index] != (U)t->rate)
-        index++;
-    require(index < 13, "AAC 不支持此采样率");
-    ebHeader(j, 0x86, 5);
-    writeBytes(j, "A_AAC", 5);
-    ebHeader(j, 0x63A2, 2);
-    writeNum(j, 2, (2 << 11) | (index << 7) | (t->channels << 3));
-    ebUint(j, 0x23E383, (W)llround(1024e9 / t->rate));
+    if (t->audioCodec == FOUR("mp4a")) {
+        U index = 0;
+        while (index < 13 && rates[index] != (U)t->rate)
+            index++;
+        require(index < 13, "AAC 不支持此采样率");
+        ebHeader(j, 0x86, 5);
+        writeBytes(j, "A_AAC", 5);
+        Box asc = t->replacement.config;
+        if (asc.id) {
+            ebHeader(j, 0x63A2, LEN(asc));
+            copy(j, &t->replacement.in, asc.body, LEN(asc));
+        } else {
+            ebHeader(j, 0x63A2, 2);
+            U config = t->channels == 8 ? 7 : (U)t->channels;
+            writeNum(j, 2, (2 << 11) | (index << 7) | (config << 3));
+        }
+    } else {
+        const char *id = t->audioCodec == FOUR("ac-3") ? "A_AC3" : "A_EAC3";
+        ebHeader(j, 0x86, strlen(id));
+        writeBytes(j, id, strlen(id));
+    }
+    ebUint(j, 0x23E383, (W)llround(1e9 * t->blockSamples / t->rate));
     if (t->replacement.skip)
         ebUint(j, 0x56AA, (W)llround(1e9 * t->replacement.skip / t->rate));
 }
@@ -1061,7 +1145,7 @@ static void rewriteTracks(Job *j) {
         Track *t = &j->lane[i];
         if (t->drop)
             continue;
-        if (!t->aac && t != j->video) {
+        if (!t->audioCodec && t != j->video) {
             cloneBox(j, t->entry);
             continue;
         }
@@ -1073,11 +1157,11 @@ static void rewriteTracks(Job *j) {
                 Box cfg = t->replacement.config;
                 ebHeader(j, 0x63A2, LEN(cfg));
                 copy(j, &t->replacement.in, cfg.body, LEN(cfg));
-            } else if (t->aac && (b.id == 0x86 || b.id == 0x63A2 || b.id == 0x56AA || b.id == 0x56BB ||
+            } else if (t->audioCodec && (b.id == 0x86 || b.id == 0x63A2 || b.id == 0x56AA || b.id == 0x56BB ||
                                   b.id == 0x23E383 || b.id == 0x258688)) {
                 if (b.id == 0x86)
-                    writeAAC(j, t);
-            } else if (t->aac && b.id == 0xE1) {
+                    writeAudioCodec(j, t);
+            } else if (t->audioCodec && b.id == 0xE1) {
                 I audio = ebBegin(j, 0xE1);
                 FOR_CHILD(c, b) if (c.id != 0x6264 && c.id != 0xBF) cloneBox(j, c);
                 ebEnd(j, audio);
@@ -1212,7 +1296,7 @@ static void renderVideo(Job *j) {
 static void renderAudio(Job *j, Track *t, I now, int last) {
     Media *m = &t->replacement;
     while (m->index < m->count) {
-        I pts = t->first + llround((double)m->index * 1024e9 / (t->rate * j->scale));
+        I pts = t->first + llround((double)m->index * 1e9 * t->blockSamples / (t->rate * j->scale));
         if (pts > now && !last)
             break;
         Sample s = m->samples[m->index++];
@@ -1241,7 +1325,7 @@ static void processBlock(Job *j, Box node, int rendering) {
     if (rendering) {
         if (t == j->video)
             renderVideo(j);
-        else if (t->aac) {
+        else if (t->audioCodec) {
             t->bytes -= b.end - p;
             renderAudio(j, t, time, t->bytes == 0);
         } else if (!t->drop)
@@ -1286,7 +1370,8 @@ static void remux(Job *j, const char *encoded, const char *dest) {
         if (exists(j, path(j, i, "drop")))
             t->drop = 1;
         if (exists(j, path(j, i, "m4a"))) {
-            require(!t->drop && t->pcm && t->bytes > 0, "无法替换此 MKV 音轨");
+            require(!t->drop && t->hasFirst && t->first >= 0 && t->bytes > 0,
+                    "缺少音频样本或起始时间为负数，请选择原样复制");
             readMedia(j, t, j->path);
         }
     }

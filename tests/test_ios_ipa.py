@@ -134,3 +134,19 @@ def test_invalid_plist_reports_validation_error(tmp_path, monkeypatch):
     monkeypatch.setattr(plistlib, "dumps", lambda *args, **kwargs: b"<?xml version='1.0'?><plist>")
     with pytest.raises(ValueError, match="Info.plist"):
         ipa.verify_ipa(package(tmp_path))
+
+
+@pytest.mark.parametrize(("encoder", "notice"), [(True, False), (False, True), (True, True)])
+def test_avc_notice(tmp_path, encoder, notice):
+    path = package(tmp_path, exe=binary() + b"x265-params libx265" + (b"libx264" if encoder else b""),
+                   CFBundleShortVersionString="0.2.14", CFBundleVersion="214")
+    with zipfile.ZipFile(path, "a") as archive:
+        for item in ("FFmpeg-GPLv2.txt", "x265-COPYING.txt", "ENGINE-NOTICE.txt"):
+            archive.writestr(ipa.APP + item, b"notice")
+        if notice:
+            archive.writestr(ipa.APP + "x264-COPYING.txt", b"notice")
+    if encoder and notice:
+        assert ipa.verify_ipa(path)["build"] == "214"
+    else:
+        with pytest.raises(ValueError, match="x264"):
+            ipa.verify_ipa(path)

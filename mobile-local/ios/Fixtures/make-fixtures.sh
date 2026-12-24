@@ -33,3 +33,4 @@ ffmpeg -y -v error -i Fixtures/highrate.mp4 -f srt -i "$srt" -f ffmetadata -i "$
 ffmpeg -y -v error -i Fixtures/highrate.mp4 -f ffmetadata -i "$meta" -map 0:v -map 0:a -map_chapters 1 -c copy Fixtures/chapters.mp4
 ffmpeg -y -v error -i Fixtures/strict.mp4 -map 0:v -map 0:a -map 0:a -map 0:a -map 0:a -map 0:a -map 0:a \
   -c:v copy -c:a pcm_f32le -ar 48000 -ac 2 -disposition:a:0 default Fixtures/six.mkv
+ffmpeg -y -v error -f lavfi -i testsrc2=size=320x180:rate=30 -t 6 -an -c:v libx264 -g 30 -sc_threshold 0 -bf 0 -pix_fmt yuv420p Fixtures/segments.mp4

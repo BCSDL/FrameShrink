@@ -601,8 +601,8 @@ enum MovieTimeline {
         let old = try original.one("stsd").data, next = try rendered.one("stsd")
         let new = next.data, codec = try old.name(12)
         guard old.count >= 94, new.count >= 94, try old.word(8) == UInt64(old.count-8),
-              try new.word(8) == UInt64(new.count-8), try new.name(12) == codec,
-              ["avc1","hvc1"].contains(codec), try old.word(40) == new.word(40) else {
+              try new.word(8) == UInt64(new.count-8), try new.name(12) == (codec == "hev1" ? "hvc1" : codec),
+              ["avc1","hvc1","hev1"].contains(codec), try old.word(40) == new.word(40) else {
             throw ExportError.message("替换视频的编码或画面尺寸与源片不一致")
         }
         let config = codec == "avc1" ? "avcC" : "hvcC"
@@ -624,7 +624,7 @@ enum MovieTimeline {
         }
         let incoming = try extensions(new), prior = try extensions(old)
         var originalHDR = hdr
-        if codec == "hvc1" {
+        if codec == "hvc1" || codec == "hev1" {
             func merge(_ fields: [Atom], into metadata: inout StaticHDR) throws {
                 for field in fields {
                     if field.kind == "hvcC" { try metadata.readConfiguration(field.data) }
@@ -639,6 +639,7 @@ enum MovieTimeline {
             }
         }
         var result = new.subdata(in:0..<94)
+        result.replaceSubrange(12..<16, with: codec.utf8)
         for field in incoming where field.kind == config || field.kind == "btrt" {
             if field.kind == "avcC", let source = prior.first(where: { $0.kind == "avcC" }) {
                 field.data = try AVCColour.restore(field.data, from: source.data)
@@ -741,14 +742,19 @@ enum MovieTimeline {
         if verifyEveryStart || abs(Double(duration)/Double(movieScale) - Double(length)/Double(scale))
             > 1.0/Double(movieScale) + 1.0/Double(scale) {
             let source = try table(original), timing = try source.one("stts")
-            guard scale == movieScale, try md.timescale() == scale,
-                  try md.data.word(8+2*w,w) == duration, source.all("ctts").count <= 1 else {
+            // MP4 often uses a 1 kHz movie clock with a 90 kHz or 15,360 Hz
+            // track. Compare every start in media ticks, never movie ticks.
+            let mediaDuration = try md.data.word(8+2*w,w)
+            guard try md.timescale() == scale, mediaDuration > 0,
+                  abs(Double(mediaDuration) / Double(scale) - Double(duration) / Double(movieScale))
+                      <= 1 / Double(movieScale) + 1 / Double(scale),
+                  source.all("ctts").count <= 1 else {
                 throw ExportError.message("替换视频时长与原片不符（\(duration)/\(movieScale) → \(length)/\(scale)）")
             }
             try checkFinalDelta(original: timing.data, composition: source.all("ctts").first?.data,
-                                encoded: tab.one("stts").data, count: samples, duration: duration, delay: delay)
+                                encoded: tab.one("stts").data, count: samples, duration: mediaDuration, delay: delay)
             try tab.replace(timing)
-            length = duration
+            length = mediaDuration
         }
         try md.data.put(scale,at:4+2*w)
         try md.data.put(length,at:8+2*w,width:w)

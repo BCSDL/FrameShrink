@@ -39,7 +39,7 @@ enum CodecSupport {
 
     static var cpuHint: String {
         if NativeEngine.available {
-            return "MKV 中的 HEVC Main 10（4:2:0）使用内置 FFmpeg 解码、libx265 编码。其他格式需要系统软件编解码器。原样复制音轨无需解码。"
+            return "MP4、M4V、MOV、MKV 支持 H.264 8 位和 HEVC 8/10 位（逐行 4:2:0），使用内置 FFmpeg 解码，libx264 或 libx265 编码。原样复制音轨无需解码。"
         }
         return "仅使用系统软件编解码器。缺少对应组件时停止，原样复制音轨无需解码。"
     }
@@ -61,7 +61,10 @@ enum CodecSupport {
             lines.append(name + "  " + (VTIsHardwareDecodeSupported(code) ? "支持" : "不支持") + " / " + enc)
         }
         lines.append("\n视频 · 强制 CPU\n" + cpuHint)
-        lines.append("\n音频 · 解码 / 编码")
+        if NativeEngine.available {
+            lines.append("\n音频 · 强制 CPU\nFFmpeg 支持 AAC、AC-3、E-AC-3、FLAC、ALAC、MP3、PCM 等解码。可转为 AAC，MKV 还可选 AC-3 或 E-AC-3。仅转换符合声道、采样率和连续时间要求的音轨。")
+        }
+        lines.append("\n音频 · 系统解码 / 编码")
         let formats: [(String, AudioFormatID)] = [("AAC", kAudioFormatMPEG4AAC), ("ALAC", kAudioFormatAppleLossless),
             ("FLAC", kAudioFormatFLAC), ("MP3", kAudioFormatMPEGLayer3), ("Opus", kAudioFormatOpus),
             ("AC-3", kAudioFormatAC3), ("E-AC-3", kAudioFormatEnhancedAC3)]

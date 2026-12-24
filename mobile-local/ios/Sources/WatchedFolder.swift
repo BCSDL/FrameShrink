@@ -13,6 +13,7 @@ struct FolderPreset: Codable, Equatable {
     var mirror: String
     var audioPolicy: String? = nil
     var cpu: Bool? = nil
+    var mkvAudio: String? = nil
 
     var edit: MovieEdit {
         switch operation {
@@ -339,7 +340,8 @@ final class FolderWatch: ObservableObject {
             await encoder.process(local, cap:rule.preset.cap, allowConversion:rule.preset.conversion,
                                   edit:rule.preset.edit, manual: false,
                                   audio:AudioPolicy(rawValue: rule.preset.audioPolicy ?? "") ?? .copy,
-                                  cpu:rule.preset.cpu ?? false)
+                                  cpu:rule.preset.cpu ?? false,
+                                  mkvAudio:MKVAudioEncoder(rawValue: rule.preset.mkvAudio ?? "") ?? .aac)
             try valid(token)
             guard let product = encoder.product?.url else { throw ExportError.message(encoder.status) }
             let digest = try await Task.detached { try checksum(product) }.value

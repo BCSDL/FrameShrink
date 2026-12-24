@@ -18,6 +18,8 @@ final class DeviceTrial: ObservableObject {
         let bytes: Int
         let cap: Int64
         var nativeCPU: Bool? = nil
+        var splitBytes: Int64? = nil
+        var splitMicros: Int64? = nil
     }
     private let arguments = ProcessInfo.processInfo.arguments
     private var testNativeCPU: Bool {
@@ -108,6 +110,7 @@ final class DeviceTrial: ObservableObject {
             try? report?.close()
             report = nil
             worker.onExportProgress = nil
+            worker.backgroundProgressScale = 1
             worker.discard()
             // Keep the final locked export alive through the move and log close.
             worker.finishBackground(success: phase == "done" && !Task.isCancelled)
@@ -145,8 +148,35 @@ final class DeviceTrial: ObservableObject {
             log("verified", ["sha256": checksum, "bytes": plan.bytes, "cap": plan.cap])
             try Task.checkCancellation()
             if lockOnly {
+                let split = obs && (plan.splitBytes != nil || plan.splitMicros != nil)
+                if split { worker.backgroundProgressScale = 0.75 }
                 let result = try await export("lock", cap: plan.cap,
                                               nativeCPU: obs && (plan.nativeCPU ?? testNativeCPU))
+                if split {
+                    try Task.checkCancellation()
+                    try worker.checkCancellation()
+                    phase = "split"
+                    let bytes = plan.splitBytes ?? 0, micros = plan.splitMicros ?? 0
+                    let directory = root.appendingPathComponent("parts", isDirectory: true)
+                    log("splitStarted", ["cap": bytes, "micros": micros])
+                    let start = seconds()
+                    let progress: @Sendable (Int) -> Void = { [weak self] value in
+                        Task { @MainActor [weak self] in
+                            guard let self, self.phase == "split" else { return }
+                            self.message = "正在拆分与校验 · \(value)%"
+                            ContinuedExport.shared.update(0.75 + Double(value) / 400, attempt: max(1, self.worker.attempt))
+                        }
+                    }
+                    let task = Task.detached {
+                        try NativeSplit.run(input, into: directory, bytes: bytes, micros: micros, progress: progress)
+                    }
+                    worker.cancelTimeline = { task.cancel() }
+                    defer { worker.cancelTimeline = nil }
+                    let count = try await withTaskCancellationHandler(operation: { try await task.value },
+                                                                      onCancel: { task.cancel() })
+                    try Task.checkCancellation()
+                    log("splitCompleted", ["count": count, "elapsed": seconds() - start])
+                }
                 phase = "done"
                 log("finished")
                 message = "锁屏压缩测试 · " + result

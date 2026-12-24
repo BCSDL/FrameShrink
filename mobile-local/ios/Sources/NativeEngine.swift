@@ -23,16 +23,48 @@ enum NativeEngine {
     static let available = false
     #endif
 
-    static func encode(input: URL, output: URL, rate: Int, tenBit: Bool, hevc: Bool,
+    static func renderAudio(input: URL, track: Int, mkv: Bool, output: URL, encoder: MKVAudioEncoder,
+                            sampleRate: Int, channels: Int, bitrate: Int) throws -> (samples: Int64, skip: Int) {
+        try Task.checkCancellation()
+        #if FSR_NATIVE_ENGINE
+        guard input.isFileURL, output.isFileURL, input != output, output.pathExtension == "m4a",
+              let index = Int32(exactly: track), let rate = Int32(exactly: sampleRate),
+              let count = Int32(exactly: channels), let bps = Int32(exactly: bitrate),
+              !FileManager.default.fileExists(atPath: output.path) else {
+            throw ExportError.message("无效的音轨参数或临时文件已存在")
+        }
+        var committed = false
+        defer { if !committed { try? FileManager.default.removeItem(at: output) } }
+        var samples: Int64 = 0, skip: Int32 = 0
+        var message = [CChar](repeating: 0, count: 768)
+        let result = message.withUnsafeMutableBufferPointer { buffer in
+            fs_native_audio(input.path, mkv ? 1 : 0, index, output.path, encoder.name, rate, count, bps,
+                            &samples, &skip, { Task.isCancelled ? 1 : 0 }, buffer.baseAddress!, Int32(buffer.count))
+        }
+        try Task.checkCancellation()
+        guard result == 0, samples > 0, skip > 0, skip <= 8192 else {
+            let detail = String(cString: message)
+            throw ExportError.message(detail.isEmpty ? "原生 CPU 音频编码失败" : detail)
+        }
+        committed = true
+        return (samples, Int(skip))
+        #else
+        throw ExportError.message("此版本未内置原生 FFmpeg 引擎")
+        #endif
+    }
+
+    static func encode(input: URL, output: URL, rate: Int, tenBit: Bool, hevc: Bool, movie: Bool = false,
                        progress: @escaping @Sendable (Int, Double) -> Void) async throws {
         try Task.checkCancellation()
         #if FSR_NATIVE_ENGINE
-        guard tenBit, hevc, let bps = Int32(exactly: rate), bps > 0,
-              input.isFileURL, output.isFileURL, input.lastPathComponent == "video.mp4",
+        let staged = input.lastPathComponent == "video.mp4" &&
+            input.deletingLastPathComponent() == output.deletingLastPathComponent()
+        guard !tenBit || hevc, let bps = Int32(exactly: rate), bps > 0,
+              input.isFileURL, output.isFileURL, input != output,
+              movie ? ["mp4", "m4v", "mov"].contains(input.pathExtension.lowercased()) : staged,
               output.lastPathComponent == "native.mp4",
-              input.deletingLastPathComponent() == output.deletingLastPathComponent(),
               !FileManager.default.fileExists(atPath: output.path) else {
-            throw ExportError.message("原生 CPU 引擎仅接受提取出的 HEVC Main 10 视频和新的临时输出文件")
+            throw ExportError.message("原生 CPU 引擎需要本地 H.264 或 HEVC 视频和新的临时输出文件")
         }
         var committed = false
         defer { if !committed { try? FileManager.default.removeItem(at: output) } }

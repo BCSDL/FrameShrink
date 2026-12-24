@@ -346,10 +346,10 @@ enum VideoCompression {
         let formats = try await track.load(.formatDescriptions)
         guard formats.count == 1 else { throw error("暂不支持中途切换视频格式的素材") }
         let format = try Format(formats[0])
-        // Only the isolated video from FSBridge has the normalized 90 kHz
-        // timeline and HDR protections required by the bundled CPU encoder.
-        let native = cpu && mkvVideo && format.subtype == kCMVideoCodecType_HEVC
-            && format.profileCode == 2 && NativeEngine.available
+        let native = cpu && NativeEngine.available
+        let hevc = format.subtype == kCMVideoCodecType_HEVC
+        let tenBit = hevc && format.profileCode == 2
+        let encoder = tenBit ? nativeEncoder : (hevc ? "HEVC Main · FFmpeg / libx265" : "H.264 · FFmpeg / libx264")
         let range = try await track.load(.timeRange)
         let fps = try await track.load(.nominalFrameRate)
         let scale = try await track.load(.naturalTimeScale)
@@ -378,7 +378,8 @@ enum VideoCompression {
                 let seconds = range.duration.seconds
                 let rate = Int(min(Double(Int32.max), Double(budget) * 8 / seconds))
                 guard rate >= 8000 else { throw error("剩余空间不足以按原规格编码视频") }
-                try await NativeEngine.encode(input: source, output: video, rate: rate, tenBit: true, hevc: true) {
+                try await NativeEngine.encode(input: source, output: video, rate: rate, tenBit: tenBit,
+                                              hevc: hevc, movie: !mkvVideo) {
                     count, elapsed in
                     guard elapsed.isFinite, elapsed >= 0, count > 0 else { return }
                     progress(min(0.98, elapsed / seconds * 0.98), pass, count)
@@ -418,7 +419,7 @@ enum VideoCompression {
                   abs(try await videoTrack.load(.timeRange).duration.seconds - range.duration.seconds) <= 0.001
             else { throw error("成品轨道、方向或时长校验失败") }
             try format.verify(outDescription)
-            return Result(hardware: accelerated, encoder: native ? nativeEncoder : format.name, frames: frames, history: history)
+            return Result(hardware: accelerated, encoder: native ? encoder : format.name, frames: frames, history: history)
         }
         throw error("编码器无法在保留原参数的情况下满足大小上限，未交付超限文件")
     }

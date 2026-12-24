@@ -3,6 +3,8 @@
 #include "FSBridge.h"
 
 #ifdef FSR_NATIVE_ENGINE
+#include "FSSplit.h"
+#include "FSNativeAudio.h"
 // This internal file pair comes only from FSBridge's private staging folder.
 // Returning nonzero from the callback requests cancellation.
 typedef int (*FSEngineProgress)(void *context, int frames, double seconds);

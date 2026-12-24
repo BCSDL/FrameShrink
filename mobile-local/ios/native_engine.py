@@ -162,6 +162,18 @@ def make_fixture(project):
                 "master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,1):"
                 "max-cll=1000,400", "-c:a", "pcm_f32le", "-ar", "48000", "-ac", "8", "Fixtures/six-hdr.mkv"]
     subprocess.run(command, cwd=project, check=True)
+    # Silent fixtures exercise the actual demuxers, decoder layouts and
+    # containers, including different movie/track clocks and AAC priming.
+    base = ["ffmpeg", "-n", "-v", "error", "-f", "lavfi", "-i",
+            "testsrc2=size=320x180:rate=30:duration=2", "-f", "lavfi", "-i",
+            "anullsrc=channel_layout=5.1:sample_rate=48000:duration=2"]
+    subprocess.run([*base, "-c:v", "libx265", "-tag:v", "hvc1", "-pix_fmt", "yuv420p",
+                    "-preset", "ultrafast", "-x265-params", "pools=2:log-level=error",
+                    "-c:a", "pcm_s16le", "Fixtures/main8.mov"], cwd=project, check=True)
+    subprocess.run(["ffmpeg", "-n", "-v", "error", "-i", "Fixtures/main8.mov", "-map", "0:v",
+                    "-map", "0:a", "-map", "0:a", "-map", "0:a", "-c:v", "copy",
+                    "-c:a:0", "flac", "-c:a:1", "ac3", "-c:a:2", "aac", "Fixtures/audio6.mkv"],
+                   cwd=project, check=True)
 
 
 if __name__ == "__main__":

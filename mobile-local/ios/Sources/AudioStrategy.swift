@@ -1,6 +1,18 @@
 import AVFoundation
 import AudioToolbox
 
+enum MKVAudioEncoder: String, CaseIterable, Sendable, Identifiable {
+    case aac = "AAC", ac3 = "AC-3", eac3 = "E-AC-3"
+    var id: String { rawValue }
+    var name: String {
+        switch self {
+        case .aac: return "aac"
+        case .ac3: return "ac3"
+        case .eac3: return "eac3"
+        }
+    }
+}
+
 enum AudioPolicy: String, CaseIterable, Identifiable, Sendable {
     case copy, auto, emergency, proportional
     var id: String { rawValue }
@@ -105,23 +117,58 @@ enum AudioStrategy {
         return choices
     }
 
-    private static func aacBytes(_ url: URL) throws -> Int64 {
+    static func nativeBitrates(_ encoder: MKVAudioEncoder, budget: Int64, seconds: Double,
+                               sampleRate: Int, channels: Int) throws -> [Int] {
+        guard seconds.isFinite, seconds > 0, (1...6).contains(channels) || (encoder == .aac && channels == 8),
+              [8000,11025,12000,16000,22050,24000,32000,44100,48000,64000,88200,96000].contains(sampleRate) else {
+            throw fail("无法按原声道数或采样率转码，请改为原样复制")
+        }
+        let limit = Double(budget) * 8 * 0.96 / (seconds + 3072 / Double(sampleRate))
+        var choices: [Int]
+        if encoder == .aac {
+            let upper = min(160_000 * channels, sampleRate * channels * 6)
+            let extended = stride(from: 1280, to: 320, by: -32)
+            choices = (Array(extended) + rates).map { $0 * 1000 }.filter {
+                $0 >= 16_000 * channels && $0 <= upper && Double($0) <= limit
+            }
+        } else {
+            guard [32000, 44100, 48000].contains(sampleRate) else {
+                throw fail("AC-3 和 E-AC-3 需要 32、44.1 或 48 kHz，请选择 AAC 或原样复制")
+            }
+            let ac3 = [640,576,512,448,384,320,256,224,192,160,128,112,96,80,64,56,48,40,32]
+            choices = ac3.map { $0 * 1000 }.filter { $0 >= channels * 32_000 && Double($0) <= limit }
+        }
+        guard !choices.isEmpty else { throw fail("音频预算不足以保留原声道和采样率，请提高上限") }
+        return choices
+    }
+
+    private static func audioBytes(_ url: URL) throws -> Int64 {
         let audio = try MovieTimeline.audioIndex(url)
-        guard audio.count == 1, audio[0].bytes > 0 else { throw fail("AAC 样本表无效") }
+        guard audio.count == 1, audio[0].bytes > 0 else { throw fail("音频样本表无效") }
         return audio[0].bytes
     }
 
     // Retry only the affected audio track. Never pay for another video pass
     // merely because a VBR audio encoder exceeded its nominal bit rate.
     private static func render(_ output: URL, budget: Int64, seconds: Double, rate: Int, channels: Int,
+                               native: MKVAudioEncoder? = nil, mkv: Bool = false,
                                write: (Int) async throws -> Void) async throws -> Int64 {
-        let choices = try bitrates(budget: budget, seconds: seconds, sampleRate: rate, channels: channels)
+        let choices: [Int]
+        if let native {
+            choices = try nativeBitrates(native, budget: budget, seconds: seconds, sampleRate: rate, channels: channels)
+        } else {
+            choices = try bitrates(budget: budget, seconds: seconds, sampleRate: rate, channels: channels)
+        }
         var limit = Double(choices[0])
         for bitrate in choices where Double(bitrate) <= limit {
             try Task.checkCancellation()
             try await write(bitrate)
-            let bytes = try aacBytes(output)
+            let bytes = try audioBytes(output)
             if bytes <= budget {
+                // In MKV mode the C decoder/encoder and remuxer validate the
+                // exact sample count, delay, layout and rate. AVFoundation may
+                // not be able to open all valid AC-3/E-AC-3 layouts.
+                if mkv && native != nil { return bytes }
                 let asset = AVURLAsset(url: output, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
                 guard let track = try await asset.loadTracks(withMediaType: .audio).first,
                       let format = try await track.load(.formatDescriptions).first,
@@ -136,7 +183,7 @@ enum AudioStrategy {
             try FileManager.default.removeItem(at: output)
             limit = Double(bitrate) * Double(budget) / Double(bytes) * 0.97
         }
-        throw fail("系统 AAC 编码器无法在保留原声道和采样率的前提下满足音频预算")
+        throw fail("音频编码器无法在保留原声道和采样率的前提下满足音频预算")
     }
 
     private static func writeAAC(_ url: URL, rate: Int, channels: Int, bitrate: Int,
@@ -208,6 +255,14 @@ enum AudioStrategy {
                 let channels = Int(desc.mChannelsPerFrame)
                 let url = folder.appendingPathComponent(UUID().uuidString + ".m4a")
                 replacements[entry.id] = url
+                if !allowSystemAudio && NativeEngine.available {
+                    _ = try await render(url, budget: budget, seconds: range.duration.seconds, rate: rate,
+                                         channels: channels, native: .aac) { bps in
+                        _ = try NativeEngine.renderAudio(input: source, track: Int(entry.id), mkv: false, output: url,
+                                                         encoder: .aac, sampleRate: rate, channels: channels, bitrate: bps)
+                    }
+                    continue
+                }
                 let isolated = folder.appendingPathComponent(UUID().uuidString + ".m4a")
                 defer { try? FileManager.default.removeItem(at: isolated) }
                 let system = useSystemDefault(allowSystemAudio)
@@ -302,6 +357,7 @@ enum AudioStrategy {
         let rate: Int
         let channels: Int
         let floatPCM: Bool
+        let seconds: Double
     }
 
     private static func mkvPlan(_ source: URL, _ folder: URL, _ cap: Int64,
@@ -325,7 +381,7 @@ enum AudioStrategy {
                 throw fail("MKV 音轨索引无效")
             }
             tracks.append(MKVTrack(info: Track(bytes: row[1], isDefault: row[4] == 1), rate: Int(row[2]),
-                                   channels: Int(row[3]), floatPCM: row[5] == 1))
+                                   channels: Int(row[3]), floatPCM: row[5] == 1, seconds: Double(h[0]) / 1000))
         }
         let decision = try plan(tracks.map(\.info), fileBytes: bytes, overhead: overhead, cap: cap,
                                 policy: policy)
@@ -515,7 +571,7 @@ enum AudioStrategy {
     }
 
     static func prepareMKV(source: URL, folder: URL, cap: Int64, policy: AudioPolicy,
-                           allowSystemAudio: Bool = true) async throws -> Int64 {
+                           allowSystemAudio: Bool = true, encoder: MKVAudioEncoder = .aac) async throws -> Int64 {
         let (tracks, overhead, decision) = try mkvPlan(source, folder, cap, policy)
         var audio: Int64 = 0
         for (i, track) in tracks.enumerated() {
@@ -528,8 +584,26 @@ enum AudioStrategy {
             case .copy: audio += track.info.bytes
             case .drop: try Data().write(to: marker, options: .withoutOverwriting)
             case .encode(let budget):
+                if !allowSystemAudio && NativeEngine.available {
+                    let duration = track.floatPCM
+                        ? Double(track.info.bytes) / (4 * Double(track.channels) * Double(track.rate)) : track.seconds
+                    var counts: (samples: Int64, skip: Int)?
+                    audio += try await render(encoded, budget: budget, seconds: duration, rate: track.rate,
+                                              channels: track.channels, native: encoder, mkv: true) { bps in
+                        counts = try NativeEngine.renderAudio(input: source, track: i, mkv: true, output: encoded,
+                                                              encoder: encoder, sampleRate: track.rate,
+                                                              channels: track.channels, bitrate: bps)
+                    }
+                    guard let counts else { throw fail("缺少解码后的音频样本信息") }
+                    try Data(String(counts.samples).utf8).write(to: folder.appendingPathComponent("\(i).samples"),
+                                                              options: .withoutOverwriting)
+                    try Data(String(counts.skip).utf8).write(to: folder.appendingPathComponent("\(i).skip"),
+                                                           options: .withoutOverwriting)
+                    continue
+                }
+                guard encoder == .aac else { throw fail("此音频编码器需要内置 FFmpeg 并选择强制 CPU") }
                 guard track.floatPCM, (1...2).contains(track.channels), (8000...96000).contains(track.rate) else {
-                    throw fail("MKV 音频转码需要单声道或立体声 32 位浮点 PCM，其他音轨请选择原样复制")
+                    throw fail("系统音频转码需要单声道或立体声 32 位浮点 PCM，请选择强制 CPU 或原样复制")
                 }
                 let system = useSystemDefault(allowSystemAudio)
                 if !system { try requireCodec(kAudioFormatMPEG4AAC, encoding: true, hardware: allowSystemAudio) }
@@ -572,7 +646,7 @@ enum AudioStrategy {
                 throw fail("MKV 音轨处理与所选策略不符")
             }
             if dropped { continue }
-            let bytes = converted ? try aacBytes(encoded) : tracks[i].info.bytes
+            let bytes = converted ? try audioBytes(encoded) : tracks[i].info.bytes
             guard bytes <= decision.budget - audio else { throw fail("MKV 音频体积超出预算") }
             audio += bytes
         }

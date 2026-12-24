@@ -26,8 +26,8 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: org.frameshrink.mobile
-        MARKETING_VERSION: 0.2.13
-        CURRENT_PROJECT_VERSION: 213
+        MARKETING_VERSION: 0.2.14
+        CURRENT_PROJECT_VERSION: 214
         SWIFT_OBJC_BRIDGING_HEADER: Sources/FSAppBridge.h
         TARGETED_DEVICE_FAMILY: "1,2"
         GENERATE_INFOPLIST_FILE: NO

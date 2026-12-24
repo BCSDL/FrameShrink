@@ -20,7 +20,7 @@ enum MKVBridge {
         try check { fs_extract(source.path, folder.path, $0, $1) }
     }
 
-    static func run(_ source: URL, output: URL, cap: Int64, policy: AudioPolicy, cpu: Bool,
+    static func run(_ source: URL, output: URL, cap: Int64, policy: AudioPolicy, cpu: Bool, audioEncoder: MKVAudioEncoder = .aac,
                     progress: @escaping VideoCompression.Progress) async throws -> VideoCompression.Result {
         let files = FileManager.default
         let work = output.deletingLastPathComponent().appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -31,7 +31,7 @@ enum MKVBridge {
         progress(0, 1, 0)
         try extract(source, folder: work)
         let retained = try await AudioStrategy.prepareMKV(source: source, folder: work, cap: cap, policy: policy,
-                                                          allowSystemAudio: !cpu)
+                                                          allowSystemAudio: !cpu, encoder: cpu ? audioEncoder : .aac)
         let table = try MovieTimeline.retainedBytes(movie)
         guard retained < cap - 4096, table < Int64.max - cap else {
             throw ExportError.message("大小上限无法容纳保留的音轨和视频，请提高上限或更改音频策略")

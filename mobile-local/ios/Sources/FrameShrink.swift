@@ -51,6 +51,7 @@ final class Exporter: ObservableObject {
     var cancelTimeline: (() -> Void)?
     private var cancelled = false
     private var pending: URL?
+    var backgroundProgressScale = 1.0
     var onExportProgress: ((Float) -> Void)?
     private(set) var encoding: VideoCompression.Result?
     private(set) var backgroundMode = "idle"
@@ -62,7 +63,7 @@ final class Exporter: ObservableObject {
         guard busy && !cancelled && pass >= attempt else { return }
         attempt = pass
         processedFrames = frames
-        if continued { ContinuedExport.shared.update(fraction, attempt: pass) }
+        if continued { ContinuedExport.shared.update(fraction * backgroundProgressScale, attempt: pass) }
         let mode = backgroundMode == "continued" ? "可锁屏" : "建议保持前台"
         let label = pass > 1 ? "第 \(pass) 次 · " : ""
         status = "\(label)\(Int(fraction * 100))% · 已处理 \(frames) 帧 · \(mode)"
@@ -90,9 +91,56 @@ final class Exporter: ObservableObject {
         ContinuedExport.shared.finish(success: success)
     }
 
+    func split(_ input: URL, bytes: Int64, micros: Int64) async {
+        guard !busy, !continued else { return }
+        busy = true
+        cancelled = false
+        product = nil
+        encoding = nil
+        discard()
+        defer {
+            finishBackground(success: product != nil)
+            cancelTimeline = nil
+            busy = false
+        }
+        let scoped = input.startAccessingSecurityScopedResource()
+        defer { if scoped { input.stopAccessingSecurityScopedResource() } }
+        do {
+            status = "正在检查关键帧"
+            backgroundMode = await ContinuedExport.shared.begin { [weak self] in self?.cancel() }
+            guard backgroundMode != "busy" else { throw ExportError.message("请等待当前导出结束") }
+            continued = true
+            try checkCancellation()
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+            pending = directory
+            let name = String(input.deletingPathExtension().lastPathComponent.prefix(48)) + "_parts"
+            let output = directory.appendingPathComponent(name, isDirectory: true)
+            let job = Task.detached(priority: .userInitiated) { [weak self] in
+                try NativeSplit.run(input, into: output, bytes: bytes, micros: micros) { [weak self] percent in
+                    Task { @MainActor [weak self] in
+                        guard let self, self.busy, !self.cancelled, self.pending == directory else { return }
+                        ContinuedExport.shared.update(Double(percent) / 100)
+                        let mode = self.backgroundMode == "continued" ? "可锁屏" : "建议保持前台"
+                        self.status = "正在拆分 · \(percent)% · \(mode)"
+                    }
+                }
+            }
+            cancelTimeline = { job.cancel() }
+            let count = try await withTaskCancellationHandler(operation: { try await job.value },
+                                                              onCancel: { job.cancel() })
+            try checkCancellation()
+            status = "拆分完成 · \(count) 段 · 请选择保存位置"
+            product = ExportFile(url: output)
+        } catch {
+            discard()
+            status = cancelled || error is CancellationError ? "拆分已停止" : error.localizedDescription
+        }
+    }
+
     func process(_ source: URL, cap: Int64, allowConversion: Bool, edit: MovieEdit = .none,
                  manual: Bool = true, audio: AudioPolicy = .copy, cpu: Bool = false,
-                 deferBackgroundFinish: Bool = false) async {
+                 mkvAudio: MKVAudioEncoder = .aac, deferBackgroundFinish: Bool = false) async {
         guard !busy, !continued else { return }
         busy = true
         product = nil
@@ -177,7 +225,7 @@ final class Exporter: ObservableObject {
                     let job = Task.detached(priority: .userInitiated) {
                         if ext == "mkv" {
                             return try await MKVBridge.run(original, output: destination, cap: cap,
-                                                           policy: audio, cpu: cpu, progress: progress)
+                                                           policy: audio, cpu: cpu, audioEncoder: mkvAudio, progress: progress)
                         }
                         let working = try await AudioStrategy.prepareMovie(source: original, folder: dir, cap: cap,
                                                                           policy: audio, allowSystemAudio: !cpu)
@@ -266,17 +314,33 @@ private struct ExportView: View {
     @State private var rotation = 90
     @State private var mirror = MirrorAxis.none
     @StateObject private var trial = DeviceTrial()
-    private enum Input: Hashable { case rate, cap }
+    @State private var mkvAudio: MKVAudioEncoder = .aac
+    @State private var splitMode = SplitMode.size
+    @State private var segmentSize = "512"
+    @State private var segmentSeconds = "60"
+    private enum SplitMode: String, CaseIterable {
+        case size = "按大小", duration = "按时长", either = "先到为准"
+    }
+    private enum Input: Hashable { case rate, cap, segmentSize, seconds
+        var label: String {
+            switch self {
+            case .rate: return "播放倍数，例如 0.5 或 3/2"
+            case .cap: return "最终大小上限（MiB）"
+            case .segmentSize: return "单段大小上限（MiB）"
+            case .seconds: return "单段时长上限（秒）"
+            }
+        }
+    }
     @FocusState private var editing: Input?
 
     private func numberField(_ input: Input, text: Binding<String>) -> some View {
         HStack {
-            TextField(input == .cap ? "8" : "播放倍数，例如 0.5 或 3/2", text: text)
-                .keyboardType(input == .cap ? .decimalPad : .default)
+            TextField(input == .cap ? "8" : input.label, text: text)
+                .keyboardType(input == .rate ? .default : .decimalPad)
                 .focused($editing, equals: input)
                 .submitLabel(.done)
                 .onSubmit { editing = nil }
-                .accessibilityLabel(input == .cap ? "最终大小上限（MiB）" : "播放倍数")
+                .accessibilityLabel(input == .rate ? "播放倍数" : input.label)
             // Keep the control next to the field even when the decimal pad has no Return key.
             if editing == input {
                 Button { editing = nil } label: {
@@ -291,7 +355,7 @@ private struct ExportView: View {
     }
 
     enum Operation: String, CaseIterable {
-        case compress = "指定大小", speed = "仅变速", combined = "压缩并变速", orient = "旋转与镜像"
+        case compress = "指定大小", speed = "仅变速", combined = "压缩并变速", orient = "旋转与镜像", split = "原码流拆分"
     }
     private var needsCap: Bool { operation == .compress || operation == .combined }
     private var folderPreset: FolderPreset? {
@@ -305,10 +369,41 @@ private struct ExportView: View {
         case .speed: kind = "speed"
         case .combined: kind = "combined"
         case .orient: kind = "orient"
+        case .split: return nil
         }
         return FolderPreset(operation:kind, cap:needsCap ? Int64(capValue * 1048576) : 0,
                             conversion:allowConversion && !cpu && audio == .copy, speed:factor ?? 1, pitch:pitch,
-                            degrees:rotation, mirror:mirror.rawValue, audioPolicy:audio.rawValue, cpu:cpu)
+                            degrees:rotation, mirror:mirror.rawValue, audioPolicy:audio.rawValue, cpu:cpu, mkvAudio:cpu && audio != .copy ? mkvAudio.rawValue : nil)
+    }
+
+    private var splitFields: some View {
+        Section("原码流拆分") {
+            Picker("拆分方式", selection: $splitMode) {
+                ForEach(SplitMode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }.pickerStyle(.segmented)
+            if splitMode != .duration {
+                Text(Input.segmentSize.label)
+                numberField(.segmentSize, text: $segmentSize)
+            }
+            if splitMode != .size {
+                Text(Input.seconds.label)
+                numberField(.seconds, text: $segmentSeconds)
+            }
+            Text("支持 MKV、MP4、MOV、M4V 和 WebM。只在可独立播放的关键帧处分段，不重编码。双上限以先达到的条件为准。完成后一次保存整个文件夹。").font(.footnote)
+        }.disabled(model.busy || trial.running)
+    }
+
+    private func startSplit(_ input: URL) {
+        func read(_ text: String, scale: Double) -> Int64? {
+            guard let n = Double(text.replacingOccurrences(of: ",", with: ".")),
+                  n.isFinite, n >= 0.001, n < 1_000_000_000 else { return nil }
+            return Int64(n * scale)
+        }
+        guard let size = splitMode == .duration ? 0 : read(segmentSize, scale: 1_048_576),
+              let time = splitMode == .size ? 0 : read(segmentSeconds, scale: 1_000_000) else {
+            model.status = "请输入有效的正数上限"; return
+        }
+        Task { await model.split(input, bytes: size, micros: time) }
     }
 
     var body: some View {
@@ -352,13 +447,15 @@ private struct ExportView: View {
                         DisclosureGroup("高级设置") { Toggle("允许音高随倍速变化", isOn: $pitch) }
                     }
                 }.disabled(model.busy || trial.running)
-                Section {
+                if operation == .split { splitFields } else {
+                    Section {
                     NavigationLink("监视文件夹 · 自动队列") {
                         FolderWatchView(model:watch, preset:folderPreset)
                     }
                     Link("打开完整本地短片编辑器", destination: URL(string: "https://bcsdl.github.io/FrameShrink/")!)
-                    Text("可在此设备的浏览器中选择短片并进行像素旋转、限制帧率或拆分。").font(.footnote)
-                }.disabled(model.busy || trial.running)
+                    Text("可在此设备的浏览器中选择短片并进行像素旋转或限制帧率。").font(.footnote)
+                    }.disabled(model.busy || trial.running)
+                }
                 if needsCap {
                     Section("最终大小上限（MiB）") {
                         numberField(.cap, text: $cap)
@@ -371,7 +468,14 @@ private struct ExportView: View {
                                 Text("单轨应急会删除其余音轨。自动模式在原音频占可用空间 60% 以上时启用应急，35% 及以下复制，其余按原占比分配。").font(.footnote).foregroundColor(.orange)
                             }
                             if audio != .copy {
-                                Text("需要降码率时使用 AAC。MKV 转码支持单声道和立体声浮点 PCM，多声道请选择原样复制。").font(.footnote)
+                                if cpu && source?.pathExtension.lowercased() == "mkv" {
+                                    Picker("MKV 降码率时使用", selection: $mkvAudio) {
+                                        ForEach(MKVAudioEncoder.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                                    }
+                                    Text("只在策略需要降低码率时转码，不主动混合声道。超出编码器声道限制时请选择原样复制。").font(.footnote)
+                                } else {
+                                    Text("需要降码率时使用 AAC。MKV 多声道转码可选强制 CPU。").font(.footnote)
+                                }
                             }
                             if !cpu && audio == .copy && source?.pathExtension.lowercased() != "mkv" {
                                 Toggle("使用系统兼容导出", isOn: $allowConversion)
@@ -381,7 +485,7 @@ private struct ExportView: View {
                         if operation == .compress { Text("音频 · " + audio.title).font(.footnote) }
                     }.disabled(model.busy || trial.running)
                 }
-                if operation != .orient {
+                if operation != .orient && operation != .split {
                     Section("编解码") {
                         Toggle("强制 CPU 软解软编", isOn: $cpu)
                         Text(cpu ? CodecSupport.cpuHint : "缺少视频硬解或硬编时会提示，可手动选择 CPU。原样复制的轨道无需编解码。").font(.footnote)
@@ -398,6 +502,7 @@ private struct ExportView: View {
                         Button("开始处理") {
                             editing = nil
                             guard let source else { return }
+                            if operation == .split { startSplit(source); return }
                             var bytes: Int64 = 0
                             if needsCap {
                                 guard let value = Double(cap.replacingOccurrences(of: ",", with: ".")),
@@ -413,7 +518,7 @@ private struct ExportView: View {
                                 edit = .speed(speed, changePitch: pitch, compress: needsCap)
                             }
                             Task { await model.process(source, cap: bytes, allowConversion: allowConversion, edit: edit,
-                                                       audio: audio, cpu: cpu) }
+                                                       audio: audio, cpu: cpu, mkvAudio: mkvAudio) }
                         }.disabled(source == nil || trial.running)
                     }
                     Text(model.status)
@@ -441,7 +546,7 @@ private struct ExportView: View {
         .onChange(of:trial.running) { if $0 { watch.stopCurrent() } }
         .onChange(of:model.busy) { if $0 { watch.stopCurrent() } }
         .fileImporter(isPresented: $picking, allowedContentTypes: [.movie, .mpeg4Movie, .quickTimeMovie,
-                        UTType(filenameExtension: "mkv") ?? .data]) { result in
+                        UTType(filenameExtension: "mkv") ?? .data, UTType(filenameExtension: "webm") ?? .data]) { result in
             if case .success(let url) = result { source = url; model.status = "已选择原片" }
         }
         .sheet(item: $model.product, onDismiss: { model.discard() }) { product in
