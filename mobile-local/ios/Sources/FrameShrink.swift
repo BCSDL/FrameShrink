@@ -239,7 +239,7 @@ final class Exporter: ObservableObject {
                     try await compressCompatible(input, to: output, cap: cap)
                 } else {
                     let original = input
-                    let settings = "video-\(cap)-\(cpu)-\(audio.rawValue)-\(mkvAudio.rawValue)-\(movieAudio.rawValue)-\(edit)"
+                    let settings = "video2-\(cap)-\(cpu)-\(audio.rawValue)-\(mkvAudio.rawValue)-\(movieAudio.rawValue)-\(edit)"
                     let checkpoint = resume && NativeEngine.available ? try ResumeStore.directory(source, settings:settings) : nil
                     journal = checkpoint
                     let destination = output

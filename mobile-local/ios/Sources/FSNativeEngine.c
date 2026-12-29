@@ -2,6 +2,7 @@
 #ifdef FSR_NATIVE_ENGINE
 #include <errno.h>
 #include <limits.h>
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 #include <libavcodec/avcodec.h>
@@ -27,6 +28,7 @@ typedef struct {
     void *context;
     int bit_rate, submitted, written, hevc, profile;
     int64_t first_pts, last_pts;
+    double movie_fps, movie_seconds;
     uint8_t *hdr;
     const char *step;
 } Engine;
@@ -111,7 +113,9 @@ static int open_encoder(Engine *s) {
     enc->time_base = s->input->time_base;
     // Budget against the complete sample table, including variable durations.
     // Presentation timestamps are still passed through unmodified.
-    enc->framerate = s->input->avg_frame_rate;
+    // Millisecond Matroska timestamps can give the last slice a slightly
+    // different average. Keep the VPS/SPS and VBV settings common to the job.
+    enc->framerate = s->movie_fps > 0 ? av_d2q(s->movie_fps, 1000000) : s->input->avg_frame_rate;
     if (enc->framerate.num <= 0 || enc->framerate.den <= 0)
         enc->framerate = av_guess_frame_rate(s->source, s->input, NULL);
     CHECK(enc->framerate.num > 0 && enc->framerate.den > 0);
@@ -142,7 +146,8 @@ static int open_encoder(Engine *s) {
     // Let the encoder carry a two-second VBV across scenes without filler.
     // Start with at most one second or 0.84% of the clip, whichever is less.
     // This limits drift, but only the final byte check can prove compliance.
-    double seconds = s->input->nb_frames * av_q2d(av_inv_q(enc->framerate));
+    double seconds = s->movie_seconds > 0 ? s->movie_seconds :
+                     s->input->nb_frames * av_q2d(av_inv_q(enc->framerate));
     const int kbps = s->bit_rate / 1000;
     if (seconds >= 30 && kbps > 0) {
         int initial = seconds >= 120 ? 500 : (int)(seconds * (500.0 / 120.0));
@@ -289,10 +294,19 @@ static int run(Engine *s, const char *source, const char *dest) {
 
 int fs_native_encode(const char *source, const char *destination, int bit_rate,
                      FSEngineProgress report, void *context, uint8_t hdr[29], char *error, int capacity) {
+    return fs_native_encode_part(source, destination, bit_rate, report, context, hdr, error, capacity, 0, 0);
+}
+
+int fs_native_encode_part(const char *source, const char *destination, int bit_rate,
+                          FSEngineProgress report, void *context, uint8_t hdr[29], char *error, int capacity,
+                          double movie_fps, double movie_seconds) {
+    if (!isfinite(movie_fps) || !isfinite(movie_seconds) || movie_fps < 0 || movie_seconds < 0)
+        return -1;
     if (!source || !destination || !strcmp(source, destination) || bit_rate <= 0 || !error || !hdr || capacity < 1)
         return -1;
     memset(hdr, 0, 29);
-    Engine s = {.report = report, .context = context, .bit_rate = bit_rate, .hdr = hdr};
+    Engine s = {.report = report, .context = context, .bit_rate = bit_rate, .hdr = hdr,
+                .movie_fps = movie_fps, .movie_seconds = movie_seconds};
     int rc = run(&s, source, destination);
     if (rc < 0) {
         char detail[AV_ERROR_MAX_STRING_SIZE] = {0};

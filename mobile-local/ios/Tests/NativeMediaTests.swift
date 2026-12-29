@@ -92,6 +92,26 @@ final class NativeMediaTests: XCTestCase {
         XCTAssertEqual(try MovieTimeline.audioIndex(second).count,0)
     }
 
+    func testResumableHEVCWithRoundedFinalGroup() async throws {
+        guard NativeEngine.available else { throw XCTSkip("Bundled codecs unavailable") }
+        let input = try fixture("rounded-hdr","mkv")
+        let folder = try temporary()
+        let fs = FileManager.default
+        defer { try? fs.removeItem(at:folder) }
+        try MKVBridge.extract(input,folder:folder)
+        let movie = folder.appendingPathComponent("video.mp4")
+        let cache = try ResumeStore.directory(input,settings:"hevc",base:folder)
+        let output = folder.appendingPathComponent("result.mp4")
+        let encoded = try await VideoCompression.run(movie,output:output,cap:1_900_000,cpu:true,
+            mkvVideo:true,checkpoint:cache,segmentSeconds:2) { _,_,_ in }
+        XCTAssertEqual(encoded.frames,135)
+        let files = try fs.contentsOfDirectory(at:cache,includingPropertiesForKeys:nil)
+        XCTAssertEqual(files.filter { $0.pathExtension == "mp4" }.count,3)
+        let data = try Data(contentsOf:output)
+        XCTAssertNotNil(data.range(of:Data("mdcv".utf8)))
+        XCTAssertNotNil(data.range(of:Data("clli".utf8)))
+    }
+
     func testLosslessMovieEncoders() async throws {
         guard NativeEngine.available else { throw XCTSkip("Bundled codecs unavailable") }
         let folder = try temporary()

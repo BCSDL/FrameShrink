@@ -366,7 +366,8 @@ enum VideoCompression {
                 var hardware = false
                 if cpu {
                     notes = try await NativeEngine.encode(input:slice,output:result,rate:rate,
-                        tenBit:hevc && format.profileCode == 2, hevc:hevc) { n, elapsed in
+                        tenBit:hevc && format.profileCode == 2, hevc:hevc,
+                        movieFPS:fs_parts_fps(parts), movieSeconds:seconds) { n, elapsed in
                         progress(min(0.97,(begin + elapsed) / seconds * 0.97), pass, previous+n)
                     }
                 } else {

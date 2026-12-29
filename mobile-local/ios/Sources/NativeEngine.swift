@@ -55,7 +55,7 @@ enum NativeEngine {
 
     @discardableResult
     static func encode(input: URL, output: URL, rate: Int, tenBit: Bool, hevc: Bool, movie: Bool = false,
-                       progress: @escaping @Sendable (Int, Double) -> Void) async throws -> StaticHDR {
+                       movieFPS: Double = 0, movieSeconds: Double = 0, progress: @escaping @Sendable (Int, Double) -> Void) async throws -> StaticHDR {
         try Task.checkCancellation()
         #if FSR_NATIVE_ENGINE
         let staged = input.lastPathComponent == "video.mp4" &&
@@ -75,12 +75,12 @@ enum NativeEngine {
         // observes cancellation during decode, encode and encoder draining.
         let result = withExtendedLifetime(Reporter(progress)) { reporter in
             message.withUnsafeMutableBufferPointer { buffer in
-                fs_native_encode(input.path, output.path, bps, { context, frames, seconds in
+                fs_native_encode_part(input.path, output.path, bps, { context, frames, seconds in
                     guard let context, !Task.isCancelled else { return 1 }
                     let object = Unmanaged<Reporter>.fromOpaque(context).takeUnretainedValue()
                     object.update(Int(frames), seconds: seconds)
                     return 0
-                }, Unmanaged.passUnretained(reporter).toOpaque(), &hdr, buffer.baseAddress!, Int32(buffer.count))
+                }, Unmanaged.passUnretained(reporter).toOpaque(), &hdr, buffer.baseAddress!, Int32(buffer.count), movieFPS, movieSeconds)
             }
         }
         try Task.checkCancellation()

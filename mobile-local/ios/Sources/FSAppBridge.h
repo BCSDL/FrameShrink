@@ -12,6 +12,9 @@
 typedef int (*FSEngineProgress)(void *context, int frames, double seconds);
 int fs_native_encode(const char *source, const char *destination, int bit_rate,
                      FSEngineProgress progress, void *context, uint8_t hdr[29], char *error, int capacity);
+int fs_native_encode_part(const char *source, const char *destination, int bit_rate,
+                          FSEngineProgress progress, void *context, uint8_t hdr[29], char *error, int capacity,
+                          double movie_fps, double movie_seconds);
 #endif
 
 #endif

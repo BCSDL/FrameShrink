@@ -73,6 +73,12 @@ fail:
     return NULL;
 }
 
+double fs_parts_fps(FSParts *s) {
+    if (!s || !s->video) return 0;
+    AVStream *v = s->video;
+    return (double)v->nb_frames * v->time_base.den / v->duration;
+}
+
 static int begin_mux(AVFormatContext **ctx, AVStream *src, const char *path) {
     if (avformat_alloc_output_context2(ctx, NULL, "mp4", path) < 0) return -1;
     AVFormatContext *mux = *ctx;

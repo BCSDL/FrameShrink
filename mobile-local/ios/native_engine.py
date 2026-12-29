@@ -162,6 +162,16 @@ def make_fixture(project):
                 "master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,1):"
                 "max-cll=1000,400", "-c:a", "pcm_f32le", "-ar", "48000", "-ac", "8", "Fixtures/six-hdr.mkv"]
     subprocess.run(command, cwd=project, check=True)
+    # A short last IDR group changes the slice's rounded average rate. All
+    # chunks must still agree on the stream parameters and frame timestamps.
+    subprocess.run(["ffmpeg", "-n", "-v", "error", "-f", "lavfi", "-i",
+                    "testsrc2=size=320x180:rate=30:duration=4.5", "-an",
+                    "-c:v", "libx265", "-pix_fmt", "yuv420p10le", "-preset", "ultrafast",
+                    "-color_trc", "smpte2084", "-color_primaries", "bt2020", "-colorspace", "bt2020nc",
+                    "-x265-params", "keyint=60:open-gop=0:bframes=3:b-adapt=0:scenecut=0:pools=2:"
+                    "repeat-headers=1:log-level=error:colorprim=9:transfer=16:colormatrix=9:range=limited:"
+                    "master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,1):"
+                    "max-cll=1000,400", "Fixtures/rounded-hdr.mkv"], cwd=project, check=True)
     # Silent fixtures exercise the actual demuxers, decoder layouts and
     # containers, including different movie/track clocks and AAC priming.
     base = ["ffmpeg", "-n", "-v", "error", "-f", "lavfi", "-i",
