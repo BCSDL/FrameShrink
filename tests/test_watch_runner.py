@@ -345,3 +345,9 @@ def test_main_window_saved_preset_and_manual_queue_are_independent(tmp_path, app
         window.close()
         wait_for(app, lambda: panel.runner is None or not panel.runner.isRunning())
         window.close()
+        # QSettings can otherwise flush after pytest has already removed its
+        # private directory. Dispose the window before the delayed close timer.
+        window.preferences.sync()
+        window.deleteLater()
+        from PySide6.QtCore import QCoreApplication, QEvent
+        QCoreApplication.sendPostedEvents(window, QEvent.Type.DeferredDelete)
