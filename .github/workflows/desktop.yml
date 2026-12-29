@@ -1,5 +1,7 @@
 name: Desktop installers
 on:
+  release:
+    types: [published]
   workflow_dispatch:
     inputs:
       native_scan:
@@ -14,6 +16,14 @@ on:
       - 'packaging/desktop/**'
       - 'tools/*desktop*'
       - 'tools/build_native_scan.py'
+      - 'tools/build_windows.py'
+      - 'tools/windows_notices.py'
+      - 'tests/test_windows*.py'
+      - 'tests/test_updates.py'
+      - 'mobile-local/public/icon-512.png'
+      - 'tools/artifact_cleanup.py'
+      - 'tests/conftest.py'
+      - 'tests/test_artifact_cleanup.py'
       - 'pyproject.toml'
       - 'requirements*.txt'
       - 'LICENSE'
@@ -69,7 +79,7 @@ jobs:
           QT_QPA_PLATFORM: offscreen
         run: |
           python -m pip install -r requirements.txt pytest
-          python -m pytest -q tests/test_watchfolder.py tests/test_watch_activity.py tests/test_watch_runner.py tests/test_watch_dialog.py
+          python -m pytest -q tests/test_artifact_cleanup.py tests/test_watchfolder.py tests/test_watch_activity.py tests/test_watch_runner.py tests/test_watch_dialog.py
       - name: Run desktop and engine regressions on Windows
         if: runner.os == 'Windows'
         env:
@@ -103,3 +113,86 @@ jobs:
         with:
           name: FrameShrink-${{ matrix.format }}
           path: dist/installers/
+
+  windows-offline:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - name: Prepare the frozen GUI and installer toolchain
+        shell: pwsh
+        run: |
+          python -m pip install -r requirements.txt PyInstaller==6.22.3 Pillow==13.0.0 pytest
+          if ($LASTEXITCODE) { throw 'Python dependencies unavailable' }
+          choco install ffmpeg -y --no-progress
+          if ($LASTEXITCODE) { throw 'Fixture generator unavailable' }
+      - name: Prepare native packet reader toolchain
+        if: inputs.native_scan || github.event_name == 'release' || github.event_name == 'workflow_dispatch'
+        shell: pwsh
+        run: |
+          & 'C:\msys64\usr\bin\bash.exe' -lc 'pacman -Sy --needed --noconfirm mingw-w64-ucrt-x86_64-gcc make diffutils'
+          if ($LASTEXITCODE) { throw 'MSYS2 UCRT64 setup failed' }
+      - name: Test package handling and updates
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -B -m pytest -p no:cacheprovider -q tests/test_updates.py tests/test_windows_notices.py tests/test_artifact_cleanup.py tests/test_windows_packages.py
+      - name: Build and verify EXE and Portable ZIP
+        shell: pwsh
+        env:
+          PYTHONUTF8: '1'
+          WITH_SCANNER: ${{ inputs.native_scan || github.event_name == 'release' || github.event_name == 'workflow_dispatch' }}
+        run: |
+          $options = @()
+          if ($env:WITH_SCANNER -eq 'true') { $options += '--native-scan' }
+          python -B tools/build_windows.py @options
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: FrameShrink-Windows-Offline
+          path: dist/installers/
+          retention-days: 7
+          compression-level: 0
+          if-no-files-found: error
+
+  publish-windows:
+    if: github.event_name == 'release' && startsWith(github.ref, 'refs/tags/v')
+    needs: [installer, windows-offline]
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: FrameShrink-Windows-Offline
+          path: package
+      - name: Verify release tag and package digests, keep existing downloads
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          cd package
+          base="FrameShrink-${TAG#v}-Windows"
+          files=("$base-Setup.exe" "$base-Portable.zip")
+          assets="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')"
+          pending=()
+          for file in "${files[@]}"; do
+            test -s "$file"
+            test "$(sha256sum "$file")" = "$(cat "$file.sha256")"
+            if grep -Fxq "$file" <<<"$assets" || grep -Fxq "$file.sha256" <<<"$assets"; then
+              mkdir -p existing
+              gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir existing --pattern "$file" --pattern "$file.sha256"
+              (cd existing && test "$(sha256sum "$file")" = "$(cat "$file.sha256")")
+            else
+              pending+=("$file" "$file.sha256")
+            fi
+          done
+          if ((${#pending[@]})); then
+            gh release upload "$TAG" "${pending[@]}" --repo "$GITHUB_REPOSITORY"
+          fi

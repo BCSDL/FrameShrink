@@ -1,7 +1,7 @@
 # Third-party components
 
 FrameShrink's original source is licensed under the MIT License in LICENSE.
-Dependencies retain their respective licenses. The cross-platform desktop
+Dependencies retain their respective licenses. The wheel-based desktop
 setup packages carry the FrameShrink wheel and use separately installed
 Python, Qt, FFmpeg, and platform libraries. The optional LAN console uses
 aiohttp (Apache-2.0) and its dependencies.
@@ -10,20 +10,33 @@ aiohttp (Apache-2.0) and its dependencies.
 - PySide6/Qt: https://doc.qt.io/qtforpython-6/licenses.html
 - psutil: https://github.com/giampaolo/psutil/blob/master/LICENSE
 - FFmpeg: https://ffmpeg.org/legal.html
-- Windows FFmpeg build: https://www.gyan.dev/ffmpeg/builds/
 
-The bundled FFmpeg reports --enable-gpl --enable-version3 and third-party
-codec libraries. It must not be represented as an LGPL-only build.
-Its executable remains a separate command-line process. This local development
-bundle is not a claim of completed redistribution/source-offer compliance.
+## Windows offline GUI packages
 
-See upstream sources and component license texts before distributing the
-bundle to third parties.
+The Windows Setup EXE and Portable ZIP contain the frozen GUI with Python,
+PySide6 Essentials, Qt, Shiboken6, psutil and the PyInstaller bootloader.
+The GUI uses replaceable shared libraries. The bundled NOTICE.txt lists
+the runtime versions and source locations. The notices directory also
+contains the Python, psutil and PyInstaller license texts and the GNU GPLv3
+and LGPLv3 texts. The [Qt for Python component list](https://doc.qt.io/qtforpython-6/licenses.html)
+covers additional third-party libraries used by Qt.
 
-New desktop setup scripts can obtain a separate pair of command-line tools
-when missing. The pinned upstream builds are [Gyan Essentials 9.1](https://github.com/GyanD/codexffmpeg/releases/tag/9.1)
+The separate FFmpeg and ffprobe executables and their private libraries are
+from the [Windows shared GPL build](https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/tag/autobuild-2026-11-30-12-45).
+See the [FFmpeg source revision](https://github.com/FFmpeg/FFmpeg/tree/b19b76de5528db185d0887a931957afbb16d3194)
+and the [build scripts, dependency recipes and patches](https://github.com/FFmpeg-Builds/FFmpeg-Builds/tree/c749f2e6531ef8ff4b83c5babe7af739d5243aa6).
+The optional packet reader has separate notices, source and build instructions.
+Before redistributing, verify the corresponding source, third-party licenses
+and availability of the exact dependency sources for the binary being shipped.
+The notices alone do not establish complete source availability.
+
+## Wheel-based desktop installations
+
+The Windows script installer and macOS launcher can obtain a separate pair
+of command-line tools when missing. The pinned upstream builds are
+[Gyan Essentials 9.1](https://github.com/GyanD/codexffmpeg/releases/tag/9.1)
 and [Jellyfin FFmpeg 8.1.3-2 portable GPL](https://github.com/jellyfin/jellyfin-ffmpeg/releases/tag/v8.1.3-2).
-The setup archives do not contain those executables.
+Those wheel-based archives omit the executables.
 
 ## Native mobile binaries from 0.2.12
 

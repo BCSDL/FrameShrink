@@ -1,6 +1,7 @@
 """No network requests, installs, or writes outside the test scratch directory."""
 from hashlib import sha256
 from io import BytesIO
+import json
 import os
 from threading import Event
 
@@ -17,8 +18,8 @@ DATA = b"verified update\n"
 CHECK = sha256(DATA).hexdigest()
 
 
-def release(version="0.2.7", platform="win32", **overrides):
-    name = updates._names(platform, version)[0]
+def release(version="0.2.7", platform="win32", *, name=None, **overrides):
+    name = name or updates._names(platform, version)[0]
     return dict(tag_name="v" + version, assets=[{
         "name": name, "size": len(DATA), "digest": "sha256:" + CHECK, "state": "uploaded",
         "browser_download_url": updates._DOWNLOAD + "/v" + version + "/" + name,
@@ -26,7 +27,7 @@ def release(version="0.2.7", platform="win32", **overrides):
 
 
 @pytest.mark.parametrize("platform,expected", [
-    ("win32", "FrameShrink-0.2.7-Windows-Setup.zip"),
+    ("win32", "FrameShrink-0.2.7-Windows-Setup.exe"),
     ("linux", "frameshrink_0.2.7_all.deb"),
     ("darwin", "FrameShrink-0.2.7-macOS.dmg"),
     ("wheel", "frameshrink-0.2.7-py3-none-any.whl"),
@@ -40,6 +41,55 @@ def test_platform_selection_excludes_mobile_and_previews(platform, expected):
     assert updates.select_update(items, platform, "0.2.7") is None
     assert updates.select_update(items, platform, "0.2.7", previews=True).version == "0.2.12"
     assert updates.select_update(items, platform, "0.2.12", previews=True) is None
+
+
+@pytest.mark.parametrize("frozen,installed,expected", [
+    (True, True, "Setup.exe"), (True, False, "Portable.zip"), (False, False, "Setup.exe"),
+])
+def test_windows_package_follows_install_type(tmp_path, monkeypatch, frozen, installed, expected):
+    version = "0.2.15"
+    prefix = f"FrameShrink-{version}-Windows-"
+    item = release(version, name=prefix + "Setup.zip")
+    for suffix in ("Portable.zip", "Setup.exe"):
+        item["assets"].extend(release(version, name=prefix + suffix)["assets"])
+    exe = tmp_path / "测试 更新" / "FrameShrink.exe"
+    exe.parent.mkdir()
+    exe.touch()
+    if installed:
+        exe.with_name(".frameshrink-installed").touch()
+    monkeypatch.setattr(updates.sys, "executable", str(exe))
+    monkeypatch.setattr(updates.sys, "frozen", frozen, raising=False)
+    monkeypatch.setattr(updates.sys, "platform", "win32")
+    monkeypatch.setattr(updates, "__version__", "0.2.14")
+    monkeypatch.setattr(updates, "_open", lambda url: BytesIO(json.dumps([item]).encode()))
+    offered = updates._check(False)
+    assert offered.name == prefix + expected
+    assert offered.digest == CHECK
+    monkeypatch.setattr(updates, "_open", lambda url: BytesIO(DATA))
+    assert updates.download(offered, tmp_path, Event()).read_bytes() == DATA
+
+
+@pytest.mark.parametrize("suffix", ["Setup.zip", "Setup.exe", "Portable.zip"])
+def test_windows_single_available_package_and_hash(tmp_path, monkeypatch, suffix):
+    name = "FrameShrink-0.2.7-Windows-" + suffix
+    item = release(name=name)
+    for portable in True, False:
+        offered = updates.select_update([item], "win32", "0.2.3", portable=portable)
+        assert offered.name == name
+        monkeypatch.setattr(updates, "_open", lambda url: BytesIO(b"x" * len(DATA)))
+        with pytest.raises(ValueError, match="SHA-256"):
+            updates.download(offered, tmp_path, Event())
+        assert not list(tmp_path.iterdir())
+
+
+def test_windows_bundle_size_limits_and_filename():
+    item = release()
+    item["assets"][0]["size"] = 1024**3
+    assert updates.select_update([item], "win32", "0.2.3").size == 1024**3
+    item["assets"][0]["size"] += 1
+    with pytest.raises(ValueError):
+        updates.select_update([item], "win32", "0.2.3")
+    assert updates.select_update([release(name="FrameShrink-0.2.7-Setup.exe")], "win32", "0.2.3") is None
 
 
 @pytest.mark.parametrize("field,value", [
@@ -124,6 +174,7 @@ def test_check_and_confirm_download_in_qt_main_thread(automatic, tmp_path, monke
     app.processEvents()
     assert checks == [not automatic]
     assert results and results[0][0] == "SHA-256 校验通过", results
+    assert "双击安装程序升级" in results[0][1]
     assert (tmp_path / offered.name).read_bytes() == DATA
     assert parent._frameshrink_update is None
     parent.close()

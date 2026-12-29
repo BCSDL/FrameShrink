@@ -41,9 +41,21 @@ class Update:
         return f"{_DOWNLOAD}/v{self.version}/{self.name}"
 
 
-def _names(platform, version):
+def _windows_portable():
+    """Inno Setup places a marker beside the installed executable."""
+    return bool(getattr(sys, "frozen", False)) and not Path(sys.executable).with_name(".frameshrink-installed").is_file()
+
+
+def _package_limit(name):
+    return 1024**3 if name.endswith(("-Windows-Setup.exe", "-Windows-Portable.zip")) else _MAX_PACKAGE
+
+
+def _names(platform, version, *, portable=False):
     if platform == "win32":
-        return [f"FrameShrink-{version}-Windows-Setup.zip"]
+        formats = ["Setup.exe", "Portable.zip"]
+        if portable:
+            formats.reverse()
+        return [f"FrameShrink-{version}-Windows-{suffix}" for suffix in (*formats, "Setup.zip")]
     if platform == "darwin":
         return [f"FrameShrink-{version}-macOS.{ext}" for ext in ("dmg", "zip")]
     wheel = f"frameshrink-{version}-py3-none-any.whl"
@@ -60,7 +72,7 @@ def _version(value):
     return tuple(map(int, value.split(".")))
 
 
-def select_update(releases, platform, current, *, previews=False):
+def select_update(releases, platform, current, *, previews=False, portable=False):
     """Mobile releases share the tag namespace. Only compare eligible desktop assets."""
     if not isinstance(releases, list):
         raise ValueError("未收到有效的版本列表")
@@ -75,7 +87,7 @@ def select_update(releases, platform, current, *, previews=False):
         if number <= installed or (release.get("prerelease", True) and not previews):
             continue
         assets = {a.get("name"): a for a in release.get("assets", []) if a.get("state") == "uploaded"}
-        for name in _names(platform, tag[1:]):
+        for name in _names(platform, tag[1:], portable=portable):
             if name in assets:
                 choices.append((number, name, release, assets[name]))
                 break
@@ -85,7 +97,7 @@ def select_update(releases, platform, current, *, previews=False):
     digest = asset.get("digest") or ""
     size = asset.get("size")
     if (not re.fullmatch(r"sha256:[0-9a-f]{64}", digest)
-            or type(size) is not int or not 0 < size <= _MAX_PACKAGE):
+            or type(size) is not int or not 0 < size <= _package_limit(name)):
         raise ValueError("发布文件缺少有效的 SHA-256 或大小，已停止下载")
     result = Update(release["tag_name"][1:], name, size, digest[7:], bool(release.get("prerelease", True)))
     if asset.get("browser_download_url") != result.url:
@@ -117,13 +129,14 @@ def _check(previews):
         payload = response.read(_MAX_LIST + 1)
     if len(payload) > _MAX_LIST:
         raise ValueError("版本列表过大")
-    return select_update(json.loads(payload), platform, __version__, previews=previews)
+    return select_update(json.loads(payload), platform, __version__, previews=previews,
+                         portable=platform == "win32" and _windows_portable())
 
 
 def download(update: Update, folder: Path, cancelled: Event, progress=lambda percent: None):
     if (not _VERSION.fullmatch(update.version)
             or not any(update.name in _names(key, update.version) for key in ("win32", "darwin", "linux"))
-            or not 0 < update.size <= _MAX_PACKAGE):
+            or not 0 < update.size <= _package_limit(update.name)):
         raise ValueError("安装包名称或大小无效")
     destination = folder / update.name
     if os.path.lexists(destination):
@@ -215,7 +228,13 @@ class _Controller(QObject):
             self.dialog = None
         parent = self.parent()
         if isinstance(result, Path):
-            QMessageBox.information(parent, "SHA-256 校验通过", f"已保存到\n{result}\n\n请手动安装。当前安装和旧安装包均已保留。")
+            if result.name.endswith("-Windows-Portable.zip"):
+                step = "请解压到新目录，关闭当前帧度后打开新版 FrameShrink.exe。"
+            elif result.name.endswith("-Windows-Setup.exe"):
+                step = "请先完成当前任务并退出帧度，再双击安装程序升级。"
+            else:
+                step = "请手动安装。"
+            QMessageBox.information(parent, "SHA-256 校验通过", f"已保存到\n{result}\n\n{step}当前安装和旧安装包均已保留。")
         elif self.cancelled.is_set():
             pass
         elif isinstance(result, Exception):
