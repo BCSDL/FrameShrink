@@ -106,6 +106,10 @@ async def _discover(host, expected):
         return Target(ld.udid, bundle, info["CFBundleShortVersionString"], info["CFBundleVersion"])
 
 
+class ReadTimeout(Stop):
+    """The device may be reconnecting after installation."""
+
+
 async def _read(host, expected=None):
     for attempt in range(3):
         try:
@@ -116,8 +120,25 @@ async def _read(host, expected=None):
             raise Stop("需要 Python 3.12 和 pymobiledevice3 11.77.5。") from None
         except Exception:
             if attempt == 2:
-                raise Stop("无线回读失败，请确认设备已配对、已解锁并在同一网络，可用 --host 指定地址。") from None
+                raise ReadTimeout("无线回读失败，请确认设备已配对、已解锁并在同一网络，可用 --host 指定地址。") from None
             await asyncio.sleep(2)
+
+
+async def _verify_installed(host, before, after):
+    # iOS can temporarily withdraw its Wi-Fi service after installation.
+    # Retry the read only. Never repeat signing or installation.
+    for attempt in range(2):
+        try:
+            actual = await _read(host, before.udid)
+        except ReadTimeout:
+            actual = None
+        if actual == after:
+            return
+        if actual is not None and actual != before:
+            raise Stop("安装后读到的帧度标识或版本不符。")
+        if attempt == 0:
+            await asyncio.sleep(5)
+    raise Stop("安装请求已完成，暂时无法确认新版本。请解锁后运行 --check 核对，不要重复签名。")
 
 
 def _upgrade(old, info, allow_same):
@@ -265,8 +286,7 @@ def main(argv=None):
                 raise Stop("升级许可已改变，已取消安装。")
             stage = "安装和回读"
             _run(work, "device", "--udid", before.udid, "--install", signed)
-            if asyncio.run(_read(args.host, before.udid)) != after:
-                raise Stop("安装后读到的帧度标识或版本不符。")
+            asyncio.run(_verify_installed(args.host, before, after))
         print(f"无线安装完成，已回读帧度 {after.version}（构建号 {after.build}）。")
         return 0
     except Stop as exc:

@@ -241,3 +241,29 @@ def test_pause_rechecked_before_install_and_legacy_flag_no_longer_works(tmp_path
     monkeypatch.setattr(wifi, "_run", action)
     assert wifi.main(["--confirm-legacy-idle"]) == (0 if "device" in runs else 1)
     assert actions == runs
+
+
+@pytest.mark.parametrize("slow", [wifi.ReadTimeout(), BEFORE])
+def test_install_confirmation_retries_only_the_read(inputs, monkeypatch, slow):
+    _, read = inputs
+    read.side_effect = [BEFORE, BEFORE, slow, AFTER]
+    monkeypatch.setattr(wifi.asyncio, "sleep", AsyncMock())
+    commands = []
+
+    def run(folder, action, *args):
+        commands.append(action)
+        if action == "sign":
+            sign_fixture(args[-1])
+
+    monkeypatch.setattr(wifi, "_run", run)
+    assert wifi.main(["--confirm-legacy-idle"]) == 0
+    assert commands == ["sign", "device"]
+    assert read.await_count == 4 and all(args.args[-1] == BEFORE.udid for args in read.await_args_list[1:])
+
+
+def test_install_confirmation_stops_on_identity_mismatch(inputs):
+    _, read = inputs
+    read.side_effect = [wifi.Target("other", BUNDLE, AFTER.version, AFTER.build)]
+    with pytest.raises(wifi.Stop, match="标识或版本不符"):
+        asyncio.run(wifi._verify_installed(None, BEFORE, AFTER))
+    assert read.await_count == 1
