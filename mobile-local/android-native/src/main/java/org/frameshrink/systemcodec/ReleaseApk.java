@@ -177,8 +177,11 @@ final class ReleaseApk {
 
     void verifyPackage(Context context, File target) throws IOException {
         PackageInfo current = installed(context);
+        // EMUI on Android 10 only populates archive signingInfo when both flags are set.
+        // Compare modern content signers exclusively, never trust a legacy signature alone.
+        @SuppressWarnings("deprecation")
         PackageInfo next = context.getPackageManager().getPackageArchiveInfo(
-                target.getAbsolutePath(), PackageManager.GET_SIGNING_CERTIFICATES);
+                target.getAbsolutePath(), PackageManager.GET_SIGNING_CERTIFICATES | PackageManager.GET_SIGNATURES);
         if (next == null || !context.getPackageName().equals(next.packageName) ||
                 !version.equals(next.versionName) || code != next.getLongVersionCode() ||
                 code <= current.getLongVersionCode() || current.signingInfo == null || next.signingInfo == null)
