@@ -173,7 +173,10 @@ def _hdr_params(info):
 
 
 def _pixel_for(encoder, source):
-    pixel = compatible_pixel(source, encoder_pixels(_tool("ffmpeg"), encoder))
+    tool = _tool("ffmpeg")
+    inventory = _caps or {}
+    formats = inventory.get("pixel_formats", {}).get(encoder) if inventory.get("ffmpeg") == tool else None
+    pixel = compatible_pixel(source, formats or encoder_pixels(tool, encoder))
     if pixel:
         return pixel
     raise RuntimeError(f"{encoder} 无法保留 {source} 像素格式／位深，请选择 CPU 或兼容设备。")

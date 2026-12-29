@@ -227,3 +227,102 @@ def test_update_menu_is_opt_in_and_manual_check_does_not_enable_it(monkeypatch):
     finally:
         window.close()
         app.processEvents()
+
+
+@pytest.mark.parametrize("key,suffix", [
+    ("darwin-arm64", "macOS-arm64.dmg"), ("darwin-x86_64", "macOS-x86_64.dmg"),
+    ("flatpak", "Linux-x86_64.flatpak"), ("appimage", "Linux-x86_64.AppImage"),
+])
+def test_choose_offline_package(key, suffix, tmp_path, monkeypatch):
+    record = release(platform=key)
+    offered = updates.select_update([record], key, "0.2.0")
+    assert offered.name.endswith(suffix)
+    monkeypatch.setattr(updates, "_open", lambda _: BytesIO(DATA))
+    assert updates.download(offered, tmp_path, Event()).read_bytes() == DATA
+
+
+def test_upgrade_idle_gate_and_watch_race(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from threading import Lock
+    from compressor.ui import MainWindow
+    from compressor import win_upgrade
+
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setattr(MainWindow, "_detect", lambda self: None)
+    window = MainWindow()
+    assert not window.control_timer.isActive() and not window.backup_timer.isActive()
+    for field in ("busy", "analysis_active", "analysis_pending", "preview_active"):
+        monkeypatch.setattr(window, field, True, raising=False)
+        assert not updates.idle(window, install=lambda: pytest.fail("busy upgrade"))
+        setattr(window, field, [] if field == "analysis_pending" else False)
+    runner = SimpleNamespace(lock=Lock(), active={}, remote_jobs=set(), stopping=Event())
+    panel = window.watch_panel
+    panel.runner = runner
+    monkeypatch.setattr(updates.sys, "platform", "win32")
+    monkeypatch.setattr(updates.sys, "frozen", True, raising=False)
+    monkeypatch.setattr(updates, "_windows_portable", lambda: False)
+    calls = []
+    monkeypatch.setattr(win_upgrade, "handoff", lambda *args: calls.append(args))
+    update = updates.select_update([release()], "win32", "0.2.5")
+    def race(*_):
+        runner.active["new"] = True
+        return updates.QMessageBox.StandardButton.Yes
+    monkeypatch.setattr(updates.QMessageBox, "question", race)
+    assert not updates.offer_install(window, tmp_path / update.name, update)
+    assert not calls and not runner.stopping.is_set()
+    runner.active.clear()
+    monkeypatch.setattr(panel, "shutdown", lambda: False)
+    assert updates.idle(window, install=window.save_for_update)
+    assert runner.stopping.is_set() and panel.closing
+    panel.runner = None
+    app.processEvents()
+
+
+def test_upgrade_keeps_preferences_and_unopened_queue(tmp_path, monkeypatch):
+    from compressor.ui import MainWindow
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setattr(MainWindow, "_detect", lambda self: None)
+    w = MainWindow()
+    w.preferences.setValue("watch_folder_v1", '{"enabled":false,"preset":"test"}')
+    w.preferences.setValue("queue_backup", '{"destinations":{"clip":"pending"}}')
+    w.target.setValue(75)
+    w.resume_check.setChecked(True)
+    w.budget.setValue(32)
+    w.output.setText(str(tmp_path))
+    w.output_name.setText("{name}-保存")
+    w.preview_updates.setChecked(True)
+    w.save_for_update()
+    w.close()
+    app.processEvents()
+    after = MainWindow()
+    assert after.target.value() == 75 and after.budget.value() == 32
+    assert after.resume_check.isChecked() and after.output_name.text() == "{name}-保存"
+    assert after.output.text() == str(tmp_path) and after.preview_updates.isChecked()
+    assert after.watch_panel.rule["preset"] == "test"
+    assert json.loads(after.saved_queue)["destinations"] == {"clip": "pending"}
+    after.close()
+    app.processEvents()
+
+
+def test_static_inventory_invalidated_by_library_or_encoder_change(tmp_path, monkeypatch):
+    from compressor import hardware
+    monkeypatch.setattr(hardware.sys, "platform", "win32")
+    binary = tmp_path / "ffmpeg.exe"
+    binary.touch()
+    calls = []
+    def load(binary, report):
+        calls.append(1)
+        report.update(decoders=["h264"], hwaccels=["cuda"], pixel_formats={"h264_nvenc":["nv12"]})
+    monkeypatch.setattr(hardware, "_codec_metadata", load)
+    def probe():
+        report = {"encoders":["h264_nvenc"], "devices":[{"kind":"nvenc", "encoders":["h264_nvenc"]}]}
+        hardware._inventory(binary, report)
+        assert report["pixel_formats"]["h264_nvenc"] == ["nv12"]
+    probe()
+    probe()
+    assert len(calls) == 1
+    (tmp_path / "avutil-63.dll").touch()
+    probe()
+    binary.write_bytes(b"new version")
+    probe()
+    assert len(calls) == 3

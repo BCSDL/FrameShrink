@@ -21,6 +21,8 @@ UsePreviousTasks=yes
 UninstallDisplayIcon={app}\FrameShrink.exe
 UninstallDisplayName=帧度 FrameShrink
 CreateUninstallRegKey=not Isolated
+AppMutex=Local\FrameShrink.Installed
+SetupMutex=Local\FrameShrink.Setup
 CloseApplications=no
 RestartApplications=no
 WizardStyle=modern
@@ -44,7 +46,7 @@ Name: "desktopicon"; Description: "创建桌面快捷方式"; Flags: checkedonce
 
 [Files]
 Source: "{#Payload}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
-Source: "{#Marker}"; DestDir: "{app}"; DestName: ".frameshrink-installed"; Flags: ignoreversion
+Source: "{#Marker}"; DestDir: "{app}"; DestName: ".frameshrink-installed"; Flags: ignoreversion; AfterInstall: VerifyInstalled
 
 [Icons]
 Name: "{userprograms}\FrameShrink"; Filename: "{app}\FrameShrink.exe"; WorkingDir: "{app}"; Check: not Isolated
@@ -67,6 +69,17 @@ begin
     Result := 'FrameShrink.Desktop';
 end;
 
+procedure VerifyInstalled;
+var
+  Code: Integer;
+begin
+  if FileExists(ExpandConstant('{app}\_internal\bin\ffmpeg.exe')) then begin
+    if not Exec(ExpandConstant('{app}\FrameShrink.exe'), '--verify-update', ExpandConstant('{app}'),
+        SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
+      RaiseException('帧度启动自检未通过，停止安装。');
+  end;
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   Here: String;
@@ -75,6 +88,10 @@ var
 begin
   Result := '';
   Here := ExpandConstant('{app}');
+  if CheckForMutexes('Local\FrameShrink.Installed') then begin
+    Result := '帧度仍在运行。请完成任务并退出应用后重试。';
+    Exit;
+  end;
   if FileExists(Here + '\FrameShrink.exe') and
      not FileExists(Here + '\.frameshrink-installed') then begin
     Result := '该目录已有便携版或其他程序。请选择一个新文件夹，原来的文件将保留。';

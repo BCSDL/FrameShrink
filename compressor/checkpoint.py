@@ -370,6 +370,21 @@ class Checkpoint:
                 "sha256": self.source_digest, "tools": tools, "devices": devices, "segments": self.config["segments"],
                 "settings": settings, "audio": self.plan.audio_actions,
                 "codec": self.plan.video_codec, "suffix": self.plan.output_suffix, "target": self.plan.target_bytes}
+        # 0.2.15 embedded the absolute executable path. First try that exact
+        # signature so existing receipts remain valid on in-place upgrades.
+        group = _group(self.output)
+        legacy = hashlib.sha256(_json_bytes(data)).hexdigest()
+        if (group / legacy).is_dir():
+            return legacy
+        # A new portable directory or AppImage mount changes argv[0] only.
+        # Keep the executable digests, encoder arguments and device identity.
+        for device in devices:
+            device["command"][0] = "ffmpeg"
+        binary = Path(engine._tool("ffmpeg")).resolve()
+        if binary.name.lower() == "ffmpeg.exe":
+            for library in sorted(binary.parent.glob("av*.dll")):
+                tools[library.name] = _hash(library, self.cancel)
+        data["schema"] = 2
         return hashlib.sha256(_json_bytes(data)).hexdigest()
 
     def __enter__(self):

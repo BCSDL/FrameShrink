@@ -31,6 +31,22 @@ def main():
         QSettings.setPath(QSettings.Format.IniFormat, QSettings.Scope.UserScope, os.environ["FRAMESHRINK_QA_HOME"])
     if sys.platform == "win32":
         app.setFont(QFont("Microsoft YaHei UI", 10))
+    if task_args == ["--verify-update"]:
+        # Installer health check. Do not start any queues or access preferences.
+        import subprocess
+        for name in ("ffmpeg", "ffprobe"):
+            subprocess.run([base / "bin" / (name + (".exe" if os.name == "nt" else "")), "-version"], capture_output=True,
+                           check=True, timeout=20, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        return 0
+    if sys.platform == "win32" and getattr(sys, "frozen", False):
+        marker = Path(sys.executable).with_name(".frameshrink-installed")
+        if marker.is_file():
+            import ctypes
+            kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel.CreateMutexW.restype = ctypes.c_void_p
+            # Hold this handle until process exit, including after the UI closes.
+            if not kernel.CreateMutexW(None, False, r"Local\FrameShrink.Installed"):
+                raise ctypes.WinError(ctypes.get_last_error())
     window = MainWindow()
     available = app.primaryScreen().availableGeometry()
     window.resize(min(1270, available.width() - 40), min(930, available.height() - 70))

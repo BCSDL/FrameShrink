@@ -17,7 +17,6 @@ from PySide6.QtWidgets import (
 )
 from . import engine
 from . import __version__
-from .hardware import detect_capabilities
 from .pipeline import codec_summary
 from .media import probe
 from .planner import Settings, build_plan
@@ -333,7 +332,13 @@ class MainWindow(QMainWindow):
         tools.addAction("画质试编与逐帧对比…", self._quality_preview)
         tools.addSeparator()
         tools.addAction("检查桌面更新…", lambda: self._check_updates(False))
-        auto = tools.addAction("启动时检查正式版更新")
+        tools.addAction("查看发布历史与旧版本…", lambda: QDesktopServices.openUrl(
+            QUrl("https://github.com/BCSDL/FrameShrink/releases")))
+        self.preview_updates = tools.addAction("包含预发布版更新")
+        self.preview_updates.setCheckable(True)
+        self.preview_updates.setChecked(self.preferences.value("preview_updates", False, type=bool))
+        self.preview_updates.toggled.connect(lambda enabled: self.preferences.setValue("preview_updates", enabled))
+        auto = tools.addAction("启动时检查更新（仅提醒）")
         auto.setCheckable(True)
         auto.setChecked(self.preferences.value("check_updates", False, type=bool))
         auto.toggled.connect(lambda value: self.preferences.setValue("check_updates", value))
@@ -344,10 +349,35 @@ class MainWindow(QMainWindow):
         self._detect()
         self.control_timer = QTimer(self)
         self.control_timer.timeout.connect(self._refresh_controls)
-        self.control_timer.start(250)
+        self.control_timer.setInterval(250)
         self.backup_timer = QTimer(self)
         self.backup_timer.timeout.connect(self._save_queue)
-        self.backup_timer.start(5000)
+        self.backup_timer.setSingleShot(True)
+        self.backup_timer.setInterval(700)
+        for signal in (self.workers.valueChanged, self.device_select.currentIndexChanged,
+                       self.output.textChanged, self.output_name.textChanged):
+            signal.connect(self._schedule_backup)
+        saved = self.preferences.value("desktop_profile_v1", "")
+        if saved:
+            self._restore_queue(profile=saved)
+
+    def _schedule_backup(self, *_):
+        if self._queue_touched and hasattr(self, "backup_timer"):
+            self.backup_timer.start()
+
+    def _track(self, worker):
+        self.background.append(worker)
+        worker.finished.connect(self._retire_worker)
+
+    def _retire_worker(self):
+        worker = self.sender()
+        if worker in self.background:
+            self.background.remove(worker)
+            if self.encoding_worker is worker:
+                self.encoding_worker = None
+            if self.analysis_worker is worker:
+                self.analysis_worker = None
+            worker.deleteLater()
 
     def _card(self, title):
         card = QFrame()
@@ -620,10 +650,10 @@ class MainWindow(QMainWindow):
         self._changed()
 
     def _detect(self):
-        worker = Worker(lambda w: detect_capabilities(), self)
+        worker = Worker(lambda w: engine.capabilities(), self)
         worker.result.connect(self._hardware_ready)
         worker.error.connect(self._hardware_failed)
-        self.background.append(worker)
+        self._track(worker)
         worker.start()
 
     def _hardware_failed(self, error):
@@ -633,7 +663,6 @@ class MainWindow(QMainWindow):
 
     def _hardware_ready(self, data):
         self.capabilities = data
-        engine._caps = data
         devices = [d for d in data.get("devices", []) if d.get("usable") and d.get("kind") != "cpu"]
         self.device_select.clear()
         for device in devices:
@@ -704,7 +733,7 @@ class MainWindow(QMainWindow):
         worker.finished.connect(self._analysis_finished)
         self.analysis_worker = worker
         self.analysis_active = True
-        self.background.append(worker)
+        self._track(worker)
         self.cancel_button.setEnabled(True)
         self.pause_button.setEnabled(True)
         worker.start()
@@ -773,6 +802,7 @@ class MainWindow(QMainWindow):
         return value
 
     def _changed(self, *_):
+        self._schedule_backup()
         if not hasattr(self, "mode_note"):
             return
         task_mode = self.mode.currentData()
@@ -944,7 +974,11 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "画质试编", "请先选择通过检测的显卡。")
             return
         from .quality_preview import show
-        show(self, plan, device)
+        self.preview_active = True
+        try:
+            show(self, plan, device)
+        finally:
+            self.preview_active = False
 
     def _advanced(self):
         effective = self._current_settings()
@@ -1066,7 +1100,7 @@ class MainWindow(QMainWindow):
         worker.error.connect(self._job_error)
         worker.finished.connect(self._batch_done)
         self.encoding_worker = worker
-        self.background.append(worker)
+        self._track(worker)
         waiting = "等待拆分" if splitting else "等待编码"
         if settings.retiming:
             waiting = "等待变速"
@@ -1082,6 +1116,10 @@ class MainWindow(QMainWindow):
 
     def _set_busy(self, value):
         self.busy = value
+        if value:
+            self.control_timer.start()
+        else:
+            self.control_timer.stop()
         self.watch_panel.manual()
         for widget in (self.add_button, self.remove_button, self.start_button, self.advanced_button, self.mode,
                        self.device_mode, self.workers, self.output, self.output_name, self.restore_button):
@@ -1142,13 +1180,10 @@ class MainWindow(QMainWindow):
             self.finish_button.setEnabled(False)
             self.log.appendPlainText(Path(self.paths[row]).name + "：请求停止后续拟合并校验已有候选。")
 
-    def _save_queue(self):
-        if not self._queue_touched:
-            return
-        pending = [p for p in self.paths if p not in self.results]
+    def _snapshot(self, pending):
         device = self.device_select.currentData()
         selection = [device["kind"], device["index"], device["name"]] if device else self.restore_device
-        snapshot = {"version": 3, "paths": pending, "settings": asdict(self._current_settings()),
+        return {"version": 3, "paths": pending, "settings": asdict(self._current_settings()),
                     "orientation_draft": {"rotation": self.orientation_rotation.currentData(),
                                           "mirror": self.orientation_mirror.currentData(), "method": self.orientation_method.currentData(),
                                           "device": self.orientation_device.currentData()},
@@ -1161,12 +1196,27 @@ class MainWindow(QMainWindow):
                     "destinations": {p: self.resume_destinations[p] for p in pending if p in self.resume_destinations},
                     "selected_device": selection, "target_unit": self.units.currentData(), "split_unit": self.split_time_units.currentData(),
                     "output": self.output.text(), "output_name": self.output_name.text()}
-        self.preferences.setValue("queue_backup", json.dumps(snapshot, ensure_ascii=False) if pending else "")
-        self.preferences.sync()
 
-    def _restore_queue(self):
+    def _save_queue(self):
+        if not self._queue_touched:
+            return
+        self.backup_timer.stop()
+        pending = [p for p in self.paths if p not in self.results]
+        saved = json.dumps(self._snapshot(pending), ensure_ascii=False) if pending else ""
+        if self.preferences.value("queue_backup", "") != saved:
+            self.preferences.setValue("queue_backup", saved)
+            self.preferences.sync()
+
+    def save_for_update(self):
+        self._save_queue()
+        self.preferences.setValue("desktop_profile_v1", json.dumps(self._snapshot([]), ensure_ascii=False))
+        self.preferences.sync()
+        if self.preferences.status() != self.preferences.Status.NoError:
+            raise OSError("无法保存偏好或队列，已停止升级。")
+
+    def _restore_queue(self, checked=False, *, profile=None):
         try:
-            snapshot = json.loads(self.saved_queue)
+            snapshot = json.loads(profile or self.saved_queue)
             valid = {f.name for f in fields(Settings)}
             self.settings = Settings(**{k: v for k, v in snapshot["settings"].items() if k in valid})
             orientation = snapshot.get("orientation_draft", {})
@@ -1199,6 +1249,8 @@ class MainWindow(QMainWindow):
             self.split_time.setValue(self.settings.split_seconds / self.split_time_units.currentData())
             self.output.setText(snapshot["output"])
             self.output_name.setText(snapshot["output_name"])
+            if profile:
+                return
             missing = [p for p in snapshot["paths"] if not Path(p).is_file()]
             self.add_files(snapshot["paths"])
             self.restore_button.hide()
@@ -1313,6 +1365,7 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event):
         self._save_queue()
+        self.preferences.setValue("desktop_profile_v1", json.dumps(self._snapshot([]), ensure_ascii=False))
         watch_running = self.watch_panel.shutdown()
         running = [worker for worker in self.background if worker.isRunning()]
         if running or watch_running:

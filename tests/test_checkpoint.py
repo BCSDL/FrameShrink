@@ -238,3 +238,19 @@ def test_real_cpu_crc_resume_cancel_repair_and_mux(tmp_path, monkeypatch):
         assert engine._packet_hashes(plan.info, [1], cancel, 100) == engine._packet_hashes(probe(output), [1], cancel, 100)
         state.complete()
     assert output.is_file() and not bucket.exists()
+
+
+def test_relocated_binaries_keep_segments_but_changed_library_does_not(tmp_path, monkeypatch):
+    plan, output, config = fake_job(tmp_path, monkeypatch)
+    for n in range(3):
+        folder = tmp_path / str(n)
+        folder.mkdir()
+        executable = folder / "ffmpeg.exe"
+        executable.write_bytes(b"same")
+        (folder / "avcodec-63.dll").write_bytes(b"updated" if n == 2 else b"codec")
+        monkeypatch.setattr(engine, "_tool", lambda name: str(executable))
+        with Checkpoint.for_job(plan, output, config) as state:
+            if n == 0:
+                original = state.directory
+            else:
+                assert (original == state.directory) == (n == 1)

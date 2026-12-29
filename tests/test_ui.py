@@ -482,7 +482,7 @@ def test_native_pause_budget_resume_and_cancel_buttons(tmp_path, monkeypatch):
             app.processEvents()
             time.sleep(.01)
         assert condition(), window.log.toPlainText()
-    pump_until(lambda: str(source) in window.infos and not window.analysis_worker.isRunning())
+    pump_until(lambda: str(source) in window.infos and window.analysis_worker is None)
     window.device_mode.setCurrentIndex(window.device_mode.findData("cpu"))
     window.mode.setCurrentIndex(window.mode.findData("quality"))
     window.settings.preset = "fast"

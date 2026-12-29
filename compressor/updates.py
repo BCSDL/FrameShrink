@@ -1,10 +1,11 @@
-"""Optional update checks. Verify downloads in isolation; never execute or install them."""
+"""Optional update checks. Install only on explicit request while idle."""
 from __future__ import annotations
 
 from dataclasses import dataclass
 from hashlib import sha256
 import json
 import os
+import platform as host
 from pathlib import Path
 import re
 import sys
@@ -35,6 +36,7 @@ class Update:
     size: int
     digest: str
     preview: bool
+    notes: str = ""
 
     @property
     def url(self):
@@ -56,6 +58,11 @@ def _names(platform, version, *, portable=False):
         if portable:
             formats.reverse()
         return [f"FrameShrink-{version}-Windows-{suffix}" for suffix in (*formats, "Setup.zip")]
+    if platform in ("darwin-arm64", "darwin-x86_64"):
+        return [f"FrameShrink-{version}-macOS-{platform[7:]}.dmg", *_names("darwin", version)]
+    if platform in ("appimage", "flatpak"):
+        suffix = "AppImage" if platform == "appimage" else "flatpak"
+        return [f"FrameShrink-{version}-Linux-x86_64.{suffix}"]
     if platform == "darwin":
         return [f"FrameShrink-{version}-macOS.{ext}" for ext in ("dmg", "zip")]
     wheel = f"frameshrink-{version}-py3-none-any.whl"
@@ -99,7 +106,8 @@ def select_update(releases, platform, current, *, previews=False, portable=False
     if (not re.fullmatch(r"sha256:[0-9a-f]{64}", digest)
             or type(size) is not int or not 0 < size <= _package_limit(name)):
         raise ValueError("发布文件缺少有效的 SHA-256 或大小，已停止下载")
-    result = Update(release["tag_name"][1:], name, size, digest[7:], bool(release.get("prerelease", True)))
+    result = Update(release["tag_name"][1:], name, size, digest[7:], bool(release.get("prerelease", True)),
+                    str(release.get("body") or "")[:650])
     if asset.get("browser_download_url") != result.url:
         raise ValueError("发布文件地址与官方仓库不一致")
     return result
@@ -123,8 +131,16 @@ def _open(url):
 
 def _check(previews):
     platform = sys.platform
-    if platform == "linux" and not Path("/etc/debian_version").is_file():
-        platform = "wheel"
+    if platform == "darwin" and host.machine() in ("arm64", "x86_64"):
+        platform += "-" + host.machine()
+    if platform == "linux":
+        flavor = os.environ.get("FRAMESHRINK_PACKAGE")
+        if flavor == "flatpak" or os.environ.get("FLATPAK_ID") == "org.frameshrink.desktop":
+            platform = "flatpak"
+        elif flavor == "appimage" or os.environ.get("APPIMAGE"):
+            platform = "appimage"
+        elif not Path("/etc/debian_version").is_file():
+            platform = "wheel"
     with _open(_API) as response:
         payload = response.read(_MAX_LIST + 1)
     if len(payload) > _MAX_LIST:
@@ -135,7 +151,7 @@ def _check(previews):
 
 def download(update: Update, folder: Path, cancelled: Event, progress=lambda percent: None):
     if (not _VERSION.fullmatch(update.version)
-            or not any(update.name in _names(key, update.version) for key in ("win32", "darwin", "linux"))
+            or not any(update.name in _names(key, update.version) for key in ("win32", "darwin-arm64", "darwin-x86_64", "linux", "appimage", "flatpak"))
             or not 0 < update.size <= _package_limit(update.name)):
         raise ValueError("安装包名称或大小无效")
     destination = folder / update.name
@@ -177,6 +193,52 @@ def download(update: Update, folder: Path, cancelled: Event, progress=lambda per
     return destination
 
 
+def idle(parent, *, install=None):
+    """Run the final handoff under the same lock as watched-folder admission."""
+    if any(getattr(parent, flag, False) for flag in ("busy", "analysis_active", "analysis_pending", "preview_active")):
+        return False
+    panel = getattr(parent, "watch_panel", None)
+    runner = getattr(panel, "runner", None)
+    if runner:
+        with runner.lock:
+            if runner.active or runner.remote_jobs:
+                return False
+            if install:
+                install()
+                runner.stopping.set()
+    elif install:
+        install()
+    if install:
+        if panel:
+            panel.closing = True
+        parent.setEnabled(False)
+        parent.close()
+    return True
+
+
+def offer_install(parent, path, update):
+    if not (sys.platform == "win32" and getattr(sys, "frozen", False)
+            and not _windows_portable() and update and path.name == update.name
+            and update.name.endswith("-Windows-Setup.exe") and idle(parent)):
+        return False
+    answer = QMessageBox.question(parent, "已核验更新包",
+        f"现在退出、安装 {update.version} 并重启帧度？\n队列、预设和兼容的断点将保留。\n{path}",
+        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
+    if answer != QMessageBox.StandardButton.Yes:
+        return False
+    from .win_upgrade import handoff
+
+    def launch():
+        parent.save_for_update()
+        handoff(path, update, __version__)
+
+    try:
+        return idle(parent, install=launch)
+    except (OSError, ValueError, RuntimeError) as error:
+        QMessageBox.warning(parent, "无法启动升级", str(error))
+        return False
+
+
 class _Events(QObject):
     complete = Signal(object)
     percent = Signal(int)
@@ -205,7 +267,9 @@ class _Controller(QObject):
         self.destroyed.connect(self.cancelled.set)
 
     def start(self):
-        previews = not self.automatic
+        action = getattr(self.parent(), "preview_updates", None)
+        previews = action.isChecked() if action else not self.automatic
+        self.offered = None
         self._run(lambda _: _check(previews), "正在检查 GitHub 桌面版发布记录…", 0)
 
     def _run(self, task, label, limit):
@@ -227,16 +291,25 @@ class _Controller(QObject):
             self.dialog.deleteLater()
             self.dialog = None
         parent = self.parent()
-        if isinstance(result, Path):
+        if isinstance(result, Path) and not self.cancelled.is_set() and offer_install(parent, result, self.offered):
+            pass
+        elif isinstance(result, Path):
             if result.name.endswith("-Windows-Portable.zip"):
                 step = "请解压到新目录，关闭当前帧度后打开新版 FrameShrink.exe。"
             elif result.name.endswith("-Windows-Setup.exe"):
                 step = "请先完成当前任务并退出帧度，再双击安装程序升级。"
+            elif result.suffix == ".dmg":
+                step = "退出帧度后打开映像，将新版拖到应用程序目录。"
+            elif result.suffix == ".flatpak":
+                step = "退出后通过软件中心打开，或用 flatpak install --user 安装此文件。"
+            elif result.suffix == ".AppImage":
+                step = "退出后在文件属性中允许执行，再打开新版本。"
             else:
-                step = "请手动安装。"
+                step = "请在任务完成后手动安装。"
             QMessageBox.information(parent, "SHA-256 校验通过", f"已保存到\n{result}\n\n{step}当前安装和旧安装包均已保留。")
-        elif self.cancelled.is_set():
-            pass
+        elif self.cancelled.is_set() or not idle(parent):
+            if not self.cancelled.is_set() and not self.automatic:
+                QMessageBox.information(parent, "正在处理", "请等待当前任务完成后重新检查更新。")
         elif isinstance(result, Exception):
             if not self.automatic:
                 QMessageBox.warning(parent, "更新未完成", str(result))
@@ -245,10 +318,12 @@ class _Controller(QObject):
                 QMessageBox.information(parent, "检查更新", f"当前桌面版 {__version__}\n未找到适用于本机的更新。")
         else:
             label = "预发布版" if result.preview else "正式版"
+            self.offered = result
+            notes = result.notes.replace("<", "＜").replace(">", "＞")
             answer = QMessageBox.question(
                 parent, "发现桌面更新",
                 f"当前版本 {__version__}，可用{label} {result.version}\n{result.name}（{result.size / 1048576:.2f} MiB）"
-                "\n\n是否选择目录下载并校验？不会自动安装。",
+                f"\n\n{notes}\n\n是否选择目录下载并校验？不会自动安装。",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
             if answer == QMessageBox.StandardButton.Yes:
                 start = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DownloadLocation)
@@ -265,13 +340,16 @@ class _Controller(QObject):
 
 def check_for_updates(parent, *, automatic=False):
     """Call on the Qt main thread. The caller owns the opt-in startup preference."""
+    if not idle(parent):
+        if not automatic:
+            QMessageBox.information(parent, "正在处理", "分析、试编、暂停或编码期间禁止升级，请等任务完成。")
+        return
     active = getattr(parent, "_frameshrink_update", None)
     if active is not None:
         if active.dialog:
             active.dialog.raise_()
         elif not automatic and active.automatic:
-            # A manual request must include previews even if a background
-            # stable-only check is still pending. Discard the old result.
+            # Restart using the currently selected channel and a visible dialog.
             active.cancelled.set()
             parent._frameshrink_update = None
             check_for_updates(parent)

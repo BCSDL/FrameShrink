@@ -11,6 +11,8 @@ import csv
 import ctypes
 import io
 import math
+import json
+import tempfile
 import os
 from pathlib import Path
 import re
@@ -53,6 +55,64 @@ def encoder_pixels(executable, encoder):
     result = _run([executable, "-hide_banner", "-h", f"encoder={encoder}"], timeout=20)
     match = re.search(r"Supported pixel formats:\s*([^\r\n]+)", result.stdout)
     return match.group(1).split() if match else []
+
+
+def _inventory_key(executable, report):
+    # The bundled FFmpeg is dynamically linked. Changes to its adjacent
+    # libraries invalidate format hints even if ffmpeg.exe did not change.
+    binary = Path(executable).resolve(strict=True)
+    files = [binary]
+    for pattern in ("av*.dll", "libav*.so*", "libav*.dylib"):
+        files.extend(sorted(binary.parent.glob(pattern)))
+    stamps = []
+    for file in files:
+        stat = file.stat()
+        stamps.append([str(file), stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_ino])
+    return [stamps, report["encoders"], sorted({c for d in report["devices"] for c in d["encoders"]})]
+
+
+def _inventory(executable, report):
+    # Only cache bundled/static tool metadata. On Unix the system library
+    # search path can change independently, so keep using live queries there.
+    if sys.platform != "win32":
+        return _codec_metadata(executable, report)
+    from .journal import log_directory
+    try:
+        key = _inventory_key(executable, report)
+        path = log_directory().parent / "codec-info-v1.json"
+    except (OSError, ValueError):
+        return _codec_metadata(executable, report)
+    try:
+        with path.open("rb") as stream:
+            saved = json.loads(stream.read(256 * 1024))
+        if saved["key"] == key:
+            hints = {k: saved[k] for k in ("decoders", "hwaccels", "pixel_formats")}
+            pixels = hints["pixel_formats"]
+            if (isinstance(pixels, dict) and set(pixels).issubset(key[2])
+                    and all(isinstance(row, list) and row and all(
+                        isinstance(v, str) and re.fullmatch(r"[\w-]{1,128}", v) for v in row)
+                            for row in [hints["decoders"], hints["hwaccels"], *pixels.values()])):
+                report.update(hints)
+                return
+    except (OSError, ValueError, TypeError, KeyError, RecursionError):
+        pass
+    _codec_metadata(executable, report)
+    hints = {k: report.get(k) for k in ("decoders", "hwaccels", "pixel_formats")}
+    expected = {c for d in report["devices"] for c in d["encoders"]
+                if d["kind"] != "cpu" or c in ("libx264", "libx265", "libaom-av1", "libvpx-vp9")}
+    if not all(hints.values()) or expected != set(hints["pixel_formats"]):
+        return
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
+            staging = Path(tmp.name)
+        try:
+            staging.write_text(json.dumps(dict(key=key, **hints)), encoding="utf8")
+            os.replace(staging, path)
+        finally:
+            staging.unlink(missing_ok=True)
+    except OSError:
+        pass
 
 
 def _codec_metadata(executable, report):
@@ -336,8 +396,8 @@ def detect_capabilities(ffmpeg: str = "ffmpeg") -> dict[str, Any]:
     if sys.platform.startswith("linux"):
         candidates.extend(_linux_intel_devices())
     adapters = _dxgi_adapters()
-    nvidia = _nvidia_rows(["index", "name"])
     cuda_devices = _cuda_devices()
+    nvidia = _nvidia_rows(["index", "name"]) if cuda_devices is None else []
     if cuda_devices is not None:
         candidates.extend(cuda_devices)
     else:
@@ -388,7 +448,7 @@ def detect_capabilities(ffmpeg: str = "ffmpeg") -> dict[str, Any]:
         report["devices"].append(device)
     if psutil is None:
         report["notes"].append("未安装 psutil，无法使用运行时间预算或 CPU 监控。")
-    _codec_metadata(executable, report)
+    _inventory(executable, report)
     return report
 
 
