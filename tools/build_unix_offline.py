@@ -153,7 +153,7 @@ def macos(work, app, arch):
     try:
         installed = mount / "FrameShrink.app"
         run("codesign", "--verify", "--deep", "--strict", installed)
-        run("lipo", "-verify_arch", arch, installed / "Contents/MacOS/FrameShrink")
+        run("lipo", installed / "Contents/MacOS/FrameShrink", "-verify_arch", arch)
         if not ffmpeg_setup._usable(installed / "Contents/Frameworks/bin"):
             raise RuntimeError("Missing or incompatible bundled tools")
         exercise(installed / "Contents/MacOS/FrameShrink", work)

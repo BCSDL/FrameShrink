@@ -1,6 +1,6 @@
 # 帧度 · 在 Windows 上安装 iPhone 和 iPad 版
 
-0.2.14 在同一个应用中集成 [FFmpeg、libx264 和 libx265](native-engine.md)。默认硬件加速，保留所有原音轨。勾选「强制 CPU 软解软编」后，可用内置引擎处理兼容的 H.264 和 HEVC 文件。单独的「原码流拆分」可以按大小或时间分段。沿用原有的应用标识和签名团队。
+帧度在同一个应用中集成 [FFmpeg、libx264 和 libx265](native-engine.md)。默认硬件加速，保留所有原音轨。勾选「强制 CPU 软解软编」后，可用内置引擎处理兼容的 H.264 和 HEVC 文件。单独的「原码流拆分」可以按大小或时间分段。沿用原有的应用标识和签名团队。
 
 设备需要 iOS 或 iPadOS 16 及以上。GitHub 提供未签名的 ARM64 真机包，个人签名在本机完成。登录、验证和证书由 Sidelight 管理。无线助手通过已配对的设备连接读取帧度版本，并在本机检查签名后的应用标识、设备和有效期。
 
@@ -9,7 +9,7 @@
 ## 第一次安装
 
 1. 安装 [Sidelight 官方 Windows 版](https://github.com/second-light/Sidelight/releases)。首次连接请用 USB 数据线，解锁手机，核实电脑后在手机上确认信任。若电脑看不到手机，先检查 Apple Devices 和 USB 驱动。Sidelight 可能在配对后自动启用[无线同步](https://github.com/second-light/Sidelight/blob/v1.0.2/docs/without-the-cable.md)。
-2. 打开 [0.2.14 下载页](https://github.com/BCSDL/FrameShrink/releases/tag/v0.2.14)，下载 `FrameShrink-0.2.14-iOS-unsigned.ipa` 和相邻的 `.ipa.sha256`。用 PowerShell 的 `Get-FileHash` 核对 SHA-256，或使用下方助手自动校验。
+2. 打开 [正式发布页](https://github.com/BCSDL/FrameShrink/releases/latest)，下载 `FrameShrink-<版本>-iOS-unsigned.ipa` 和相邻的 `.ipa.sha256`。用 PowerShell 的 `Get-FileHash` 核对 SHA-256，或使用下方助手自动校验。
 3. 点击 Sidelight 中央的 **Drop an app here** 选择 IPA，也可以拖入。核对左上角目标设备、应用名「帧度」、原始标识 `org.frameshrink.mobile` 和版本。在 Sidelight 本机登录自己的 Apple 账户。遇到要求撤销现有证书的提示，先取消，以免影响同一账户下其他应用。
 4. 只安装时保持 **Auto Refresh** 关闭，点击 **Install**。如需自动续签，在点击安装前打开该开关，首次启用可能会让 Sidelight 随 Windows 登录启动。等到 **Finished!** 后在手机上打开帧度。若系统要求，请在设备上核对开发者身份，按 [Apple 开发者模式说明](https://developer.apple.com/documentation/xcode/enabling-developer-mode-on-a-device) 自行操作。
 5. 先用一段短视频试导出，检查文件可播放、画面方向、声音同步和目标体积。原生版监视文件夹需保持应用在前台。确认外部保存的文件可用后再清理测试副本。
@@ -18,15 +18,21 @@
 
 [Apple 免费个人团队的描述文件有效期为 7 天](https://developer.apple.com/help/account/basics/about-your-developer-account/)。[Sidelight 自动续签](https://github.com/second-light/Sidelight/blob/v1.0.2/docs/auto-refresh.md)需要电脑开机、Sidelight 在运行且手机可通过 Wi-Fi 或 USB 连接。请在到期前检查托盘中的续签状态，长期关机或离开本机网络可能导致过期。
 
-更新帧度时重新导入新版 IPA，沿用相同的 Apple 账户和应用标识。先备份重要输出，保留原应用。自动续签仅维持已安装版本的有效期。
+从 0.2.16 起，在手机的「版本更新」中点「检查更新」可查看更新内容。默认只看正式版。「启动时检查更新」和「包括预发布版」默认关闭。联网只查询公开发布记录，手机不会自行安装或续签。Sidelight 自动续签仅维持已安装版本的有效期。
+
+1. 保存成品，等压缩、拆分、真机测试和队列操作结束。还有待处理文件时，请暂停自动队列。新版本不会为正在处理的任务批准无线安装。
+2. 在 0.2.16 或更高版本点「为无线升级暂停新任务」。手机暂缓新任务 15 分钟。请保持解锁，在前 10 分钟内使用下方 Wi-Fi 命令升级。中途放弃可在手机取消准备。已经开始外部安装时请等待完成再恢复处理。
+3. 沿用相同的 Apple 账户、签名团队和应用标识，**直接覆盖，切勿先卸载**。更新后确认版本、预设和监视目录权限，手动恢复先前暂停的队列。手动导出选项从 0.2.16 起保存，旧版未保存的临时选项无法恢复。续作兼容 214 和 215 版生成的同参数分段，请选回同一源文件和参数。
+
+直接拖入 Sidelight 或通过第三方工具安装时，手机无法拦截外部安装。请自行确认空闲并暂停新任务。
 
 ## Windows 双击助手
 
 使用包含助手的[当前源码](https://github.com/BCSDL/FrameShrink/archive/refs/heads/main.zip)，完整解压到可写目录。需要 Python 3.10 或更高版本，无需安装桌面版的 Qt、FFmpeg 或第三方 Python 包。
 
-双击根目录的 **用Sidelight安装帧度.bat**。助手检查最近 30 条 GitHub 发布记录，选择带 IPA 和校验文件的最高三段数字版本，包含预发布版。校验 GitHub 附件摘要、校验文件、应用标识、版本和 ARM64 真机程序后，打开 Sidelight 并在资源管理器选中 IPA。请按上面第 3 步继续。
+双击根目录的 **用Sidelight安装帧度.bat**。助手检查最近 30 条 GitHub 发布记录，选择带 IPA 和校验文件的最高三段数字正式版。需要预发布版可加 `--previews`。校验 GitHub 附件摘要、校验文件、应用标识、版本和 ARM64 真机程序后，打开 Sidelight 并在资源管理器选中 IPA。请按上面第 3 步继续。
 
-已校验文件保存在 `dist/<版本>/iOS/`。助手保留当前和上一个校验通过的版本。查询发布记录时遇到网络故障可使用已验证的本地包。远端同版本 IPA 指纹发生变化时助手会停止，先核查发布来源。
+已校验文件保存在 `dist/<版本>/iOS/`。助手保留当前和上一个校验通过的版本。无法核实在线正式版时，确认本地版本后可加 `--local-only` 使用已验证的最高本地版本，其中可能包含预发布版。远端同版本 IPA 指纹发生变化时助手会停止，先核查发布来源。
 
 ```powershell
 # 只下载、验证和检查 Sidelight 路径，不打开窗口
@@ -49,11 +55,15 @@ $py = "$env:LOCALAPPDATA\Programs\Sidelight-CLI\device-tools\Scripts\python.exe"
 # & $py -m pip install pymobiledevice3==11.77.5
 # 检查设备、包和后台任务标识，不安装
 & $py -B -X utf8 tools/ios_wifi_install.py --check
-# 检查新版本、签名、覆盖安装并回读版本
+# 仅用于手机上仍是 0.2.15 或更早的版本。确认无任务、已保存成品并暂停队列后执行
+& $py -B -X utf8 tools/ios_wifi_install.py --confirm-legacy-idle
+# 从 0.2.16 起，在手机上暂停新任务后签名、覆盖安装并回读版本
 & $py -B -X utf8 tools/ios_wifi_install.py
 # 手动重签同一版本，使用已校验的本地包
 & $py -B -X utf8 tools/ios_wifi_install.py --local-only --allow-same-version
 ```
+
+命令行与双击助手使用相同发布渠道。旧版没有手机端空闲检查，必须手动确认。0.2.16 起，无线助手在签名前和安装前分别核对手机应用容器中的暂停记录。取消、过期、记录变化或读取失败都会阻止安装，旧版确认参数不能绕过这项检查。若提示许可无效，请检查两端时钟、解锁手机并重新准备升级。仅检查模式不会签名、安装或要求暂停。
 
 若有多台设备，请添加 `--host` 和目标设备的局域网 IP。助手不会开启定时续签。临时签名包用完即回收。个人签名可能改变应用标识，首次 GUI 安装后若只显示「建议保持前台」，可通过上面的同版本重签命令修正后台标识。
 

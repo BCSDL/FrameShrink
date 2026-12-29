@@ -52,7 +52,7 @@ def publish(tmp_path, monkeypatch):
         assets = [{"name": key, "size": len(value), "state": "uploaded",
                    "browser_download_url": f"{delivery.DOWNLOAD}/v{version}/{key}",
                    "digest": "sha256:" + sha256(value).hexdigest()} for key, value in files.items()]
-        release = dict(draft=False, prerelease=True, tag_name="v" + version, assets=assets)
+        release = dict(draft=False, prerelease=False, tag_name="v" + version, assets=assets)
 
         def fetch(url, limit):
             result = json.dumps([release]).encode() if url == delivery.API else files[url.split("/")[-1]]
@@ -65,11 +65,12 @@ def publish(tmp_path, monkeypatch):
 
 
 def test_numeric_preview_ignores_partial_draft_and_invalid(publish):
-    newest = publish("0.2.10")
+    newest = dict(publish("0.2.10"), prerelease=True)
     releases = [publish("0.2.9"), newest, dict(publish("0.3.1"), draft=True),
                 dict(publish("0.3.2"), tag_name="v3.0.0-rc"), publish("0.4.0")]
     releases[-1]["assets"][1]["state"] = "starting"
-    assert delivery._select(releases)[0] == "0.2.10"
+    assert delivery._select(releases, previews=True)[0] == "0.2.10"
+    assert delivery._select(releases)[0] == "0.2.9"
 
 
 def test_retention_no_downgrade_or_unnecessary_download(publish, monkeypatch):
@@ -80,7 +81,9 @@ def test_retention_no_downgrade_or_unnecessary_download(publish, monkeypatch):
     monkeypatch.setattr(delivery, "_download", lambda *_: pytest.fail("redundant download"))
     assert delivery.get_package() == newest
     publish("0.2.7")
-    assert delivery.get_package() == newest
+    with pytest.raises(ValueError, match="预发布"):
+        delivery.get_package()
+    assert delivery.get_package(previews=True) == newest
     assert delivery.get_package(local_only=True) == newest
 
 
@@ -92,7 +95,9 @@ def test_offline_fallback_requires_intact_receipt(publish, monkeypatch):
         raise URLError("offline")
 
     monkeypatch.setattr(delivery, "_fetch", offline)
-    assert delivery.get_package() == local
+    with pytest.raises(FileNotFoundError, match="local-only"):
+        delivery.get_package()
+    assert delivery.get_package(previews=True) == local
     local.write_bytes(b"changed")
     with pytest.raises(URLError):
         delivery.get_package()

@@ -31,7 +31,7 @@ def prepared(tmp_path, monkeypatch):
 def test_check_does_not_start_programs(prepared, capsys):
     app, ipa, get, popen = prepared
     assert helper.main(["--local-only", "--check"]) == 0
-    get.assert_called_once_with(local_only=True)
+    get.assert_called_once_with(local_only=True, previews=False)
     popen.assert_not_called()
     output = capsys.readouterr().out
     assert str(ipa) in output and str(app) in output and "未签名" in output
@@ -42,7 +42,7 @@ def test_default_wakes_gui_and_selects_ipa_only(prepared, monkeypatch, capsys):
     monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.setenv("SystemRoot", str(app.parent))
     assert helper.main([]) == 0
-    get.assert_called_once_with(local_only=False)
+    get.assert_called_once_with(local_only=False, previews=False)
     explorer = app.parent / "explorer.exe"
     assert popen.call_args_list == [
         call([str(app)], cwd=app.parent),
@@ -84,8 +84,8 @@ def test_batch_check_in_unicode_directory(shell):
         (tools / "__init__.py").touch()
         (tools / "ios_delivery.py").write_text(
             "from pathlib import Path\n"
-            "def get_package(*, local_only):\n"
-            "    assert local_only\n"
+            "def get_package(*, local_only, previews):\n"
+            "    assert local_only and not previews\n"
             "    return Path(__file__).with_suffix('.ipa')\n",
             encoding="utf-8",
         )

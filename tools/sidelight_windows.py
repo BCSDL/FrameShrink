@@ -60,7 +60,9 @@ def open_windows(app: Path, ipa: Path):
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="帧度 · iPhone / iPad 安装助手")
     parser.add_argument("--check", action="store_true", help="获取并校验 IPA，检查 Sidelight 路径，不启动界面")
-    parser.add_argument("--local-only", action="store_true", help="只使用已保存的本地包，不查询 GitHub")
+    channel = parser.add_mutually_exclusive_group()
+    channel.add_argument("--previews", action="store_true", help="同时检查预发布版，默认仅正式版")
+    channel.add_argument("--local-only", action="store_true", help="只使用已保存的本地包，不查询 GitHub")
     parser.add_argument("--sidelight", type=Path, metavar="EXE", help="指定 Sidelight.exe，例如便携版")
     parser.add_argument("--signed-bundle", help="已安装帧度的应用标识，供本地签名后匹配后台导出任务")
     args = parser.parse_args(argv)
@@ -68,12 +70,15 @@ def main(argv=None) -> int:
         from tools.ios_delivery import get_package
 
         print("正在校验本地 IPA…" if args.local_only else "正在检查 GitHub 发布版本并校验 IPA…", flush=True)
-        ipa = get_package(local_only=args.local_only).resolve(strict=True)
+        ipa = get_package(local_only=args.local_only, previews=args.previews).resolve(strict=True)
         if ipa.suffix.lower() != ".ipa" or not ipa.is_file() or not ipa.stat().st_size:
             raise ValueError("未找到可用的 IPA 文件。")
         print(f"已校验未签名的帧度安装包\n  {ipa}")
         app = find_sidelight(args.sidelight)
         print(f"已找到 Sidelight\n  {app}")
+        if not args.check:
+            print("覆盖升级前先保存成品、结束任务并暂停自动队列。0.2.16 起请在手机「版本更新」中暂停新任务。"
+                  "请沿用原账户和应用标识，切勿先卸载。此图形助手无法检查手机任务。", flush=True)
         if args.signed_bundle:
             from tools.artifact_cleanup import scratch
             from tools.ios_delivery import prepare_background_export

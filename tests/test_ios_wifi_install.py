@@ -3,6 +3,7 @@ import asyncio
 from contextlib import asynccontextmanager
 from datetime import datetime
 import hashlib
+import json
 import os
 from pathlib import Path
 import plistlib
@@ -15,7 +16,7 @@ from zipfile import ZipFile
 
 import pytest
 
-from test_ios_ipa import package
+from test_ios_ipa import binary, package
 from tools import ios_wifi_install as wifi
 
 
@@ -82,8 +83,8 @@ def test_signed_upgrade_targets_one_device_and_reclaims_both_copies(inputs, monk
         return SimpleNamespace(returncode=0)
 
     monkeypatch.setattr(wifi.subprocess, "run", run)
-    assert wifi.main(["--host", "192.168.1.4", "--local-only"]) == 0
-    get.assert_called_once_with(local_only=True)
+    assert wifi.main(["--host", "192.168.1.4", "--local-only", "--confirm-legacy-idle"]) == 0
+    get.assert_called_once_with(local_only=True, previews=False)
     assert [arg.args for arg in read.await_args_list] == [("192.168.1.4",), ("192.168.1.4", BEFORE.udid),
                                                          ("192.168.1.4", BEFORE.udid)]
     assert len(calls) == 2 and all(not folder.exists() for _, folder in calls)
@@ -115,7 +116,7 @@ def test_reject_mismatched_signing(inputs, monkeypatch, change):
         return SimpleNamespace(returncode=0)
     command = Mock(side_effect=run)
     monkeypatch.setattr(wifi.subprocess, "run", command)
-    assert wifi.main([]) == 1
+    assert wifi.main(["--confirm-legacy-idle"]) == 1
     assert command.call_count == 1
     assert not Path(command.call_args[0][0][-1]).exists()
 
@@ -135,7 +136,7 @@ def test_no_credentials_or_device_in_error(inputs, monkeypatch, capsys):
     hidden = BEFORE.udid + TEAM + "fake@example.org"
     run = Mock(side_effect=RuntimeError(hidden))
     monkeypatch.setattr(wifi.subprocess, "run", run)
-    assert wifi.main([]) == 1
+    assert wifi.main(["--confirm-legacy-idle"]) == 1
     output = capsys.readouterr()
     assert all(v not in output.out + output.err for v in (BEFORE.udid, TEAM, "fake@example.org"))
     assert not run.call_args.kwargs["cwd"].exists()
@@ -185,3 +186,58 @@ def test_wifi_identity_and_multiple_device_guard(monkeypatch):
     apps[BUNDLE + "x"] = apps[BUNDLE]
     with pytest.raises(wifi.Stop, match="一份"):
         asyncio.run(wifi._read("192.168.1.2"))
+
+
+def test_legacy_requires_explicit_idle_confirmation(inputs, capsys):
+    get, _ = inputs
+    assert wifi.main(["--previews"]) == 1
+    get.assert_called_once_with(local_only=False, previews=True)
+    assert "--confirm-legacy-idle" in capsys.readouterr().err
+    wifi.subprocess.run.assert_not_called()
+
+
+CURRENT = wifi.Target(BEFORE.udid, BUNDLE, "0.2.16", "216")
+NEXT = wifi.Target(BEFORE.udid, BUNDLE, "0.2.17", "217")
+PERMIT = dict(version=CURRENT.version, build=CURRENT.build, issued=1000,
+              token="F32F3098-072B-4793-B612-3BDD4B436FBA")
+
+
+def test_pause_marker_validates_installed_version_and_leaves_installation_margin():
+    data = json.dumps(PERMIT).encode()
+    assert wifi._validate_permit(data, CURRENT, now=1600) == PERMIT["token"]
+    for change in ({"version": "0.2.15"}, {"build": "215"}, {"token": "bad"}, {"issued": 999},
+                   {"issued": 1601}, {"issued": True}, {"issued": "1500"}):
+        with pytest.raises(ValueError):
+            wifi._validate_permit(json.dumps(dict(PERMIT, **change)).encode(), CURRENT, now=1600)
+    with pytest.raises(ValueError):
+        wifi._validate_permit(data + b" " * 512, CURRENT, now=1600)
+
+
+@pytest.mark.parametrize("permits,runs", [
+    ([FileNotFoundError()], []),
+    (["first", ConnectionError()], ["sign"]),
+    (["first", "replaced"], ["sign"]),
+    (["first", "first"], ["sign", "device"]),
+])
+def test_pause_rechecked_before_install_and_legacy_flag_no_longer_works(tmp_path, monkeypatch, permits, runs):
+    ipa = package(tmp_path, exe=binary() + b"x265-params libx265 libx264",
+                  CFBundleShortVersionString=NEXT.version, CFBundleVersion=NEXT.build,
+                  UIBackgroundModes=["processing"], BGTaskSchedulerPermittedIdentifiers=["org.frameshrink.mobile.export"])
+    with ZipFile(ipa, "a") as z:
+        for item in ("FFmpeg-GPLv2.txt", "x265-COPYING.txt", "ENGINE-NOTICE.txt", "x264-COPYING.txt"):
+            z.writestr(wifi.APP + item, b"notice")
+    ipa = ipa.rename(tmp_path / wifi.ios_delivery._name(NEXT.version))
+    ipa.with_suffix(".ipa.sha256").write_text(f"{hashlib.sha256(ipa.read_bytes()).hexdigest()}  {ipa.name}\n")
+    monkeypatch.setattr(wifi.ios_delivery, "get_package", Mock(return_value=ipa))
+    monkeypatch.setattr(wifi, "_read", AsyncMock(side_effect=[CURRENT, CURRENT, NEXT]))
+    monkeypatch.setattr(wifi, "_permit", AsyncMock(side_effect=permits))
+    actions = []
+
+    def action(folder, name, *args):
+        actions.append(name)
+        if name == "sign":
+            sign_fixture(args[-1], props={"CFBundleVersion": NEXT.build, "CFBundleShortVersionString": NEXT.version})
+
+    monkeypatch.setattr(wifi, "_run", action)
+    assert wifi.main(["--confirm-legacy-idle"]) == (0 if "device" in runs else 1)
+    assert actions == runs

@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
 import ipaddress
+import json
 import logging
 import os
 from pathlib import Path
@@ -20,6 +21,8 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
+from uuid import UUID
 from zipfile import ZipFile
 
 if __package__ in (None, ""):
@@ -132,6 +135,54 @@ def _upgrade(old, info, allow_same):
     return Target(old.udid, old.bundle, info["version"], info["build"])
 
 
+def _validate_permit(data, target, *, now=None):
+    # Leave five minutes for the bounded Sidelight install and device discovery.
+    if not 0 < len(data) <= 512:
+        raise ValueError()
+    record = json.loads(data)
+    if (not isinstance(record, dict) or record.get("version") != target.version or record.get("build") != target.build
+            or type(record.get("issued")) is not int
+            or not 0 <= (int(time.time()) if now is None else now) - record["issued"] <= 600
+            or not isinstance(record.get("token"), str)
+            or str(UUID(record["token"])) != record["token"].lower()):
+        raise ValueError()
+    return record["token"]
+
+
+async def _permit(host, target):
+    from pymobiledevice3.lockdown import create_using_mobdev2
+    from pymobiledevice3.services.house_arrest import HouseArrestService
+
+    async with await create_using_mobdev2(hostname=host, udid=target.udid, timeout=5) as ld:
+        if not ld.paired or ld.udid != target.udid:
+            raise Stop("设备配对或身份核验失败。")
+        async with await HouseArrestService.create(ld, target.bundle) as files:
+            marker = "/Library/Application Support/FrameShrinkUpgrade.json"
+            attrs = await files.stat(marker)
+            if attrs["st_ifmt"] != "S_IFREG" or not 0 < attrs["st_size"] <= 512:
+                raise ValueError()
+            return _validate_permit(await files.get_file_contents(marker), target)
+
+
+def _ready(host, target, confirm_legacy_idle):
+    # Only versions without the in-app handshake allow manual confirmation.
+    if int(target.build) < 216 and ios_delivery._version(target.version) < (0, 2, 16):
+        if not confirm_legacy_idle:
+            raise Stop("旧版本无法报告空闲状态。请先保存成品、结束任务并暂停自动队列，"
+                       "确认后添加 --confirm-legacy-idle。")
+        return None
+
+    async def read():
+        return await asyncio.wait_for(_permit(host, target), timeout=20)
+
+    try:
+        return asyncio.run(read())
+    except Stop:
+        raise
+    except Exception:
+        raise Stop("未获得有效的升级许可。请在手机「版本更新」中暂停新任务，保持解锁并在 10 分钟内安装。") from None
+
+
 def _check_signed(path, target):
     # Apple checks the CMS signature during installation. Check the embedded
     # profile's target and validity here before handing the IPA to the device.
@@ -175,7 +226,11 @@ def _run(folder, *args):
 def main(argv=None):
     parser = argparse.ArgumentParser(description="帧度 · 通过已配对 Wi-Fi 覆盖安装 iOS 版")
     parser.add_argument("--host", help="指定设备的局域网 IP，多台设备时必填")
-    parser.add_argument("--local-only", action="store_true", help="只使用已验证的本地安装包")
+    channel = parser.add_mutually_exclusive_group()
+    channel.add_argument("--previews", action="store_true", help="同时检查预发布版，默认仅正式版")
+    channel.add_argument("--local-only", action="store_true", help="只使用已验证的本地安装包")
+    parser.add_argument("--confirm-legacy-idle", action="store_true",
+                        help="从 0.2.15 及更早版本升级时确认已结束处理并暂停自动队列")
     parser.add_argument("--allow-same-version", action="store_true", help="允许同版本重新签名覆盖")
     parser.add_argument("--check", action="store_true", help="检查 CLI、设备和安装包，不签名或安装")
     args = parser.parse_args(argv)
@@ -186,7 +241,7 @@ def main(argv=None):
         if args.host and not ipaddress.ip_address(args.host).is_private:
             raise Stop("请指定设备的局域网 IP。")
         _cli()
-        ipa = ios_delivery.get_package(local_only=args.local_only)
+        ipa = ios_delivery.get_package(local_only=args.local_only, previews=args.previews)
         info = ios_delivery.verify_ipa(ipa)
         with _workspace() as work:
             stage = "读取手机中已安装的帧度"
@@ -197,6 +252,8 @@ def main(argv=None):
             print(f"已核对设备和安装包。帧度 {before.version} → {after.version}（构建号 {after.build}）", flush=True)
             if args.check:
                 return 0
+            stage = "核对手机任务状态"
+            permit = _ready(args.host, before, args.confirm_legacy_idle)
             signed = work / "signed.ipa"
             stage = "个人签名"
             _run(work, "sign", "-p", prepared, "--apple-id", "-o", signed)
@@ -204,6 +261,8 @@ def main(argv=None):
             _check_signed(signed, after)
             if asyncio.run(_read(args.host, before.udid)) != before:
                 raise Stop("设备或应用状态已改变，已取消安装。")
+            if _ready(args.host, before, args.confirm_legacy_idle) != permit:
+                raise Stop("升级许可已改变，已取消安装。")
             stage = "安装和回读"
             _run(work, "device", "--udid", before.udid, "--install", signed)
             if asyncio.run(_read(args.host, before.udid)) != after:

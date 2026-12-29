@@ -44,12 +44,14 @@ def _fetch(url, limit):
     return data
 
 
-def _select(releases):
+def _select(releases, *, previews=False):
     # FrameShrink publishes numbered previews. /releases/latest excludes these.
     candidates = []
     for release in releases:
         tag = release["tag_name"]
-        if release["draft"] or not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag):
+        if release["draft"] or (not previews and release.get("prerelease") is not False):
+            continue
+        if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag):
             continue
         version = tag[1:]
         name = _name(version)
@@ -127,22 +129,27 @@ def _local():
     return None
 
 
-def get_package(*, local_only: bool = False) -> Path:
+def get_package(*, local_only: bool = False, previews: bool = False) -> Path:
     local = _local()
     if local_only:
         if not local:
             raise FileNotFoundError("没有校验通过的本地帧度 IPA。请先联网运行一次。")
         return local[1]
     try:
-        version, assets = _select(json.loads(_fetch(API, 4 * 1024 * 1024)))
+        version, assets = _select(json.loads(_fetch(API, 4 * 1024 * 1024)), previews=previews)
     except (URLError, TimeoutError, FileNotFoundError) as exc:
         if not local:
             raise
-        print(f"暂时无法获取发布信息，使用已验证的本地 {local[0]}。{exc}", file=sys.stderr)
+        if not previews:
+            raise FileNotFoundError("无法核实正式版。确认本地版本后可指定 --local-only 离线使用。") from exc
+        print(f"暂时无法获取发布信息，使用已验证的本地 {local[0]}。", file=sys.stderr)
         return local[1]
     name = _name(version)
     if local:
         if _version(local[0]) > _version(version):
+            if not previews:
+                raise ValueError(f"本地 {local[0]} 高于在线正式版 {version}，为防误用预发布版，已停止。"
+                                 "请核对版本后选择 --local-only 或 --previews。")
             return local[1]
         if local[0] == version:
             if assets[name]["digest"] != "sha256:" + local[2]:
