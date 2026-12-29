@@ -106,3 +106,14 @@ def test_pinned_source_rejects_modified_file(tmp_path):
     with pytest.raises(ValueError, match="SHA-256"):
         build_native_scan.fetch(target, "", build_native_scan.FFMPEG_SHA256, archive=offline)
     assert not target.exists()
+
+
+@pytest.mark.parametrize("name", ["gcc-libs", "gcc", "cc-libs", "libgcc"])
+def test_msys2_runtime_licenses_require_a_complete_pair(tmp_path, name):
+    folder = tmp_path / name
+    folder.mkdir()
+    (folder / "COPYING3").write_text("GPL")
+    with pytest.raises(FileNotFoundError):
+        build_native_scan.gcc_notices(tmp_path)
+    (folder / "COPYING.RUNTIME").write_text("exception")
+    assert build_native_scan.gcc_notices(tmp_path) == (name + "/COPYING3", name + "/COPYING.RUNTIME")

@@ -82,6 +82,16 @@ def fetch(target, url, digest, archive=None):
     target.write_bytes(data)
 
 
+def gcc_notices(notices):
+    # Older MSYS2 grouped runtime files under gcc-libs. Split runtime
+    # packages also ship the pair under gcc or the compiler runtime name.
+    for subdir in ("gcc-libs", "gcc", "cc-libs", "libgcc", "libstdc++"):
+        names = (subdir + "/COPYING3", subdir + "/COPYING.RUNTIME")
+        if all((notices / name).is_file() and (notices / name).stat().st_size for name in names):
+            return names
+    raise FileNotFoundError(f"Missing GCC GPL and runtime exception under {notices}")
+
+
 def _msys_tools(work, compiler_bin, env):
     usr = compiler_bin.parents[1] / "usr/bin"
     shell = usr / "bash.exe"
@@ -160,7 +170,7 @@ def _build_portable(work, stage, cxx=None, archive=None):
         notices = cc.parent.parent / "share/licenses"
         with (stage / "mingw-notices.txt").open("w", encoding="utf8") as parts:
             for name in ("winpthreads/COPYING", "crt/COPYING", "crt/COPYING.MinGW-w64.txt",
-                         "crt/COPYING.MinGW-w64-runtime.txt", "gcc-libs/COPYING3", "gcc-libs/COPYING.RUNTIME"):
+                         "crt/COPYING.MinGW-w64-runtime.txt", *gcc_notices(notices)):
                 parts.write(name + "\n" + (notices / name).read_text("utf8") + "\n")
     (stage / "NOTICE.txt").write_text(
         f"FrameShrink packet reader (MIT) uses shared, unmodified FFmpeg 8.1.3 (LGPL 2.1+).\n"
