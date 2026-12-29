@@ -125,6 +125,45 @@ def freeze(work, media, arch):
     return app
 
 
+def verify_upgrade(exe, work, env, previous):
+    """Check the released 0.2.15 desktop profile and watcher with a real export."""
+    from PySide6.QtCore import QSettings
+
+    suite = work / ("upgrade-" + exe.parent.name)
+    suite.mkdir()
+    settings = suite / "prefs"
+    env = dict(env, FRAMESHRINK_QA_HOME=str(settings), QT_QPA_PLATFORM="offscreen")
+    source = suite / "video.mkv"
+    run("ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=160x90:r=24:d=2",
+        "-f", "lavfi", "-i", "sine=sample_rate=48000:d=2", "-c:v", "libx264", "-c:a", "aac",
+        source, env=env)
+
+    def launch(label, *args):
+        folder = suite / label
+        folder.mkdir()
+        run(*args, "--bundle-self-test", source, cwd=folder, env=env, timeout=240)
+        output = folder / "test-output/bundle-check"
+        if len(list(output.rglob("*.report.json"))) != 1:
+            raise RuntimeError(f"Upgrade test export failed for {label}")
+        config, = settings.rglob("*.ini")
+        prefs = QSettings(str(config), QSettings.Format.IniFormat)
+        prefs.sync()
+        if prefs.value("output_dir") != str(output):
+            raise RuntimeError(f"Unexpected profile location for {label}")
+        return prefs
+
+    old = launch("previous", sys.executable, "-B", previous / "main.py")
+    preset = '{"enabled":false,"preset":{"resource_percent":37}}'
+    old.setValue("input_dir", str(source.parent))
+    old.setValue("watch_folder_v1", preset)
+    old.sync()
+    current = launch("current", exe)
+    if (old.fileName() != current.fileName() or current.value("watch_folder_v1") != preset
+            or current.value("input_dir") != str(source.parent)):
+        raise RuntimeError("Existing settings or watcher preset lost")
+    print("Verified prior desktop settings and watch preset after upgrade", flush=True)
+
+
 def exercise(exe, work):
     env = dict(os.environ, HOME=str(work / "home"), TMPDIR=str(work), TMP=str(work), TEMP=str(work),
                XDG_CONFIG_HOME=str(work / "config"), XDG_CACHE_HOME=str(work / "cache"),
@@ -133,6 +172,8 @@ def exercise(exe, work):
     (work / "home").mkdir(exist_ok=True)
     run(sys.executable, "-B", ROOT / "tools/verify_desktop_install.py",
         exe, "--without-system-ffmpeg", cwd=work, env=env, timeout=1100)
+    if previous := os.environ.get("FRAMESHRINK_PREVIOUS"):
+        verify_upgrade(exe, work, env, Path(previous).resolve(strict=True))
 
 
 def macos(work, app, arch):
@@ -189,6 +230,10 @@ def appimage(work, app):
     check.mkdir()
     run(image, "--appimage-extract", cwd=check, stdout=subprocess.DEVNULL)
     exercise(check / "squashfs-root/AppRun", work)
+    if os.environ.get("FRAMESHRINK_TEST_X11") == "1":
+        env = dict(os.environ, QT_QPA_PLATFORM="xcb", HOME=str(work / "home"))
+        run("xvfb-run", "-a", image, "--appimage-extract-and-run", "--verify-update",
+            cwd=check, env=env, timeout=120)
     return image
 
 

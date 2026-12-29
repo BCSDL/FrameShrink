@@ -31,6 +31,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - name: Prior desktop source for isolated upgrade test (0.2.15)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 1ce0c5d77cbe67e5765dff3b1304731a6f8937df
+          path: previous-app
+          persist-credentials: false
+          sparse-checkout: compressor
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: '3.12'
@@ -38,10 +45,13 @@ jobs:
         if: matrix.os == 'linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y flatpak squashfs-tools libgl1 libegl1 libxkbcommon0 libxkbcommon-x11-0 libxcb-cursor0 libopengl0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0
+          sudo apt-get install -y flatpak squashfs-tools libgl1 libegl1 libxkbcommon0 libxkbcommon-x11-0 libxcb-cursor0 libopengl0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-shape0 xvfb xauth
       - name: Prepare the desktop Python environment
         run: python -m pip install -r requirements.txt PySide6-Essentials==6.11.2 psutil==7.2.2 PyInstaller==6.22.3 Pillow==13.0.0
       - name: Build and exercise offline installers
+        env:
+          FRAMESHRINK_PREVIOUS: ${{ github.workspace }}/previous-app
+          FRAMESHRINK_TEST_X11: '1'
         run: python -B tools/build_unix_offline.py --arch ${{ matrix.arch }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
