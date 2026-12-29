@@ -42,7 +42,7 @@ def adb(*args):
     return run("adb", *args, timeout=240)
 
 
-def build_pair(work, gradle, offline, package):
+def build_pair(work, gradle, offline, package, upgrade=False):
     """Use the real release UI and R8, changing only IDs and test file plumbing."""
     project = stage_project(work, abis=("arm64-v8a",))
     test = work / "driver"
@@ -51,6 +51,13 @@ def build_pair(work, gradle, offline, package):
         text = (HERE / name).read_text(encoding="utf8").replace(APP, package)
         text = text.replace('APP+".MainActivity"', f'"{APP}.MainActivity"')
         (test / name).write_text(text, encoding="utf8")
+    if upgrade:
+        # Compile the real update checks into the temporary driver so the legacy
+        # app can validate its prospective replacement before the ADB upgrade.
+        src = project / "src/main/java/org/frameshrink/systemcodec"
+        for java in [src / "ReleaseApk.java", src / "PendingExport.java", HERE / "updates/UpdateTest.java"]:
+            content = java.read_text(encoding="utf8").replace(f"package {APP};", f"package {package}.bench;")
+            (test / java.name).write_text(content, encoding="utf8")
     # Keep fixture IPC private even when OEM power policy blocks cross-app
     # providers. Only this test build includes the provider in the tested APP.
     manifest = project / "src/main/AndroidManifest.xml"
@@ -67,6 +74,27 @@ def build_pair(work, gradle, offline, package):
     text = text.replace("minSdk 29", "minSdk 29\n        ndk { abiFilters 'arm64-v8a' }")
     settings.write_text(text, encoding="utf8")
     flags = ["--offline"] if offline else []
+    if upgrade:
+        # The public pre-updater development revision already supports MKV
+        # hardware resume. Use its real Java code, never the installed profile.
+        baseline = "841f4fc9c28d1932253166c4bce2421f8f9c612a"
+        files = ["VERSION", "src/main/AndroidManifest.xml"]
+        source = project / "src/main/java/org/frameshrink/systemcodec"
+        files += [p.relative_to(project).as_posix() for p in source.glob("*.java")]
+        original = {project / f: (project / f).read_bytes() for f in files}
+        for f in files:
+            if Path(f).name in {"ReleaseApk.java","UpdatePanel.java","UpdateFiles.java"}:
+                (project / f).unlink()
+                continue
+            data = subprocess.check_output(["git","show",baseline + ":mobile-local/android-native/" + f],cwd=HERE)
+            if f.endswith(".xml"):
+                data=data.replace(b"</application>",provider.encode()+b"</application>")
+            (project / f).write_bytes(data)
+        run(gradle, "--console=plain", *flags, "assembleLocal", cwd=project)
+        previous, = (project / "build/outputs/apk/local").glob("*.apk")
+        shutil.copyfile(previous,work / "previous.apk")
+        for file,data in original.items():
+            file.write_bytes(data)
     run(gradle, "--console=plain", *flags, "assembleLocal", cwd=project)
     apk, = (project / "build/outputs/apk/local").glob("*.apk")
     sdk = android_tools(project).parents[1]
@@ -79,9 +107,16 @@ def build_pair(work, gradle, offline, package):
 
 
 @contextmanager
-def installation(work, gradle, offline):
+def installation(work, gradle, offline, upgrade=False):
     package = APP + ".test" + secrets.token_hex(8)
-    apk, probe = build_pair(work, gradle, offline, package)
+    apk, probe = build_pair(work, gradle, offline, package, upgrade)
+    if upgrade:
+        shutil.copyfile(apk,work / "upgrade.apk")
+        apk = work / "previous.apk"
+        tool = android_tools(work / "mobile-local/android-native") / ("aapt.exe" if os.name=="nt" else "aapt")
+        info = run(tool,"dump","badging",apk)
+        if not info.startswith(f"package: name='{package}'") or "versionCode='2014'" not in info:
+            raise RuntimeError("Unexpected prior release identity")
     if adb("shell", "pm", "list", "packages", package).strip():
         raise RuntimeError("Temporary app already exists")
     owned = []
@@ -226,7 +261,7 @@ def trial(work, package, session, codec, channels, cap, policy, cpu, *, native_e
     return True
 
 
-def checkpoint_trial(work, package):
+def checkpoint_trial(work, package, upgrade=False):
     """Cancel after a verified hardware segment, relaunch and exercise a refused destination."""
     source = work / "resume-source.mkv"
     result = work / "resume-output.mkv"
@@ -238,12 +273,23 @@ def checkpoint_trial(work, package):
     if source.stat().st_size < limit:
         raise ValueError("Test clip too small")
     for phase in ("interrupt", "resume"):
+        if phase == "resume" and upgrade:
+            if not re.fullmatch(re.escape(APP) + r"[.]test[0-9a-f]{16}", package):
+                raise ValueError("Not a temporary upgrade test")
+            if "Success" not in adb("install","-t","-r",work/"upgrade.apk"):
+                raise RuntimeError("In-place update failed")
+            if "versionCode=2016 " not in adb("shell","dumpsys","package",package):
+                raise ValueError("Updated version mismatch")
+            print("In-place update 2014 -> 2016 accepted", flush=True)
         remote = f"/sdcard/Android/data/{package}/files/{phase}"
         adb("shell", "mkdir", "-p", remote)
         adb("push", source, remote + "/source.mkv")
+        if upgrade and phase == "interrupt":
+            adb("push", work / "upgrade.apk", remote + "/next.apk")
         reply = adb("shell", "am", "instrument", "-w", "-e", "session", phase, "-e", "ext", "mkv",
                     "-e", "cap", "23", "-e", "software", "0", "-e", "audio", "0",
-                    "-e", "checkpoint", phase, "-e", "noWake", "1", package + ".bench/.ExportBench")
+                    "-e", "checkpoint", phase, "-e", "noWake", "1",
+                    "-e","upgrade","1" if upgrade else "0",package + ".bench/.ExportBench")
         if "result=complete" not in reply:
             raise RuntimeError(reply[-800:])
         events = [json.loads(line) for line in adb("shell", "cat", remote + "/events.jsonl").splitlines()]
@@ -253,6 +299,8 @@ def checkpoint_trial(work, package):
             continue
         if not any(row["event"] == "saveDenied" for row in events):
             raise ValueError("Missing denied destination test")
+        if upgrade and not any(row["event"] == "upgrade" and row["preset"] for row in events):
+            raise ValueError("Missing updater or preset test")
         saved = next(row["ui"] for row in events if row["event"] == "saved")
         if "系统标记为硬件" not in saved:
             raise ValueError(saved)
@@ -276,8 +324,9 @@ def checkpoint_trial(work, package):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--gradle", default="gradle")
+    parser.add_argument("--gradle", default=shutil.which("gradle") or "gradle")
     parser.add_argument("--offline", action="store_true")
+    parser.add_argument("--upgrade", action="store_true",help="Test an in-place APK upgrade between checkpoint and resume")
     parser.add_argument("--checkpoint", action="store_true",
                         help="Test hardware MKV resume and pending export recovery in isolation")
     parser.add_argument("--native-engine", action="store_true",
@@ -285,15 +334,16 @@ def main():
     parser.add_argument("--hdr-only", action="store_true",
                         help="With --native-engine, run just the first CPU HDR10 fixture")
     opts = parser.parse_args()
+    if opts.upgrade: opts.checkpoint = True
     if opts.checkpoint and (opts.hdr_only or opts.native_engine):
         parser.error("--checkpoint runs separately from CPU engine tests")
     if opts.hdr_only and not opts.native_engine:
         parser.error("--hdr-only requires --native-engine")
     if "arm64-v8a" not in adb("shell", "getprop", "ro.product.cpu.abilist"):
         raise RuntimeError("Select one ARM64 device via ANDROID_SERIAL")
-    with package_work("android-mkv") as work, installation(work, opts.gradle, opts.offline) as app:
+    with package_work("android-mkv") as work, installation(work, opts.gradle, opts.offline,opts.upgrade) as app:
         if opts.checkpoint:
-            checkpoint_trial(work, app)
+            checkpoint_trial(work, app,opts.upgrade)
             return
         if opts.native_engine:
             trial(work, app, "hdrSoftware", "hdr", 8, "36", 0, 1, native_engine=True)

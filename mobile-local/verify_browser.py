@@ -39,8 +39,12 @@ def verify(browser, http, source, target, fixtures):
     page = context.new_page()
     page.goto(f"http://127.0.0.1:{http.server_port}/")
     page.wait_for_function("document.querySelector('#offline').textContent === '可离线使用'")
+    page.fill("#cap", "0.34")
+    page.locator("#cap").blur()
     page.reload()
     page.wait_for_function("!!navigator.serviceWorker.controller")
+    assert page.input_value("#cap") == "0.34"
+    assert page.locator("#source").input_value() == ""
     # Refuse every origin request; this also exercises WebKit ports where the
     # automation-layer offline switch interrupts navigation before SW dispatch.
     http.online = False

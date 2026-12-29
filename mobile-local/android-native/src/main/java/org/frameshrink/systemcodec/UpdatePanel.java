@@ -61,7 +61,7 @@ final class UpdatePanel {
         panel.addView(check);
         status = new TextView(app);
         panel.addView(status);
-        check.setOnClickListener(v -> request(false));
+        check.setOnClickListener(v -> request());
         preview.setOnCheckedChangeListener((v,on) -> {
             prefs.edit().putBoolean("preview",on).apply();
             status.setText("");
@@ -83,7 +83,7 @@ final class UpdatePanel {
         first = false;
         long now = System.currentTimeMillis();
         if (prefs.getBoolean("auto",false) && app.updateReady() && now - prefs.getLong("last",0L) >= DAY)
-            request(true);
+            request();
     }
 
     boolean waiting() { return waiting; }
@@ -95,7 +95,7 @@ final class UpdatePanel {
         check.setEnabled(idle && !inFlight);
     }
 
-    private void request(boolean automatic) {
+    private void request() {
         if (inFlight || !app.updateReady()) return;
         inFlight = true;
         status.setText("正在检查 GitHub 发布记录…");
@@ -194,7 +194,8 @@ final class UpdatePanel {
                         Uri uri = UpdateFiles.getUriForFile(app,app.getPackageName()+".updates",verified);
                         Intent install = new Intent(Intent.ACTION_VIEW)
                                 .setDataAndType(uri,"application/vnd.android.package-archive")
-                                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                .putExtra(Intent.EXTRA_RETURN_RESULT, true);
                         android.content.pm.ResolveInfo match = app.getPackageManager().resolveActivity(install,
                                 android.content.pm.PackageManager.MATCH_DEFAULT_ONLY | android.content.pm.PackageManager.MATCH_SYSTEM_ONLY);
                         if (match == null || match.activityInfo == null ||

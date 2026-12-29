@@ -154,7 +154,7 @@ struct Editor {
         if (this.message) { Text(this.message).fontSize(13).layoutWeight(1).margin({left: 8}) }
       }.width('100%').padding(6)
       Web({src: 'about:blank', controller: this.controller})
-        .javaScriptAccess(true).fileAccess(false)
+        .javaScriptAccess(true).domStorageAccess(true).fileAccess(false)
         .javaScriptProxy({object: this.bridge, name: 'FrameShrinkFiles', methodList: ['chooseOutput', 'acceptChunk'], controller: this.controller})
         .onControllerAttached(() => { this.attach(); })
         .onShowFileSelector((event) => {

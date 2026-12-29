@@ -1,4 +1,5 @@
-import { common } from '@kit.AbilityKit';
+import { common, bundleManager } from '@kit.AbilityKit';
+import { preferences } from '@kit.ArkData';
 import { fileIo as fs, picker } from '@kit.CoreFileKit';
 import { media } from '@kit.MediaKit';
 import { report } from 'libfscodecs.so';
@@ -21,6 +22,12 @@ struct Index {
   @State busy: boolean = false;
   @State allowConversion: boolean = false;
   @State cpuOnly: boolean = false;
+  @State previews: boolean = false;
+  @State installed: string = '';
+  @State choosing: boolean = false;
+  @State opening: boolean = false;
+  @State updateMessage: string = '';
+  private settings?: preferences.Preferences;
   @State codecReport: string = '';
   @State percent: number = 0;
   private running?: media.AVTranscoder;
@@ -30,6 +37,49 @@ struct Index {
   private context(): common.UIAbilityContext {
     return this.getUIContext().getHostContext() as common.UIAbilityContext;
   }
+  aboutToAppear(): void {
+    try {
+      this.installed = bundleManager.getBundleInfoForSelfSync(bundleManager.BundleFlag.GET_BUNDLE_INFO_DEFAULT).versionName;
+      const p = preferences.getPreferencesSync(this.context(), { name: 'FrameShrink' });
+      this.settings = p;
+      const cap = p.getSync('capMiB', '8');
+      if (typeof cap === 'string' && Number.isSafeInteger(Math.floor(Number(cap) * 1048576)) &&
+          Math.floor(Number(cap) * 1048576) > 0) { this.capText = cap; }
+      this.cpuOnly = p.getSync('cpuOnly', false) === true;
+      this.allowConversion = p.getSync('allowConversion', false) === true;
+      this.previews = p.getSync('previews', false) === true;
+    } catch { this.updateMessage = '无法读取偏好设置，暂用默认值'; }
+  }
+
+  private async remember(): Promise<boolean> {
+    try {
+      const p = this.settings;
+      if (!p) { throw new Error(); }
+      const bytes = Math.floor(Number(this.capText) * 1048576);
+      if (Number.isSafeInteger(bytes) && bytes > 0) { p.putSync('capMiB', this.capText); }
+      p.putSync('cpuOnly', this.cpuOnly);
+      p.putSync('allowConversion', this.allowConversion);
+      p.putSync('previews', this.previews);
+      await p.flush();
+      return true;
+    } catch {
+      this.updateMessage = '保存偏好设置失败，请检查本机存储空间';
+      return false;
+    }
+  }
+
+  private async updates(): Promise<void> {
+    if (this.busy || this.opening || this.choosing) { return; }
+    this.opening = true;
+    const url = 'https://github.com/BCSDL/FrameShrink/releases' + (this.previews ? '' : '/latest');
+    try {
+      if (!(await this.remember()) || this.busy || this.choosing) { return; }
+      this.updateMessage = '';
+      await this.context().openLink(url, { appLinkingOnly: false });
+    } catch { this.updateMessage = '无法打开浏览器，请访问 ' + url; }
+    finally { this.opening = false; }
+  }
+
   private showCodecs(): void {
     if (this.codecReport) { this.codecReport = ''; return; }
     if (!canIUse('SystemCapability.Multimedia.Media.CodecBase')) {
@@ -48,6 +98,8 @@ struct Index {
     this.getUIContext().getRouter().pushUrl({url: 'pages/Editor', params: {cap: cap}});
   }
   private async choose(): Promise<void> {
+    if (this.opening || this.choosing || this.busy) { return; }
+    this.choosing = true;
     try {
       const docs = new picker.DocumentViewPicker(this.context());
       const paths = await docs.select({maxSelectNumber:1, fileSuffixFilters:['MP4 视频|.mp4']});
@@ -57,6 +109,7 @@ struct Index {
         this.message = '所选视频只在本机处理';
       }
     } catch (e) { this.message = '未选取文件'; }
+    finally { this.choosing = false; }
   }
   private async encode(input: fs.File, path: string, videoRate: number, audioRate: number): Promise<void> {
     const output = fs.openSync(path, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
@@ -95,6 +148,7 @@ struct Index {
   aboutToDisappear(): void { if (this.busy) { this.cancelJob(); } }
 
   private async run(): Promise<void> {
+    if (this.opening || this.choosing || this.busy) { return; }
     const cap = Math.floor(Number(this.capText) * 1048576);
     if (!(cap > 0 && Number.isSafeInteger(cap))) { this.message = '请输入有效的 MiB 大小'; return; }
     this.busy = true;
@@ -170,34 +224,35 @@ struct Index {
   build() {
     Scroll() {
       Column({space:16}) {
-        Text('帧度 · 本机导出').fontSize(28).fontWeight(FontWeight.Bold)
-        Button('打开本地编辑器 · 变速、旋转与拆分').enabled(!this.busy).onClick(() => {
+        Text('帧度 · 本机导出 ' + this.installed).fontSize(28).fontWeight(FontWeight.Bold)
+        Button('打开本地编辑器 · 变速、旋转与拆分').enabled(!this.busy && !this.opening && !this.choosing).onClick(() => {
           this.getUIContext().getRouter().pushUrl({url: 'pages/Editor'});
         })
         Row({space:8}) {
-          Checkbox().select(this.cpuOnly).enabled(!this.busy).onChange((yes:boolean) => {
+          Checkbox().select(this.cpuOnly).enabled(!this.busy && !this.opening && !this.choosing).onChange((yes:boolean) => {
             this.cpuOnly = yes;
+            this.remember();
             this.message = yes ? '请进入本地编辑器选择短片' : (this.source ? '所选视频只在本机处理' : '请选择本机视频');
           })
           Text('仅 CPU · 软件解码和编码').layoutWeight(1)
         }
         if (!this.cpuOnly) {
-          Button('选择 MP4 原片').enabled(!this.busy).onClick(() => { this.choose(); })
+          Button('选择 MP4 原片').enabled(!this.busy && !this.opening && !this.choosing).onClick(() => { this.choose(); })
           Text(this.label).fontSize(15)
         }
         Text('最终大小上限（MiB）')
-        TextInput({text:this.capText}).type(InputType.NUMBER_DECIMAL).enabled(!this.busy)
-          .onChange((s:string) => { this.capText = s; })
+        TextInput({text:this.capText}).type(InputType.NUMBER_DECIMAL).enabled(!this.busy && !this.opening && !this.choosing)
+          .onChange((s:string) => { this.capText = s; this.remember(); })
         if (this.cpuOnly) {
           Text('系统转码器无法指定仅 CPU。将使用内置离线编辑器并带入上限，请在编辑器里选片。支持 96 MiB、10 分钟、1080p 以内的 H.264 8 位 SDR 短片。').fontSize(14)
-          Button('进入 CPU 编辑器选片').onClick(() => { this.openCpuEditor(); })
+          Button('进入 CPU 编辑器选片').enabled(!this.opening && !this.choosing && !this.busy).onClick(() => { this.openCpuEditor(); })
         } else {
           Row({space:8}) {
-            Checkbox().select(this.allowConversion).enabled(!this.busy).onChange((yes:boolean) => { this.allowConversion = yes; })
+            Checkbox().select(this.allowConversion).enabled(!this.busy && !this.opening && !this.choosing).onChange((yes:boolean) => { this.allowConversion = yes; this.remember(); })
             Text('允许系统兼容导出（H.264／AAC）').layoutWeight(1)
           }
           Text('原片已达标时逐字节复制。兼容导出由系统选择编解码器，会重新编码画面和声音，HDR、色彩标签及其他元数据可能变化。需要保留这些属性时请用桌面版。').fontSize(14)
-          Button('开始处理').enabled(!this.busy && this.source.length > 0).onClick(() => { this.run(); })
+          Button('开始处理').enabled(!this.busy && !this.opening && !this.choosing && this.source.length > 0).onClick(() => { this.run(); })
         }
         if (this.busy) {
           Progress({value:this.percent,total:100,type:ProgressType.Linear}).width('100%')
@@ -210,6 +265,18 @@ struct Index {
           Text(this.codecReport).fontSize(14).lineHeight(24).width('100%')
           Text('此表显示系统报告的可用实现。实际使用的编码器、色深和声道支持取决于导出方式和原片。').fontSize(13)
         }
+        Divider()
+        Row({space:8}) {
+          Checkbox().select(this.previews).enabled(!this.busy && !this.opening && !this.choosing)
+            .onChange((yes:boolean) => { this.previews = yes; this.remember(); })
+          Text('包括预发布版').layoutWeight(1)
+        }
+        Button(this.previews ? '查看全部发布版本' : '查看最新正式版')
+          .enabled(!this.busy && !this.opening && !this.choosing).onClick(() => { this.updates(); })
+        Text(this.busy ? '处理和保存完成后可查看更新' :
+          '仅打开 GitHub 发布页，不会自动安装。鸿蒙 HAP 需由原签名方签名并覆盖安装，请勿卸载旧版。')
+          .fontSize(13)
+        if (this.updateMessage) { Text(this.updateMessage).fontSize(13).copyOption(CopyOptions.LocalDevice) }
       }.width('100%').padding(24)
     }.width('100%').height('100%')
   }

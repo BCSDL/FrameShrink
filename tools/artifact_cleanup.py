@@ -191,7 +191,7 @@ def _managed_path(relative: str, version: str) -> Path:
     if parent == version:
         valid = rel.name in ("FrameShrink", "FrameShrink-LAN.exe")
     elif parent == f"{version}/HarmonyOS":
-        valid = rel.name == "FrameShrink-HarmonyOS-unsigned.hap"
+        valid = rel.name in ("FrameShrink-HarmonyOS-unsigned.hap", "FrameShrink-HarmonyOS-unsigned.hap.sha256")
     elif parent == f"{version}/iOS":
         ipa = f"FrameShrink-{version}-iOS-unsigned.ipa"
         valid = rel.name in (ipa, ipa + ".sha256")

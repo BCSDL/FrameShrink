@@ -531,6 +531,7 @@ public final class MainActivity extends Activity {
     }
     boolean updateReady() {
         return foreground && !busy && job==null && automatic==null && !selectingDestination &&
+                (pending!=null || (verified==null && verifiedParts==null)) &&
                 !ExportService.processing() && (updates==null || !updates.waiting()) && !isFinishing() && !isDestroyed();
     }
     boolean watchReady() { return foreground && (updates==null || !updates.waiting()) && !busy && !selectingDestination && automatic == null && verified == null && verifiedParts == null && !isDestroyed(); }

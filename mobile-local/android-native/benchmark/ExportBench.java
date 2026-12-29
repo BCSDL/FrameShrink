@@ -264,11 +264,34 @@ public final class ExportBench extends Instrumentation {
         waitForIdleSync();
         File root=new File(getTargetContext().getNoBackupFilesDir(),"checkpoints");
         File pending=new File(getTargetContext().getNoBackupFilesDir(),"deliveries");
+        boolean upgrade="1".equals(args.getString("upgrade"));
+        android.content.SharedPreferences rule=getTargetContext().getSharedPreferences("watch-rule",0);
+        String preset="{\"op\":0,\"limit\":\"23\",\"audio\":0,\"resumeCpu\":true}";
+        if(upgrade){
+            // This private driver class is supplied only by verify_mkv.py --upgrade.
+            try {
+                Class.forName(APP+".bench.UpdateTest").getDeclaredMethod("verify", Context.class, File.class, boolean.class)
+                        .invoke(null,getTargetContext(),new File(getTargetContext().getExternalFilesDir(null),
+                                "interrupt/next.apk"),mode.equals("resume"));
+            } catch(java.lang.reflect.InvocationTargetException e){
+                throw new IOException("Updater: "+e.getCause());
+            }
+        }
+        if(upgrade && mode.equals("interrupt") && !rule.edit().putString("preset",preset).commit())
+            throw new IOException("Could not write isolated preset");
+        if(upgrade && mode.equals("resume")){
+            if(!preset.equals(rule.getString("preset","")) ||
+                    !getTargetContext().getSharedPreferences("energy",0).getBoolean("resumeCpu",false))
+                throw new IOException("Prior preset or resume preference was lost");
+            event("upgrade",battery().put("preset",true));
+        }
         File existing=receipt(root);
         if(mode.equals("resume")&&existing==null)throw new IOException("Missing checkpoint");
         runOnMainSync(()->{
             find(CheckBox.class,"长 MKV 压缩分段续作").setChecked(true);
             if(!find(Button.class,"开始兼容导出").performClick())throw new IllegalStateException("Cannot start");
+            if(upgrade && mode.equals("resume") && described(Button.class,"应用更新").isEnabled())
+                throw new IllegalStateException("Update allowed while working");
         });
         long deadline=now()+160000;
         String last="";

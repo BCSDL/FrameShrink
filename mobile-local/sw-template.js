@@ -24,7 +24,7 @@ self.addEventListener("install", event => {
       }
       if (!installed) throw new Error("编辑引擎下载或校验失败");
     }
-    await self.skipWaiting();
+    // Wait for all tabs using the previous engine to close before switching.
   })());
 });
 self.addEventListener("activate", event => {

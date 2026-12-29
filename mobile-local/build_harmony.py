@@ -1,5 +1,6 @@
 """Build the native HarmonyOS candidate with DevEco in an ASCII-named staging tree."""
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -15,12 +16,18 @@ from artifact_cleanup import publish_files, publish_lock
 
 def hap_version(path):
     with ZipFile(path) as archive:
-        app = json.loads(archive.read("module.json"))["app"]
+        metadata = json.loads(archive.read("module.json"))
+        app = metadata["app"]
         version = app["versionName"]
         required = {"ets/modules.abc", "resources/rawfile/editor/index.html",
                     "resources/rawfile/editor/vendor/ffmpeg-core.wasm"}
         if tuple(map(int, version.split("."))) >= (0, 2, 11):
             required.update({"libs/arm64-v8a/libfscodecs.so", "libs/x86_64/libfscodecs.so"})
+        if tuple(map(int, version.split("."))) >= (0, 2, 16):
+            required.add("resources/rawfile/LICENSE.txt")
+            if (not app.get("versionCode", 0) >= 216 or metadata["module"].get("requestPermissions")
+                    or app.get("debug", False) or any(not archive.getinfo(name).file_size for name in required)):
+                raise ValueError("Unexpected HarmonyOS build mode, permissions or empty payload.")
         if (app["bundleName"] != "org.frameshrink.mobile" or not re.fullmatch(r"\d+\.\d+\.\d+", version)
                 or not required.issubset(archive.namelist()) or archive.testzip() is not None):
             raise ValueError("Failed to validate the FrameShrink HAP.")
@@ -33,8 +40,12 @@ def publish_hap(result, work):
     alias = dist / "mobile/FrameShrink-HarmonyOS-unsigned.hap"
     staged = work / alias.name
     result.replace(staged)
-    published, = publish_files([staged], dist / version / "HarmonyOS",
-                               family="harmony-unsigned", version=version)
+    with staged.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    checksum = staged.with_suffix(".hap.sha256")
+    checksum.write_bytes(f"{digest}  {staged.name}\n".encode("ascii"))
+    published, _ = publish_files([staged, checksum], dist / version / "HarmonyOS",
+                                 family="harmony-unsigned", version=version)
     # Keep the original download path usable without storing another large copy.
     with publish_lock():
         if alias.parent.resolve() != alias.parent or alias.is_symlink():
@@ -61,6 +72,9 @@ args = parser.parse_args()
 studio = Path(args.studio).resolve()
 env = {**os.environ, "DEVECO_STUDIO_HOME": str(studio), "DEVECO_SDK_HOME": str(studio / "sdk"),
        "NODE_HOME": str(studio / "tools/node"), "JAVA_HOME": str(studio / "jbr")}
+# hvigor's HAP packager invokes the bare java executable. Limit the SDK
+# path to these build subprocesses so the rest of the machine is unaffected.
+env["PATH"] = str(studio / "jbr/bin") + os.pathsep + os.environ.get("PATH", "")
 hvigor = studio / ("tools/hvigor/bin/hvigorw.bat" if os.name == "nt" else "tools/hvigor/bin/hvigorw")
 ohpm = studio / ("tools/ohpm/bin/ohpm.bat" if os.name == "nt" else "tools/ohpm/bin/ohpm")
 if not hvigor.is_file() or not ohpm.is_file():
@@ -76,6 +90,11 @@ with package_work("harmony", args.temp) as work:
     print("SDK", json.loads((studio / "sdk/default/sdk-pkg.json").read_text(encoding="utf-8"))["data"]["displayName"], flush=True)
     # Resolve the native module's local ArkTS declarations only in staging.
     subprocess.run([str(ohpm), "install"], cwd=project, env=env, check=True)
-    subprocess.run([str(hvigor), "assembleHap", "--mode", "module", "-p", "product=default", "-p", "buildMode=debug", "--no-daemon"], cwd=project, env=env, check=True)
+    subprocess.run([str(hvigor), "assembleHap", "--mode", "module", "-p", "product=default", "-p", "buildMode=release", "--no-daemon"], cwd=project, env=env, check=True)
     result, = (project / "entry/build").rglob("*-unsigned.hap")
+    expected = json.loads((project / "AppScope/app.json5").read_text(encoding="utf-8"))["app"]
+    with ZipFile(result) as package:
+        actual = json.loads(package.read("module.json"))["app"]
+    if any(actual.get(key) != expected[key] for key in ("versionCode", "versionName", "bundleName")):
+        raise ValueError("The HAP and AppScope metadata differ.")
     print(publish_hap(result, work))

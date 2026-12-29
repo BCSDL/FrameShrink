@@ -2,6 +2,25 @@ import {FFmpeg} from "./vendor/index.js";
 import {editClip} from "./edit.js";
 
 const el = id => document.getElementById(id);
+// Remember edit controls only. A file or conversion grant never survives a reload.
+const preferenceKey = "frameshrink.editor.v1";
+const fields = ["mode","cap","speed","fps","angle","mirror","method","partMiB","partSec"];
+try {
+  const values = JSON.parse(localStorage.getItem(preferenceKey) || "{}");
+  for (const id of fields) {
+    const field = el(id), value = values[id];
+    if (typeof value !== "string" || value.length > 64) continue;
+    if (field.options && !Array.from(field.options).some(o => o.value === value)) continue;
+    const before = field.value;
+    field.value = value;
+    if (!field.validity.valid) field.value = before;
+  }
+} catch {}
+el("form").addEventListener("change", () => {
+  try {
+    localStorage.setItem(preferenceKey, JSON.stringify(Object.fromEntries(fields.map(k => [k, el(k).value]))));
+  } catch {}
+});
 const requestedCap = Number(new URLSearchParams(location.hash.slice(1)).get("cap"));
 if (requestedCap >= .001 && requestedCap <= 96) el("cap").value = String(requestedCap);
 // A WebCodecs preference is advisory. The WASM engine never claims it used a
@@ -119,7 +138,16 @@ window.frameShrinkExportChunk = async (offset, count) => {
 };
 window.frameShrinkExportStatus = message => { el("status").textContent = message; };
 if ("serviceWorker" in navigator && !window.FrameShrinkFiles && window.isSecureContext) {
-  navigator.serviceWorker.register("./sw.js").then(() => navigator.serviceWorker.ready).then(() => {
-    el("offline").textContent = "可离线使用";
+  navigator.serviceWorker.register("./sw.js").then(async registration => {
+    const label = () => {
+      el("offline").textContent = registration.waiting
+        ? "新版已就绪，请在任务完成并保存成品后关闭所有帧度页面，再重新打开"
+        : "可离线使用";
+    };
+    const observe = () => registration.installing?.addEventListener("statechange", label);
+    registration.addEventListener("updatefound", observe);
+    observe();
+    await navigator.serviceWorker.ready;
+    label();
   }).catch(() => { el("offline").textContent = "离线缓存不可用"; });
 }
