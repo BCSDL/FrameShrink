@@ -26,11 +26,13 @@ static int cancel_at(void *p, int progress) {
 }
 
 int main(int argc, char **argv) {
-    if (argc != 6) return 2;
+    if (argc != 6 && argc != 7) return 2;
     char err[1024] = {0};
     int stop = atoi(argv[5]);
-    int n = fs_split(argv[1], argv[2], atoll(argv[3]), atoll(argv[4]),
-                     cancel_at, &stop, err, sizeof(err));
+    int n = argc == 7
+        ? fs_split_resume(argv[1], argv[2], argv[6], atoll(argv[3]), atoll(argv[4]),
+                          cancel_at, &stop, err, sizeof(err))
+        : fs_split(argv[1], argv[2], atoll(argv[3]), atoll(argv[4]), cancel_at, &stop, err, sizeof(err));
     if (n < 1) { fprintf(stderr, "%s\n", err); return 1; }
     printf("%d\n", n);
     return 0;
@@ -93,14 +95,15 @@ def main():
         else:
             sample = make_sample(work)
 
-        def check(label, cap, micros, *, stop=101, existing=False, reject=False):
+        def check(label, cap, micros, *, stop=101, existing=False, reject=False, checkpoint=None):
             out = work / label
             out.mkdir()
             before = {"part-00002.mkv": b"previous"} if existing else {}
             for name, data in before.items():
                 (out / name).write_bytes(data)
             started = time.monotonic()
-            proc = subprocess.run([binary, sample.name, label, str(cap), str(micros), str(stop)],
+            proc = subprocess.run([binary, sample.name, label, str(cap), str(micros), str(stop),
+                                   *([checkpoint.name] if checkpoint else [])],
                                   capture_output=True, cwd=work, env=env, timeout=1200)
             elapsed = round(time.monotonic() - started, 3)
             if reject:
@@ -126,6 +129,23 @@ def main():
             check("too-small", 0, 400_000, reject=True)
             check("cancel", 30_000_000, 0, stop=45, reject=True)
             check("collision", 30_000_000, 0, existing=True, reject=True)
+            state = work / "checkpoint"
+            state.mkdir()
+            check("interrupted", 0, 2_100_000, checkpoint=state, stop=55, reject=True)
+            before = {p: (p.stat().st_ino, p.stat().st_mtime_ns) for p in state.glob("*.ready")}
+            if not before or list(state.glob("*.work")):
+                raise RuntimeError("No cleanly closed range survived cancellation")
+            check("resumed", 0, 2_100_000, checkpoint=state)
+            for path, stamp in before.items():
+                if stamp != (path.stat().st_ino, path.stat().st_mtime_ns):
+                    raise RuntimeError("Resumed job rewrote a finished range")
+            check("limit", 0, 2_000_000, checkpoint=state)
+            if not list(state.glob("*.divide")):
+                raise RuntimeError("Fixture did not trigger a refinement")
+            stamps = {p: (p.stat().st_ino, p.stat().st_mtime_ns) for p in state.glob("*.ready")}
+            check("repeat", 0, 2_000_000, checkpoint=state)
+            if stamps != {p: (p.stat().st_ino, p.stat().st_mtime_ns) for p in state.glob("*.ready")}:
+                raise RuntimeError("Repeating a refined job must reuse all valid files")
 
 
 if __name__ == "__main__":

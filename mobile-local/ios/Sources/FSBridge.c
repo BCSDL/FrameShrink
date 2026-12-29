@@ -7,6 +7,12 @@
 #define _FILE_OFFSET_BITS 64
 #define _POSIX_C_SOURCE 200809L
 #endif
+/* The Windows test host uses MinGW. This pure-C boundary has no C++
+ * destructors or exception handlers to unwind. Avoid SEH frame recovery on
+ * optimized MinGW x64 builds when rejecting an invalid file. */
+#if defined(__MINGW64__) && defined(__x86_64__) && !defined(__USE_MINGW_SETJMP_NON_SEH)
+#define __USE_MINGW_SETJMP_NON_SEH 1
+#endif
 #include "FSBridge.h"
 #include <stdio.h>
 #include <stdlib.h>

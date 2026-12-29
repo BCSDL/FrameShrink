@@ -170,6 +170,7 @@ def test_reject_unsupported_and_truncated_files(tmp_path, monkeypatch, bridge):
     original = Path("input.mkv").read_bytes()
     for sample in (original, original[:3], original[:-10]):
         Path("input.mkv").write_bytes(sample)
-        bridge("extract", reject=True)
+        for _ in range(4 if os.name == "nt" else 1):
+            bridge("extract", reject=True)
         assert Path("input.mkv").read_bytes() == sample
         assert not Path("video.mp4").exists() and not Path("info.txt").exists()
