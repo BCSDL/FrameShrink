@@ -30,7 +30,10 @@ final class DeviceCodecs {
         {"AV1","video/av01"},{"VP9","video/x-vnd.on2.vp9"},{"VP8","video/x-vnd.on2.vp8"},
         {"杜比视界","video/dolby-vision"},{"AAC",AAC},{"MP3","audio/mpeg"},{"ALAC","audio/alac"},
         {"FLAC","audio/flac"},{"Opus","audio/opus"},{"Vorbis","audio/vorbis"},
-        {"AC-3","audio/ac3"},{"E-AC-3","audio/eac3"},{"DTS","audio/vnd.dts"},{"TrueHD","audio/true-hd"}
+        {"AC-3","audio/ac3"},{"E-AC-3","audio/eac3"},{"E-AC-3 JOC","audio/eac3-joc"},
+        {"DTS","audio/vnd.dts"},{"DTS-HD","audio/vnd.dts.hd"},{"TrueHD","audio/true-hd"},
+        {"AMR-NB","audio/3gpp"},{"AMR-WB","audio/amr-wb"},{"AC-4","audio/ac4"},
+        {"MPEG-2","video/mpeg2"},{"MPEG-4 Part 2","video/mp4v-es"},{"H.263","video/3gpp"}
     };
     private static MediaCodecInfo[] devices() {
         return new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos();

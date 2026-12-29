@@ -9,6 +9,9 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.function.BooleanSupplier;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
 
 /** Software audio is opt-in. The bitrate ladder never downmixes or resamples. */
 final class NativeAudio {
@@ -50,6 +53,25 @@ final class NativeAudio {
                 source.optInt("channels")!=result.optInt("channels") ||
                 (!layout.isEmpty() && !layout.equals("unknown") && !layout.equals(result.optString("channel_layout"))))
             throw new IOException("音轨编码、采样率或声道布局与预期不符。");
+    }
+
+    static void retime(NativeEngine engine,File source,int count,Mp4Edit.Rate speed,boolean pitch,
+                       List<File> outputs,BooleanSupplier stop)throws IOException{
+        NativeEngine.load();
+        List<String> args=new ArrayList<>(Arrays.asList("-hide_banner","-nostdin","-v","error","-xerror","-n",
+                "-protocol_whitelist","file","-f","mov","-i",source.getPath()));
+        List<JSONObject> streams=new ArrayList<>();
+        for(int i=0;i<count;i++){
+            if(stop.getAsBoolean())throw new IOException("已取消。");
+            JSONObject stream=track(source,"mov",i);
+            streams.add(stream);
+            if(!"aac".equals(stream.optString("codec_name")))throw new IOException("此变速路径需要 AAC 音轨。");
+            File out=File.createTempFile("retime-",".m4a",source.getParentFile());
+            outputs.add(out);Files.delete(out.toPath());
+            AudioTempo.append(args,out,i,stream.optInt("sample_rate"),stream.optInt("channels"),speed,pitch);
+        }
+        engine.execute(source.getParentFile(),args.toArray(new String[0]),stop,n->{});
+        for(int i=0;i<count;i++)verify(streams.get(i),track(outputs.get(i),"mov",0),"aac");
     }
 
     // Second output uses the same decoder. Count actual unpadded samples and

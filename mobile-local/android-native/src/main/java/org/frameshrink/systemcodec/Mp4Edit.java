@@ -591,19 +591,19 @@ final class Mp4Edit {
         if (idx != total)
             throw bad("字幕索引未覆盖全部样本。");
     }
-    boolean prepare(Rate speed, BooleanSupplier stopped) throws IOException {
+    boolean prepare(Rate speed, BooleanSupplier stopped,boolean nativeAudio) throws IOException {
         if (speed.identity())
             return false;
         if (openEndedMdat)
             throw bad("暂不支持延伸至文件末尾且无长度字段的 mdat。");
-        if (audio.size() > 1)
-            throw bad("系统版变速支持一条 AAC；多音轨请使用离线编辑器。");
+        if (audio.size() > (nativeAudio?32:1))
+            throw bad("系统变速支持单条 AAC。64 位设备可勾选 CPU 软解软编处理最多 32 条 AAC。");
         for (Box tr : tracks) {
             checkPlainTrack(tr);
             checkSubtitleSamples(tr, stopped);
         }
-        if (!audio.isEmpty()) {
-            Box ed = audio.get(0).one("edts");
+        for(Box track:audio) {
+            Box ed = track.one("edts");
             if (ed != null) {
                 Box el = ed.need("elst");
                 int stride = version(el) == 1 ? 20 : 12, n = rows(el, stride);
@@ -827,26 +827,30 @@ final class Mp4Edit {
         } else
             replaceChild(ed, newEl);
     }
-    void retime(Rate rate, File newAudio, BooleanSupplier stopped) throws IOException {
+    void retime(Rate rate, List<File> newAudio, BooleanSupplier stopped) throws IOException {
         if (rate.identity())
             return;
         Box movie = moov.need("mvhd");
         Timebase mv = new Timebase(clock(movie), rate);
         put32(movie.data, clockOffset(movie), mv.scale);
         setTicks(movie, clockOffset(movie) + 4, Math.multiplyExact(ticks(movie, clockOffset(movie) + 4), mv.mult));
-        Box generated = newAudio == null ? null : childAudio(newAudio);
-        long[] range = newAudio == null ? null : audioData(newAudio);
-        long originalSize = file.length(), origin = Math.addExact(originalSize, 16);
+        if(newAudio.size()!=audio.size())throw bad("变速音轨数量不符。");
+        List<long[]> ranges=new ArrayList<>();
+        long originalSize=file.length(),origin=originalSize;
         for (Box tr : tracks) {
             stop(stopped);
             Box tk = tr.need("tkhd");
             long duration = Math.multiplyExact(ticks(tk, tkDuration(tk)), mv.mult);
             setTicks(tk, tkDuration(tk), duration);
             if (audio.contains(tr)) {
-                if (generated == null)
-                    throw bad("缺少变速音轨。");
+                File source=newAudio.get(ranges.size());
+                Box generated=childAudio(source);
+                long[] range=audioData(source);
+                ranges.add(range);
+                origin=Math.addExact(origin,16);
                 editList(tr, mv.mult, 1);
                 replaceAudio(tr, generated, origin, range, mv.scale, duration);
+                origin=Math.addExact(origin,range[1]);
                 continue;
             }
             Box md = tr.need("mdia").need("mdhd");
@@ -884,11 +888,12 @@ final class Mp4Edit {
             out.seek(moovOffset + 4);
             out.writeBytes("free");
             out.seek(originalSize);
-            if (newAudio != null) {
+            for(int i=0;i<ranges.size();i++){
+                long[] range=ranges.get(i);
                 out.writeInt(1);
                 out.writeBytes("mdat");
                 out.writeLong(Math.addExact(16, range[1]));
-                try (RandomAccessFile in = new RandomAccessFile(newAudio, "r")) {
+                try (RandomAccessFile in = new RandomAccessFile(newAudio.get(i), "r")) {
                     in.seek(range[0]);
                     byte[] buf = new byte[262144];
                     for (long left = range[1]; left > 0;) {

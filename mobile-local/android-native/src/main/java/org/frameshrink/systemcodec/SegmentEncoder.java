@@ -16,6 +16,9 @@ import java.util.function.IntConsumer;
 final class SegmentEncoder {
     interface Execute { void run(List<String> args,IntConsumer progress)throws IOException; }
     interface Gate { void waitUntilReady()throws IOException; }
+    interface Hardware {
+        void encode(long fromUs,long toUs,int ordinal,int total,File temp)throws IOException;
+    }
     private static final long CLOCK=90000, SPAN=60*CLOCK;
     private static final class Cut {
         final long pts;
@@ -61,6 +64,14 @@ final class SegmentEncoder {
     }
 
     void run(List<String> decode,List<String> encode,Gate gate)throws IOException{
+        run(decode,encode,gate,null);
+    }
+
+    void hardware(Hardware codec,Gate gate)throws IOException{
+        run(Collections.emptyList(),Collections.emptyList(),gate,Objects.requireNonNull(codec));
+    }
+
+    private void run(List<String> decode,List<String> encode,Gate gate,Hardware hw)throws IOException{
         StringBuilder plan=new StringBuilder("ffconcat version 1.0\n");
         byte[] config=null;
         for(int i=0;i<cuts.size();i++){
@@ -76,14 +87,29 @@ final class SegmentEncoder {
                 Files.deleteIfExists(part.toPath());
                 File temp=new File(work,"active.mp4");
                 Files.deleteIfExists(temp.toPath());
-                List<String> args=new ArrayList<>(decode);
-                if(cut.pts>0)args.addAll(Arrays.asList("-ss",cut.us()+"us"));
-                args.addAll(Arrays.asList("-i",input.getAbsolutePath()));
-                args.addAll(encode);
-                args.addAll(Arrays.asList("-frames:v",Integer.toString(end-cut.frame),"-video_track_timescale",
-                        Long.toString(CLOCK),"-f","mp4",temp.getAbsolutePath()));
                 try{
-                    execute.run(args,n->progress.accept(Math.min(end,cut.frame+n)));
+                    if(hw==null){
+                        List<String> args=new ArrayList<>(decode);
+                        if(cut.pts>0)args.addAll(Arrays.asList("-ss",cut.us()+"us"));
+                        args.addAll(Arrays.asList("-i",input.getAbsolutePath()));
+                        args.addAll(encode);
+                        args.addAll(Arrays.asList("-frames:v",Integer.toString(end-cut.frame),"-video_track_timescale",
+                                Long.toString(CLOCK),"-f","mp4",temp.getAbsolutePath()));
+                        execute.run(args,n->progress.accept(Math.min(end,cut.frame+n)));
+                    }else{
+                        // Media3 may choose another track timescale. Remux the
+                        // compressed packets before auditing the exact timeline.
+                        File raw=new File(work,"mediacodec.mp4");
+                        Files.deleteIfExists(raw.toPath());
+                        try{
+                            hw.encode(cut.us(),next==null?-1:next.us(),i+1,cuts.size(),raw);
+                            running();
+                            execute.run(Arrays.asList("-hide_banner","-nostdin","-v","error","-xerror","-n",
+                                    "-protocol_whitelist","file","-f","mov","-i",raw.getAbsolutePath(),
+                                    "-map","0:v:0","-c:v","copy","-video_track_timescale",Long.toString(CLOCK),
+                                    "-f","mp4",temp.getAbsolutePath()),n->{});
+                        }finally{raw.delete();}
+                    }
                     running();
                     checkPart(new Mp4Edit(temp),end-cut.frame);
                     byte[] hash=digest(temp);

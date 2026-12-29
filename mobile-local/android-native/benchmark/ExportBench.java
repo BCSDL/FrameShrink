@@ -120,6 +120,10 @@ public final class ExportBench extends Instrumentation {
             described(EditText.class,"每段时长（秒）").setText(args.getString("partSeconds","54"));
         });
         waitForIdleSync();
+        File pending=new File(getTargetContext().getNoBackupFilesDir(),"deliveries");
+        String[] existing=pending.list();
+        java.util.Set<String> prior=new java.util.HashSet<>();
+        if(existing!=null)java.util.Collections.addAll(prior,existing);
         long started=now();
         event("splitBegin",battery());
         runOnMainSync(()->{
@@ -133,7 +137,7 @@ public final class ExportBench extends Instrumentation {
             if(outcome.contains("失败")||now()-started>1200000) throw new IllegalStateException("Split: "+outcome);
             Thread.sleep(250);
         }
-        File[] dirs=getTargetContext().getNoBackupFilesDir().toPath().resolve("deliveries").toFile().listFiles(f->f.isDirectory()&&f.getName().endsWith(".parts"));
+        File[] dirs=pending.listFiles(f->f.isDirectory()&&f.getName().endsWith(".parts")&&!prior.contains(f.getName()));
         if(dirs==null||dirs.length!=1)throw new IOException("Expected one result folder");
         File[] parts=dirs[0].listFiles();
         if(parts==null||parts.length<2)throw new IOException("Expected multiple parts");
@@ -143,6 +147,18 @@ public final class ExportBench extends Instrumentation {
             if(!part.isFile()||!part.getName().matches("part-[0-9]{5,}[.]"+extension()))throw new IOException("Unexpected part");
             java.nio.file.Files.copy(part.toPath(),new File(dest,part.getName()).toPath());
         }
+        // Delete only the test record for this exact, newly-created fixture.
+        String key=dirs[0].getName().replaceFirst("[.]parts$","");
+        if(!key.matches("[0-9a-f-]{36}"))throw new IOException("Invalid fixture key");
+        File receipt=new File(pending,key+".ready");
+        try(DataInputStream in=new DataInputStream(new FileInputStream(receipt))){
+            if(in.readInt()!=0x46535231||!extension().equals(in.readUTF()))throw new IOException("Unknown fixture record");
+            in.readUTF();
+            if(!uri("source."+extension()).toString().equals(in.readUTF()))throw new IOException("Unrelated pending export");
+        }
+        for(File part:parts)java.nio.file.Files.delete(part.toPath());
+        java.nio.file.Files.delete(dirs[0].toPath());
+        java.nio.file.Files.delete(receipt.toPath());
     }
     private void editTrial(String mode,int index) throws Exception {
         selectActivity(false);
@@ -227,6 +243,75 @@ public final class ExportBench extends Instrumentation {
         }
         throw new IllegalStateException("Save timed out");
     }
+    private String detail(){
+        AtomicReference<String> text=new AtomicReference<>("");
+        runOnMainSync(()->text.set(described(TextView.class,"处理进度").getText().toString()));
+        return text.get();
+    }
+    private File receipt(File root){
+        File[] entries=root.listFiles();
+        if(entries!=null)for(File f:entries){
+            if(f.getName().equals("segment-00000.mp4.sha256")&&f.length()==32)return f;
+            if(f.isDirectory()){File found=receipt(f);if(found!=null)return found;}
+        }
+        return null;
+    }
+    private void resumeTrial(String mode)throws Exception{
+        if(!APP.matches("org[.]frameshrink[.]systemcodec[.]test[0-9a-f]{16}"))
+            throw new IOException("Only allowed for an isolated temporary test package");
+        selectActivity(false);
+        waitForIdleSync();
+        File root=new File(getTargetContext().getNoBackupFilesDir(),"checkpoints");
+        File pending=new File(getTargetContext().getNoBackupFilesDir(),"deliveries");
+        File existing=receipt(root);
+        if(mode.equals("resume")&&existing==null)throw new IOException("Missing checkpoint");
+        runOnMainSync(()->{
+            find(CheckBox.class,"长 MKV 压缩分段续作").setChecked(true);
+            if(!find(Button.class,"开始兼容导出").performClick())throw new IllegalStateException("Cannot start");
+        });
+        long deadline=now()+160000;
+        String last="";
+        while(now()<deadline){
+            String text=detail();
+            if(!text.equals(last)){last=text;event("progress",new JSONObject().put("value",text));}
+            if(text.contains("失败")||text.contains("等待"))throw new IOException(text);
+            if(mode.equals("resume")&&text.contains("分段 1 /")&&text.contains("第 1 轮"))
+                throw new IOException("Repeated the verified first segment");
+            if(mode.equals("interrupt")&&receipt(root)!=null){
+                runOnMainSync(()->find(Button.class,"取消当前任务").performClick());
+                Thread.sleep(700);
+                File first=receipt(root);
+                if(first==null)throw new IOException("Completed segment discarded");
+                event("interrupted",new JSONObject().put("time",first.lastModified()));
+                return;
+            }
+            if(text.contains("校验通过")){
+                if(!mode.equals("resume"))throw new IOException("Unexpected completion");
+                File[] entries=pending.listFiles(f->f.getName().endsWith(".ready"));
+                if(entries==null||entries.length!=1)throw new IOException("Missing pending export");
+                // The fixture denies writes to a preexisting destination.
+                File blocked=new File(new File(getTargetContext().getExternalFilesDir(null),session),"out-0.mkv");
+                if(!blocked.createNewFile())throw new IOException("Invalid output fixture");
+                runOnMainSync(()->activityResult(2,"out-0.mkv"));
+                for(int i=0;i<450&&!detail().contains("保存失败");i++)Thread.sleep(100);
+                if(!detail().contains("保存失败")||!entries[0].exists()||blocked.length()!=0)
+                    throw new IOException("Pending export lost after refused save");
+                event("saveDenied",new JSONObject().put("ui",detail()));
+                runOnMainSync(()->activityResult(2,"out-1.mkv"));
+                for(int i=0;i<450;i++){
+                    Thread.sleep(100);
+                    String outcome=detail();
+                    if(outcome.contains("已保存")){
+                        if(entries[0].exists()||receipt(root)!=null)throw new IOException("Unexpected leftovers");
+                        event("saved",new JSONObject().put("ui",outcome));
+                        return;
+                    }
+                }
+            }
+            Thread.sleep(80);
+        }
+        throw new IOException("Timeout: "+last);
+    }
     @Override public void onStart() {
         Bundle result=new Bundle(); int code=Activity.RESULT_CANCELED;
         try{
@@ -255,6 +340,7 @@ public final class ExportBench extends Instrumentation {
                 result.putString("codecs",details.get());
                 modes=new String[]{"probe"};
             }
+            if(args.containsKey("checkpoint"))resumeTrial(args.getString("checkpoint"));
             if("1".equals(args.getString("split"))) splitTrial();
             if(!modes[0].equals("probe")) {
                 boolean wait="1".equals(args.getString("unplug"));

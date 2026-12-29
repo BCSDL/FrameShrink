@@ -86,13 +86,14 @@ public final class MainActivity extends Activity {
         final long cap, start = SystemClock.elapsedRealtime();
         final File temp;
         File editFile, audioFile, audioInput, checkpoint;
+        final List<File> replacementAudio=new java.util.ArrayList<>();
         byte[] identity;
         final boolean resumeCpu;
         MkvJob mkv;
         SplitFiles parts;
         Runnable revoke;
         final int audioEncoder;
-        NativeEngine nativeEngine;
+        NativeEngine nativeEngine,packetEngine;
         final int policy;
         final boolean cpu;
         AudioPolicy planned;
@@ -209,7 +210,7 @@ public final class MainActivity extends Activity {
         checkpoints=new CheckpointStore(getNoBackupFilesDir());
         text(power,"原码流拆分自动保留已完成分段。中断后重新选择相同原片和设置即可续作。");
         resumeCpu=new CheckBox(this);
-        resumeCpu.setText("长 MKV 的 FFmpeg CPU 压缩也启用分段续作（额外占用成品大小的空间）");
+        resumeCpu.setText("长 MKV 压缩分段续作 · 硬件或 CPU（需额外成品空间）");
         resumeCpu.setChecked(energy.getBoolean("resumeCpu",false));
         resumeCpu.setOnCheckedChangeListener((v,b1)->energy.edit().putBoolean("resumeCpu",b1).apply());
         if(NativeEngine.INCLUDED)power.addView(resumeCpu);
@@ -222,7 +223,7 @@ public final class MainActivity extends Activity {
                         catch(IOException e){main.post(()->{if(!busy)status.setText("断点清理失败。");});}
                     });
                 }).show());
-        text(power,"监视队列会等待条件恢复。系统温度状态变化时，新的 CPU 续作分段也会等待。");
+        text(power,"监视队列会等待条件恢复。系统温度状态变化时，新的压缩续作分段也会等待。");
         start = button(layout,"开始兼容导出",v -> begin());
         cancel = button(layout,"取消当前任务",v -> stopJob());
         bar = new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal); bar.setMax(100); layout.addView(bar);
@@ -291,9 +292,9 @@ public final class MainActivity extends Activity {
                 audioEncoder,splitMode,partSize,partSeconds})v.setEnabled(!busy);
         start.setText(op==0?"开始兼容导出":op==4?"开始拆分":"开始导出");
         description.setText(op==4?"按独立关键帧拆分 MKV、MP4、M4V、MOV 或 WebM，复制原码流。切点可能提前。完成后选择保存目录。":
-                op==2?"修改 MP4 显示方向标记。原视频、HDR、音轨、字幕和章节保留。显示效果取决于播放器。":
-                op==1?"按原片播放速度变速。原视频包全部保留，AAC 跟随变速并默认保持音高。支持普通 MP4 文本字幕及章节。":
-                op==3?"先变速，再压缩 MP4。支持一条 H.264 或 HEVC 视频和最多一条 AAC。":
+                op==2?"修改 MP4、MOV 或 M4V 的显示方向标记。原视频、HDR、音轨、字幕和章节保留。显示效果取决于播放器。":
+                op==1?"按原片播放速度变速。原视频包全部保留，AAC 跟随变速并默认保持音高。支持普通 MP4 / MOV / M4V 文本字幕及章节。64 位 CPU 模式支持多条 AAC。":
+                op==3?"先变速，再压缩 H.264 或 HEVC。系统模式支持 MP4 单条 AAC，64 位 CPU 模式还支持 MOV / M4V 和多条 AAC。":
                 cpu.isChecked()&&NativeEngine.INCLUDED?"H.264 或 HEVC。支持 MKV、MP4、MOV 和 M4V，保留原音轨。":
                 "MKV 或 MP4，支持 H.264 和 HEVC。默认使用硬件编解码。MKV 保留多轨，MP4 支持一条 AAC。");
         pick.setEnabled(!busy); cap.setEnabled(!busy); start.setEnabled(source != null && !busy);
@@ -309,6 +310,7 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        if(!Intent.ACTION_SEND.equals(intent.getAction()))return;
         if (busy || selectingDestination) {
             Toast.makeText(this,"正在处理任务，请完成后再分享。",Toast.LENGTH_LONG).show();
             return;
@@ -452,7 +454,15 @@ public final class MainActivity extends Activity {
             } catch(Exception e){main.post(()->saved("保存失败，请选择其他位置重试。"+e.getMessage()));}
         });
     }
-    private void saved(String message) { if (!isDestroyed()) { busy = false; status.append("\n"+message); updateControls(); } }
+    private void saved(String message) {
+        if (isDestroyed())return;
+        busy=false;
+        String current=status.getText().toString();
+        int failure=current.indexOf("\n保存失败");
+        if(failure>=0)status.setText(current.substring(0,failure));
+        status.append("\n"+message);
+        updateControls();
+    }
     private interface Stop { boolean stopped(); }
     private static long copy(InputStream in,OutputStream out,Stop stop) throws IOException {
         if (in == null) throw new IOException("无法打开视频。");
@@ -555,8 +565,8 @@ public final class MainActivity extends Activity {
             String sourceName=automated?automatic.name:name;
             String extension=SplitFiles.extension(sourceName);
             boolean mkv=extension.equals("mkv");
-            if(!mkv&&!extension.equals("mp4")&&!(op==0&&settings.optBoolean("cpu")&&NativeEngine.INCLUDED&&
-                    (extension.equals("mov")||extension.equals("m4v"))))
+            boolean iso=extension.equals("mov")||extension.equals("m4v");
+            if(!mkv&&!extension.equals("mp4")&&!(iso&&(op==2||op==1||settings.optBoolean("cpu")&&NativeEngine.INCLUDED)))
                 throw new IOException("此操作不支持当前封装。MOV 和 M4V 指定大小请勾选 CPU。");
             if(mkv&&op!=0)throw new IOException("MKV 目前仅支持指定大小压缩。");
             clearVerified(); job = new Job(input,bytes,File.createTempFile("fs-native-","."+extension, CheckpointStore.cache(getCacheDir())),settings);
@@ -575,7 +585,13 @@ public final class MainActivity extends Activity {
                 j.inputBytes = reportedBytes;
                 if(j.temp.getName().endsWith(".mkv")) {
                     j.mkv=new MkvJob(CheckpointStore.cache(getCacheDir()),j.cpu,j.stopped::get);
-                    j.inputBytes=readSource(j,j.mkv.source,j.cpu&&j.resumeCpu&&NativeEngine.INCLUDED);
+                    boolean identify=j.resumeCpu&&NativeEngine.INCLUDED;
+                    if(j.mkv.readDirect(getContentResolver(),j.source,j.cap,reportedBytes)){
+                        report(j,"只读访问原片 · 省去 MKV 临时副本");
+                        if(identify)try(InputStream stream=new FileInputStream(j.mkv.source)){
+                            j.identity=PendingExport.digest(stream,j.stopped::get);
+                        }
+                    }else j.inputBytes=readSource(j,j.mkv.source,identify);
                     if(j.inputBytes==0)throw new IOException("原文件为空。");
                     if(j.inputBytes<j.cap) {
                         java.nio.file.Files.move(j.mkv.source.toPath(),j.temp.toPath(),java.nio.file.StandardCopyOption.REPLACE_EXISTING);
@@ -642,7 +658,11 @@ public final class MainActivity extends Activity {
                 j.audioRate=AudioPolicy.bitrate(j.planned.budget,j.before.durationUs,j.before.sampleRate,j.before.channels);
             }
         }
-        double videoBudget=Math.floor((j.cap-j.reserved)*.978);
+        // Repeated MediaCodec startup on the Mate 20 Pro spent ~3% above
+        // the requested AVC payload. Keep a further 0.8% for mux overhead.
+        boolean kirinClips=kirin980()&&!j.cpu&&j.mkv!=null&&j.identity!=null&&
+                j.before.durationUs>=120_000_000L&&"video/avc".equals(j.before.videoMime);
+        double videoBudget=Math.floor((j.cap-j.reserved)*(kirinClips?.962:.978));
         j.bitrate=j.nativeEngine!=null?NativeEngine.bitrate(j.cap-j.reserved,j.before.durationUs):
                 (int)Math.min(Integer.MAX_VALUE,Math.floor(videoBudget*8000000d/j.before.durationUs));
         if(j.bitrate<8000)throw new IOException("保留音轨后视频空间不足。");
@@ -660,9 +680,15 @@ public final class MainActivity extends Activity {
                     movie.orient(degrees,mirrorMode);
                     main.post(()->finish(j,"显示矩阵校验通过，原媒体轨道原样复制"));return;
                 }
-                boolean audio=movie.prepare(speed,j.stopped::get);
+                boolean nativeAudio=j.cpu&&NativeEngine.INCLUDED;
+                boolean audio=movie.prepare(speed,j.stopped::get,nativeAudio);
                 if(audio && (speed.value()<0.1 || speed.value()>8))throw new IOException("系统音频处理支持 0.1 至 8 倍。");
-                if(audio) {
+                if(audio&&nativeAudio){
+                    report(j,"FFmpeg · 同步变速 "+movie.audio.size()+" 条音轨");
+                    j.nativeEngine=new NativeEngine();
+                    NativeAudio.retime(j.nativeEngine,j.temp,movie.audio.size(),speed,pitch,j.replacementAudio,j.stopped::get);
+                    completeEdit(j,movie,speed,op==3);
+                }else if(audio) {
                     MediaCheck.requireEditableAac(j.temp,j.cpu);
                     if(movie.hasDelayedAudio()){
                         j.audioInput=File.createTempFile("fs-native-aac-input-",".mp4",CheckpointStore.cache(getCacheDir()));
@@ -700,8 +726,10 @@ public final class MainActivity extends Activity {
         }catch(Exception e){fail(j,e);}
     }
     private void completeEdit(Job j,Mp4Edit movie,Mp4Edit.Rate speed,boolean compress)throws IOException{
-        movie.retime(speed,j.audioFile,j.stopped::get);
-        if(j.audioFile!=null)j.audioFile.delete();
+        if(j.audioFile!=null)j.replacementAudio.add(j.audioFile);
+        movie.retime(speed,j.replacementAudio,j.stopped::get);
+        for(File item:j.replacementAudio)item.delete();
+        j.replacementAudio.clear();
         if(!compress || j.temp.length()<j.cap){main.post(()->finish(j,"变速时间轴已校验，保留原视频包"));return;}
         if(!movie.plainAvForCompression())throw new IOException("系统兼容压缩不能保留额外轨道或章节，请使用仅变速。");
         j.editFile=File.createTempFile("fs-native-retimed-",".mp4",CheckpointStore.cache(getCacheDir()));
@@ -713,7 +741,7 @@ public final class MainActivity extends Activity {
         prepareCompression(j);
     }
     private static void cleanInputs(Job j){if(j.parts!=null)j.parts.clear();cleanSingleInputs(j);}
-    private static void cleanSingleInputs(Job j){if(j.mkv!=null)j.mkv.close();if(j.editFile!=null)j.editFile.delete();if(j.audioFile!=null)j.audioFile.delete();if(j.audioInput!=null)j.audioInput.delete();}
+    private static void cleanSingleInputs(Job j){for(File item:j.replacementAudio)item.delete();if(j.mkv!=null)j.mkv.close();if(j.editFile!=null)j.editFile.delete();if(j.audioFile!=null)j.audioFile.delete();if(j.audioInput!=null)j.audioInput.delete();}
     private boolean active(Job j) { return job == j && !j.stopped.get() && !isDestroyed(); }
     private static boolean kirin980() {
         return Build.VERSION.SDK_INT == 29 && "LYA-AL10".equalsIgnoreCase(Build.MODEL) &&
@@ -778,6 +806,10 @@ public final class MainActivity extends Activity {
                     .getEncoderCapabilities().isBitrateModeSupported(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR))
                 requested.setBitrateMode(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR);
             VideoEncoderSettings settings = requested.build();
+            if(!trial && !j.cpu && j.identity!=null && j.mkv!=null && j.before.durationUs>=120_000_000L){
+                encodeHardwareParts(j,settings);
+                return;
+            }
             Transformer.Builder builder = new Transformer.Builder(this).setVideoMimeType(mime);
             if(j.audioRate>0)builder.setAudioMimeType(MimeTypes.AUDIO_AAC);
             DeviceCodecs.configure(this,builder,j.cpu,settings,j.audioRate);
@@ -810,7 +842,7 @@ public final class MainActivity extends Activity {
                                     MediaCheck after=MediaCheck.inspect(target,j.stopped::get);
                                     if(!j.cpu&&j.before.videoCount!=after.videoCount)
                                         throw new IOException("硬件编解码后帧数改变 "+j.before.videoCount+" → "+after.videoCount+"，已停止交付。可勾选 CPU 软解软编后再试。");
-                                    j.before.verify(after,j.audioRate>0);
+                                    j.before.verify(after,j.audioRate>0,j.mkv!=null);
                                     if(j.mkv!=null)j.mkv.remux(j.temp,msg->report(j,msg));
                                     main.post(()->checkSize(j,actual,after));
                                 } catch(Exception e) { main.post(() -> fail(j,e)); }
@@ -837,6 +869,78 @@ public final class MainActivity extends Activity {
         }
         throw new IOException("已取消。");
     }
+    // Media3 requires start/cancel on its application looper. Only the worker
+    // waits, checking cancellation even if a revoked export never calls back.
+    private String hardwareClip(Job j,VideoEncoderSettings settings,long from,long to,int n,int total,File out)
+            throws IOException{
+        java.util.concurrent.CompletableFuture<String> done=new java.util.concurrent.CompletableFuture<>();
+        main.post(()->{
+            if(!active(j))return;
+            try{
+                status.setText("硬件续作 · 分段 "+n+" / "+total+" · 第 "+j.attempt+" 轮");
+                Transformer.Builder builder=new Transformer.Builder(this).setVideoMimeType(j.before.videoMime);
+                DeviceCodecs.configure(this,builder,false,settings,0);
+                transformer=builder.addListener(new Transformer.Listener(){
+                    @Override public void onCompleted(Composition comp,ExportResult result){
+                        if(!active(j))return;
+                        transformer=null;
+                        if(result.videoEncoderName==null || result.audioEncoderName!=null)
+                            done.completeExceptionally(new IOException("分段未采用指定硬件视频编码器。"));
+                        else done.complete(result.videoEncoderName);
+                    }
+                    @Override public void onError(Composition comp,ExportResult result,ExportException e){
+                        if(!active(j))return;
+                        transformer=null;done.completeExceptionally(e);
+                    }
+                }).build();
+                MediaItem.ClippingConfiguration.Builder range=new MediaItem.ClippingConfiguration.Builder()
+                        .setStartPositionUs(from);
+                if(to>=0)range.setEndPositionUs(to);
+                MediaItem item=new MediaItem.Builder().setUri(j.source).setClippingConfiguration(range.build()).build();
+                transformer.start(item,out.getAbsolutePath());
+            }catch(Exception e){transformer=null;done.completeExceptionally(e);}
+        });
+        while(!j.stopped.get()){
+            try{return done.get(250,java.util.concurrent.TimeUnit.MILLISECONDS);}
+            catch(java.util.concurrent.TimeoutException ignored){}
+            catch(InterruptedException e){Thread.currentThread().interrupt();throw new IOException("已中断。",e);}
+            catch(java.util.concurrent.ExecutionException e){throw new IOException("分段编码失败 · "+e.getCause().getMessage(),e);}
+        }
+        throw new IOException("已取消。");
+    }
+
+    private void encodeHardwareParts(Job j,VideoEncoderSettings settings){
+        j.packetEngine=new NativeEngine();
+        worker.execute(()->{
+            try{
+                String key="mkv-hw-1:"+j.cap+":"+j.policy+":"+Build.FINGERPRINT+":"+NativeEngine.load();
+                j.checkpoint=checkpoints.open(j.identity,key);
+                File parts=new File(j.checkpoint,"rate-"+j.bitrate);
+                java.nio.file.Files.createDirectories(parts.toPath());
+                java.util.concurrent.atomic.AtomicReference<String> name=new java.util.concurrent.atomic.AtomicReference<>();
+                SegmentEncoder encoder=new SegmentEncoder(parts,j.mkv.video,j.mkv.encoded,j.stopped::get,
+                        frames->main.post(()->{
+                            if(!active(j))return;
+                            bar.setProgress((int)Math.min(99,frames*100L/j.before.videoCount));
+                            status.setText("已核验 "+frames+" / "+j.before.videoCount+" 帧");
+                        }),
+                        (command,listener)->j.packetEngine.execute(parts,command.toArray(new String[0]),j.stopped::get,listener));
+                encoder.hardware((from,to,n,total,out)->{
+                    String used=hardwareClip(j,settings,from,to,n,total,out);
+                    DeviceCodecs.checkUsed(used,false);
+                    String last=name.getAndSet(used);
+                    if(last!=null&&!last.equals(used))throw new IOException("分段硬件编码器不一致。");
+                    Log.i(EXPORT_LOG,"hardware_segment="+n+"/"+total+" encoder="+used);
+                },()->awaitPower(j));
+                MediaCheck after=MediaCheck.inspect(j.mkv.encoded,j.stopped::get);
+                j.before.verify(after,false,true);
+                j.mkv.remux(j.temp,msg->report(j,msg));
+                String label=name.get()==null?"硬件断点复用":codecLabel(name.get());
+                main.post(()->checkSize(j,label,after));
+            }catch(Exception e){main.post(()->fail(j,e));}
+        });
+    }
+
     private void encodeNative(Job j) {
         int attempt = j.attempt;
         String codec = "video/hevc".equals(j.before.videoMime)?"libx265":"libx264";
@@ -858,7 +962,7 @@ public final class MainActivity extends Activity {
                 }));
                 report(j, "核对帧数、位深和色彩…");
                 MediaCheck after = MediaCheck.inspect(j.mkv.encoded, j.stopped::get);
-                j.before.verify(after, false);
+                j.before.verify(after,false,true);
                 j.mkv.remux(j.temp, msg -> report(j, msg));
                 main.post(() -> checkSize(j, "FFmpeg · "+codec+"（CPU 软解软编）", after));
             } catch (Exception e) { main.post(() -> fail(j, e)); }
@@ -882,8 +986,9 @@ public final class MainActivity extends Activity {
                 }
                 if(oversized) {
                     double allowed=j.cap-(double)j.reserved;
-                    double stepLimit=j.nativeEngine!=null?.98:(j.attempt==1?.80:.25);
-                    double safety=j.nativeEngine!=null?.98:.95;
+                    boolean closeHardware=j.packetEngine!=null&&j.attempt==1&&size<j.cap*1.1;
+                    double stepLimit=j.nativeEngine!=null||closeHardware?.98:(j.attempt==1?.80:.25);
+                    double safety=j.nativeEngine!=null||closeHardware?.98:.95;
                     j.bitrate=(int)(j.bitrate*Math.min(stepLimit,safety*allowed/Math.max(1,size-j.reserved)));
                     if(j.bitrate<8000)throw new IOException("当前系统编码器无法满足此上限。");
                 }
@@ -988,6 +1093,7 @@ public final class MainActivity extends Activity {
         Job j = job; if(j == null) return;
         ExportService.end(this,j.revoke);j.stopped.set(true); if(transformer!=null) transformer.cancel();
         if (j.nativeEngine != null) j.nativeEngine.cancel();
+        if (j.packetEngine != null) j.packetEngine.cancel();
         transformer=null; job=null; busy=false; worker.execute(()->{j.temp.delete();cleanInputs(j);});
         if (automatic != null && !isFinishing() && !isDestroyed()) watchFailed("已取消");
         status.setText(j.checkpoint==null?"已取消。":"已取消。重新选择相同原片和设置可复用已完成分段。"); updateControls();

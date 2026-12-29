@@ -23,6 +23,24 @@ final class NativeSplit {
         return false;
     }
 
+    private static native int registered(String name);
+    static String registry() {
+        try{
+            System.loadLibrary("frameshrink_split");
+            StringBuilder text=new StringBuilder("\n\nFFmpeg 实际注册组件（导出还受封装与应用支持限制）");
+            String[][] rows={{"H.264","h264","libx264"},{"HEVC","hevc","libx265"},{"AV1","av1","libaom-av1"},
+                    {"VP9","vp9","libvpx-vp9"},{"AAC","aac"},{"AC-3","ac3"},{"E-AC-3","eac3"},
+                    {"ALAC","alac"},{"FLAC","flac"},{"PCM Float","pcm_f32le"},{"WavPack","wavpack"},
+                    {"MP3","mp3float","libmp3lame"},{"Opus","opus"},{"Vorbis","vorbis"},{"DTS","dca"},{"TrueHD","truehd"}};
+            for(String[] row:rows){
+                String encoder=row.length==3?row[2]:row[1];
+                text.append("\n").append(row[0]).append("  解码 ").append((registered(row[1])&1)!=0?"有":"无");
+                text.append("  编码 ").append((registered(encoder)&2)!=0?"有":"无");
+            }
+            return text.toString();
+        }catch(LinkageError e){return "\n无法读取 FFmpeg 组件注册信息。";}
+    }
+
     private native int process(String input, String folder, String resume, long bytes, long micros) throws IOException;
 
     static File[] split(File input, File folder, File checkpoint, long bytes, long micros, BooleanSupplier stopped,

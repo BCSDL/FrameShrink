@@ -244,54 +244,54 @@ final class NativeMovie {
     String run(Consumer<String> report, IntConsumer progress)throws IOException{
         File encoded=null;
         try{
-        for(attempt=1;attempt<=3;attempt++){
-            if(stop.getAsBoolean())throw new IOException("已取消。");
-            Files.deleteIfExists(output.toPath());
-            final int pass=attempt;
-            report.accept(encoded==null?"FFmpeg · "+label+" · 第 "+attempt+" 轮 · "+bitrate/1000+" kb/s":
-                    "视频已符合预算 · 仅重新编码原音轨");
-            long start=android.os.SystemClock.elapsedRealtime();
-            android.util.Log.i("FrameShrinkExport","encoding attempt="+attempt+" bitrate="+bitrate);
-            boolean audioOnly=encoded!=null;
-            engine.execute(input.getParentFile(),arguments(encoded).toArray(new String[0]),stop,
-                    frames->{if(pass==attempt&&!audioOnly)progress.accept(frames);});
-            long size=output.length();
-            if(size<=0)throw new IOException("未产生有效文件。");
-            if(attempt==1)firstBytes=size;
-            android.util.Log.i("FrameShrinkExport","round_result attempt="+attempt+" bytes="+size+" bitrate="+bitrate+
-                    " elapsed_ms="+(android.os.SystemClock.elapsedRealtime()-start)+" encoder="+label);
-            report.accept("正在核对视频时间轴、色彩和音轨…");
-            Index result=new Index(output,stop);
-            long actual=verify(result);
-            long limit=policy.finalLimit(Math.min(size,cap-1));
-            if(actual>limit) {
-                if(rates.length==0||audioCodec.equals("alac")||audioCodec.equals("flac"))
-                    throw new IOException("原音轨无损转码超过预算，请提高上限或改用有损编码。");
-                long narrower=policy.retryLimit(size-actual,cap);
-                if(narrower>0 && size<cap && attempt<3){
-                    int videoRate=bitrate;
-                    plan((long)(narrower*.94));
-                    bitrate=videoRate;
-                    if(encoded==null){
-                        encoded=File.createTempFile("retry-video-",".mp4",output.getParentFile());
-                        Files.move(output.toPath(),encoded.toPath(),java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            for(attempt=1;attempt<=3;attempt++){
+                if(stop.getAsBoolean())throw new IOException("已取消。");
+                Files.deleteIfExists(output.toPath());
+                final int pass=attempt;
+                report.accept(encoded==null?"FFmpeg · "+label+" · 第 "+attempt+" 轮 · "+bitrate/1000+" kb/s":
+                        "视频已符合预算 · 仅重新编码原音轨");
+                long start=android.os.SystemClock.elapsedRealtime();
+                android.util.Log.i("FrameShrinkExport","encoding attempt="+attempt+" bitrate="+bitrate);
+                boolean audioOnly=encoded!=null;
+                engine.execute(input.getParentFile(),arguments(encoded).toArray(new String[0]),stop,
+                        frames->{if(pass==attempt&&!audioOnly)progress.accept(frames);});
+                long size=output.length();
+                if(size<=0)throw new IOException("未产生有效文件。");
+                if(attempt==1)firstBytes=size;
+                android.util.Log.i("FrameShrinkExport","round_result attempt="+attempt+" bytes="+size+" bitrate="+bitrate+
+                        " elapsed_ms="+(android.os.SystemClock.elapsedRealtime()-start)+" encoder="+label);
+                report.accept("正在核对视频时间轴、色彩和音轨…");
+                Index result=new Index(output,stop);
+                long actual=verify(result);
+                long limit=policy.finalLimit(Math.min(size,cap-1));
+                if(actual>limit) {
+                    if(rates.length==0||audioCodec.equals("alac")||audioCodec.equals("flac"))
+                        throw new IOException("原音轨无损转码超过预算，请提高上限或改用有损编码。");
+                    long narrower=policy.retryLimit(size-actual,cap);
+                    if(narrower>0 && size<cap && attempt<3){
+                        int videoRate=bitrate;
+                        plan((long)(narrower*.94));
+                        bitrate=videoRate;
+                        if(encoded==null){
+                            encoded=File.createTempFile("retry-video-",".mp4",output.getParentFile());
+                            Files.move(output.toPath(),encoded.toPath(),java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                        }
+                    }else{
+                        if(encoded!=null){Files.deleteIfExists(encoded.toPath());encoded=null;}
+                        plan((long)(limit*.94));
                     }
-                }else{
+                } else if(size>=cap){
                     if(encoded!=null){Files.deleteIfExists(encoded.toPath());encoded=null;}
-                    plan((long)(limit*.94));
+                    long room=cap-1-(size-result.videoBytes);
+                    bitrate=(int)(bitrate*Math.min(.98,.98*room/Math.max(1,result.videoBytes)));
+                    if(bitrate<8000)throw new IOException("保留音轨后视频可用空间不足。");
+                } else {
+                    policy.verify(size,actual);
+                    return "编码器 FFmpeg · "+label+"（CPU 软解软编）\n保留 "+kept+" / "+rates.length+
+                            " 轨 · "+(changed==0?"音频原样复制":changed+" 轨转 "+audioCodec);
                 }
-            } else if(size>=cap){
-                if(encoded!=null){Files.deleteIfExists(encoded.toPath());encoded=null;}
-                long room=cap-1-(size-result.videoBytes);
-                bitrate=(int)(bitrate*Math.min(.98,.98*room/Math.max(1,result.videoBytes)));
-                if(bitrate<8000)throw new IOException("保留音轨后视频可用空间不足。");
-            } else {
-                policy.verify(size,actual);
-                return "编码器 FFmpeg · "+label+"（CPU 软解软编）\n保留 "+kept+" / "+rates.length+
-                        " 轨 · "+(changed==0?"音频原样复制":changed+" 轨转 "+audioCodec);
             }
-        }
-        throw new IOException("三次测量仍超出体积或音频预算，请提高上限。");
+            throw new IOException("三次测量仍超出体积或音频预算，请提高上限。");
         }finally{
             if(encoded!=null)encoded.delete();
         }

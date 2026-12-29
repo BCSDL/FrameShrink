@@ -123,6 +123,13 @@ final class HdrGuard {
             i+=len;
         }
     }
+    byte[] staticMetadata(){
+        if(master==null && light==null)return null;
+        byte[] values=new byte[29];
+        if(master!=null){values[0]|=1;System.arraycopy(master,0,values,1,24);}
+        if(light!=null){values[0]|=2;System.arraycopy(light,0,values,25,4);}
+        return values;
+    }
     void checkStatic(String fields)throws IOException{
         if(master!=null&&!fields.contains("master-display=")||light!=null&&!fields.contains("max-cll="))
             throw new IOException("发现未能从首帧确认的 HDR 静态元数据。");

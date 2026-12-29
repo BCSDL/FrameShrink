@@ -1,5 +1,6 @@
 #include <jni.h>
 #include "FSSplit.h"
+#include <libavcodec/codec.h>
 
 typedef struct {
     JNIEnv *env;
@@ -44,4 +45,17 @@ Java_org_frameshrink_systemcodec_NativeSplit_process(JNIEnv *e, jobject operatio
         if (ex) (*e)->ThrowNew(e, ex, message[0] ? message : "Split failed");
     }
     return count;
+}
+
+/* Registry inspection only. No user text or arbitrary codec options are
+ * forwarded to FFmpeg, and registration alone is not a successful encode. */
+JNIEXPORT jint JNICALL
+Java_org_frameshrink_systemcodec_NativeSplit_registered(JNIEnv *e, jclass cls, jstring name) {
+    (void)cls;
+    const char *codec = (*e)->GetStringUTFChars(e, name, NULL);
+    if (!codec) return 0;
+    jint flags = (avcodec_find_decoder_by_name(codec) ? 1 : 0) |
+                 (avcodec_find_encoder_by_name(codec) ? 2 : 0);
+    (*e)->ReleaseStringUTFChars(e, name, codec);
+    return flags;
 }

@@ -126,7 +126,7 @@ final class FolderWatch {
         box.setPadding(padding,0,padding,0);
         ScrollView scroll = new ScrollView(app); scroll.addView(box);
         TextView info = new TextView(app);
-        info.setText("前台监视直属 MP4 文件。新建指定大小预设还支持 MKV。启用时跳过已有文件，之后依次处理写入稳定的新视频。退到后台后停止扫描，再次打开时继续检查。");
+        info.setText("前台监视直属 MP4 文件。指定大小预设还支持 MKV。变速、方向及 64 位 CPU 预设还可处理 MOV、M4V。启用时跳过已有文件，之后依次处理写入稳定的新视频。退到后台后停止扫描，再次打开时继续检查。");
         box.addView(info);
         String input=rule.getString("source",""), output=rule.getString("output","");
         AlertDialog dialog = new AlertDialog.Builder(app).setTitle("自动队列").setView(scroll)
@@ -257,16 +257,18 @@ final class FolderWatch {
         });
     }
     private void assess(List<Item> entries,boolean baseline) {
-        boolean mkv=false;
+        boolean mkv=false,iso=false;
         try {
             JSONObject saved=new JSONObject(rule.getString("preset","{}"));
-            mkv=saved.has("audio")&&saved.optInt("op",-1)==0;
+            int action=saved.optInt("op",-1);
+            mkv=saved.has("audio")&&action==0;
+            iso=action==1||action==2||NativeEngine.INCLUDED&&saved.optBoolean("cpu");
         } catch(Exception ignored){}
         List<Item> files=new ArrayList<>();
         for(Item item:entries){
             String n=item.name==null?"":item.name.toLowerCase(Locale.ROOT);
-            if(!item.directory && (n.endsWith(".mp4")||mkv&&n.endsWith(".mkv")) && !n.startsWith(".") &&
-                    !n.matches(".*[._-](part|partial|tmp|temp|inprogress)\\.(mp4|mkv)")) files.add(item);
+            if(!item.directory && (n.endsWith(".mp4")||mkv&&n.endsWith(".mkv")||iso&&(n.endsWith(".mov")||n.endsWith(".m4v"))) && !n.startsWith(".") &&
+                    !n.matches(".*[._-](part|partial|tmp|temp|inprogress)\\.(mp4|mkv|mov|m4v)")) files.add(item);
         }
         if(baseline) {
             SharedPreferences.Editor state=journal.edit();
@@ -337,7 +339,7 @@ final class FolderWatch {
         Uri dest=publishDir();
         String stem=item.name.substring(0,item.name.length()-4);
         if(stem.length()>60)stem=stem.substring(0,60);
-        String target=stem+"_export_"+item.key.substring(0,12)+(product.getName().endsWith(".mkv")?".mkv":".mp4");
+        String target=stem+"_export_"+item.key.substring(0,12)+"."+SplitFiles.extension(product.getName());
         String digest;
         if(entry!=null)digest=entry.hex();
         else try(InputStream in=new FileInputStream(product)){digest=transfer(in,null);}

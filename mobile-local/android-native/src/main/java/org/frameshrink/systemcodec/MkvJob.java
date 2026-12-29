@@ -12,7 +12,49 @@ import java.util.function.Consumer;
  * output is always outside this directory and is published only after checks. */
 final class MkvJob {
     private static native void process(String src,String dir,int index,String encoded,String out) throws IOException;
-    final File source,folder,video,encoded;
+    final File folder,video,encoded;
+    File source;
+    private android.os.ParcelFileDescriptor descriptor;
+    private android.system.StructStat initial;
+    private static boolean same(android.system.StructStat a,android.system.StructStat b){
+        return a.st_dev==b.st_dev&&a.st_ino==b.st_ino&&a.st_size==b.st_size&&
+                a.st_mtim.tv_sec==b.st_mtim.tv_sec&&a.st_mtim.tv_nsec==b.st_mtim.tv_nsec&&
+                a.st_ctim.tv_sec==b.st_ctim.tv_sec&&a.st_ctim.tv_nsec==b.st_ctim.tv_nsec;
+    }
+
+    // For an ordinary seekable SAF file the bridge can open its pinned read
+    // descriptor directly. Pipes, range-backed assets, transient descriptors
+    // and providers without a reopenable file use the private copy instead.
+    boolean readDirect(android.content.ContentResolver resolver,android.net.Uri uri,long cap,long reported){
+        if(reported<cap)return false;
+        android.content.res.AssetFileDescriptor asset=null;
+        try{
+            asset=resolver.openAssetFileDescriptor(uri,"r");
+            if(asset==null||asset.getStartOffset()!=0||asset.getLength()!=reported)return false;
+            android.os.ParcelFileDescriptor p=asset.getParcelFileDescriptor();
+            android.system.StructStat stat=android.system.Os.fstat(p.getFileDescriptor());
+            if(!android.system.OsConstants.S_ISREG(stat.st_mode)||stat.st_size!=reported)return false;
+            android.os.ParcelFileDescriptor owned=android.os.ParcelFileDescriptor.dup(p.getFileDescriptor());
+            try{
+                File candidate=new File("/proc/self/fd/"+owned.getFd());
+                try(java.io.RandomAccessFile reader=new java.io.RandomAccessFile(candidate,"r")){
+                    if(!same(stat,android.system.Os.fstat(reader.getFD()))||reader.length()!=reported)return false;
+                    reader.seek(reported-1);
+                    if(reader.read()<0)return false;
+                }
+                descriptor=owned;source=candidate;initial=stat;
+                return true;
+            }finally{if(descriptor==null)owned.close();}
+        }catch(Exception unsupported){return false;}
+        finally{if(asset!=null)try{asset.close();}catch(IOException ignored){}}
+    }
+    private void unchanged()throws IOException{
+        if(descriptor==null)return;
+        try{
+            if(!same(initial,android.system.Os.fstat(descriptor.getFileDescriptor())))
+                throw new IOException("原片在处理期间发生变化，已停止交付。");
+        }catch(android.system.ErrnoException e){throw new IOException("原片已无法读取。",e);}
+    }
     private final BooleanSupplier stopped;
     private final boolean cpu;
     private Track[] tracks;
@@ -41,6 +83,7 @@ final class MkvJob {
     }
     private void check() throws IOException { if(stopped.getAsBoolean())throw new IOException("已取消。"); }
     void close() {
+        if(descriptor!=null)try{descriptor.close();}catch(IOException ignored){}finally{descriptor=null;}
         File[] temps=folder.listFiles();
         if(temps!=null)for(File f:temps)f.delete();
         folder.delete();
@@ -60,7 +103,7 @@ final class MkvJob {
     void extract() throws IOException {
         check();
         process(source.getPath(),folder.getPath(),-1,null,null);
-        check();
+        check();unchanged();
     }
     void prepare(int requested,long cap,NativeEngine engine,int encoder,long durationUs,Consumer<String> report) throws IOException {
         this.engine=engine;
@@ -139,6 +182,7 @@ final class MkvJob {
         return "MKV · 保留 "+kept+" / "+tracks.length+" 轨 · "+(changed>0?changed+" 轨转 "+codec.toUpperCase(java.util.Locale.ROOT):"音频原样复制");
     }
     void remux(File output,Consumer<String> report) throws IOException {
+        unchanged();
         report.accept("正在封装，核对 MKV 时间轴…");
         for(int attempt=0;attempt<3;attempt++) {
             check();
@@ -148,8 +192,9 @@ final class MkvJob {
             long allowed=policy.finalLimit(output.length());
             if(audio<=allowed)break;
             if(attempt==2||policy.mode!=AudioPolicy.PROPORTIONAL)break;
-            prepareAudio((long)(allowed*.94),report);
+            prepareAudio((long)(policy.retryLimit(output.length()-audio,Long.MAX_VALUE)*.94),report);
         }
+        unchanged();
         policy.verify(output.length(),audio);
     }
 }

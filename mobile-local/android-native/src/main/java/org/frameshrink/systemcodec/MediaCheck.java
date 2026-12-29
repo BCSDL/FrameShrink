@@ -19,7 +19,7 @@ final class MediaCheck {
     boolean audio, hdr, tenBit;
     String videoMime;
     int transfer, color, range;
-    byte[] audioHash, timingHash, staticHDR;
+    byte[] audioHash, timingHash, staticHDR, staticSei;
     private static boolean main10(MediaFormat fmt) throws IOException {
         if(fmt.containsKey(MediaFormat.KEY_PROFILE))
             return DeviceCodecs.main10(fmt.getInteger(MediaFormat.KEY_PROFILE));
@@ -128,9 +128,13 @@ final class MediaCheck {
         }
         if (info.videoCount == 0 || (info.audio && info.audioCount == 0)) throw new IOException("轨道中没有有效的媒体包。");
         info.audioHash = hash.digest(); info.timingHash = timing.digest();
+        info.staticSei=guard.staticMetadata();
         return info;
     }
-    void verify(MediaCheck other,boolean reencodeAudio) throws IOException {
+    void verify(MediaCheck other,boolean reencodeAudio,boolean mkvBridge) throws IOException {
+        // The MKV bridge reinserts the original static SEI at remux time.
+        if(!mkvBridge && staticSei!=null && !Arrays.equals(staticSei,other.staticSei))
+            throw new IOException("视频包中的 HDR 静态元数据改变。");
         if(!videoMime.equals(other.videoMime)||tenBit!=other.tenBit||hdr!=other.hdr)
             throw new IOException("输出视频编码、位深或 HDR 状态改变。");
         if((hdr||tenBit)&&(transfer!=other.transfer||color!=other.color||range!=other.range||

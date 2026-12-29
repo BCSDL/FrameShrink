@@ -226,20 +226,75 @@ def trial(work, package, session, codec, channels, cap, policy, cpu, *, native_e
     return True
 
 
+def checkpoint_trial(work, package):
+    """Cancel after a verified hardware segment, relaunch and exercise a refused destination."""
+    source = work / "resume-source.mkv"
+    result = work / "resume-output.mkv"
+    run("ffmpeg", "-v", "error", "-nostdin", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=25:duration=125",
+        "-f", "lavfi", "-i", "sine=f=470:r=48000:d=125", "-c:v", "libx264", "-crf", "14", "-g", "25",
+        "-bf", "0", "-colorspace", "bt709", "-color_range", "tv", "-color_primaries", "bt709",
+        "-color_trc", "bt709", "-preset", "ultrafast", "-c:a", "aac", source)
+    limit = 23 * 1048576
+    if source.stat().st_size < limit:
+        raise ValueError("Test clip too small")
+    for phase in ("interrupt", "resume"):
+        remote = f"/sdcard/Android/data/{package}/files/{phase}"
+        adb("shell", "mkdir", "-p", remote)
+        adb("push", source, remote + "/source.mkv")
+        reply = adb("shell", "am", "instrument", "-w", "-e", "session", phase, "-e", "ext", "mkv",
+                    "-e", "cap", "23", "-e", "software", "0", "-e", "audio", "0",
+                    "-e", "checkpoint", phase, "-e", "noWake", "1", package + ".bench/.ExportBench")
+        if "result=complete" not in reply:
+            raise RuntimeError(reply[-800:])
+        events = [json.loads(line) for line in adb("shell", "cat", remote + "/events.jsonl").splitlines()]
+        if phase == "interrupt":
+            if not any(row["event"] == "interrupted" for row in events):
+                raise ValueError("Missing first verified checkpoint")
+            continue
+        if not any(row["event"] == "saveDenied" for row in events):
+            raise ValueError("Missing denied destination test")
+        saved = next(row["ui"] for row in events if row["event"] == "saved")
+        if "系统标记为硬件" not in saved:
+            raise ValueError(saved)
+        print(saved)
+        adb("pull", remote + "/out-1.mkv", result)
+    if not 0 < result.stat().st_size < limit:
+        raise ValueError("Invalid output size")
+
+    def packets(file):
+        run("ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", file, "-map", "0", "-f", "null", "-")
+        info = json.loads(run("ffprobe", "-v", "error", "-show_packets", "-show_entries",
+                              "packet=stream_index,pts_time", "-of", "json", file))
+        digest = run("ffmpeg", "-nostdin", "-v", "error", "-i", file, "-map", "0:a:0",
+                     "-c:a", "copy", "-f", "hash", "-hash", "sha256", "-")
+        return sorted((p["stream_index"], p["pts_time"]) for p in info["packets"]), digest
+
+    if packets(result) != packets(source):
+        raise ValueError("Audio or packet presentation timestamps changed")
+    print("Hardware resume, save recovery, full decode, packet timing and audio hash passed")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--gradle", default="gradle")
     parser.add_argument("--offline", action="store_true")
+    parser.add_argument("--checkpoint", action="store_true",
+                        help="Test hardware MKV resume and pending export recovery in isolation")
     parser.add_argument("--native-engine", action="store_true",
                         help="Require the bundled CPU engine to export both ordered and reordered HDR10")
     parser.add_argument("--hdr-only", action="store_true",
                         help="With --native-engine, run just the first CPU HDR10 fixture")
     opts = parser.parse_args()
+    if opts.checkpoint and (opts.hdr_only or opts.native_engine):
+        parser.error("--checkpoint runs separately from CPU engine tests")
     if opts.hdr_only and not opts.native_engine:
         parser.error("--hdr-only requires --native-engine")
     if "arm64-v8a" not in adb("shell", "getprop", "ro.product.cpu.abilist"):
         raise RuntimeError("Select one ARM64 device via ANDROID_SERIAL")
     with package_work("android-mkv") as work, installation(work, opts.gradle, opts.offline) as app:
+        if opts.checkpoint:
+            checkpoint_trial(work, app)
+            return
         if opts.native_engine:
             trial(work, app, "hdrSoftware", "hdr", 8, "36", 0, 1, native_engine=True)
             if opts.hdr_only:

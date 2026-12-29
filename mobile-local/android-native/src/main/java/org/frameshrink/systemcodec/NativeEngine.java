@@ -51,7 +51,7 @@ final class NativeEngine {
                     "\nCPU 软解软编 · H.264 / HEVC 逐行 4:2:0，8 位或 10 位。" +
                     "\nMKV、非分片 MP4 / MOV / M4V 多轨复制。转码支持 AAC、AC-3、E-AC-3。" +
                     "\nMP4 / MOV 还可编码 ALAC，MP4 可编码 FLAC。音频选项受采样率、声道和封装限制。" +
-                    "\n本应用使用 GPLv3 组件，许可及来源见 APK 的 assets/ENGINE-NOTICE.txt。";
+                    "\n本应用使用 GPLv3 组件，许可及来源见 APK 的 assets/ENGINE-NOTICE.txt。"+NativeSplit.registry();
         } catch (IOException | RuntimeException e) {
             return "\n\nFFmpeg 原生引擎不可用。";
         }

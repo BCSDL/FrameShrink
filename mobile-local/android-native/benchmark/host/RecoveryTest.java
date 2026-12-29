@@ -114,10 +114,50 @@ public final class RecoveryTest {
         resumed.run(decode,options,()->{});
         check(driver.encodes==4&&driver.muxes==2);
         new Mp4Edit(out).checkVideo(hevc,"",()->false);
+        File hw=new File(format+"-hardware");
+        check(hw.mkdir());
+        int[] count={0};
+        SegmentEncoder.Hardware callback=(start,end,n,total,raw)->{
+            count[0]++;
+            check(total==3&&n==count[0]&&start>=0&&(end==-1||end>start));
+            // The hardware callback contract accepts video-only MP4 packets
+            // at a different clock and normalizes them without re-encoding.
+            File encoded=new File(work,String.format(Locale.ROOT,"segment-%05d.mp4",n-1));
+            driver.run(Arrays.asList("-v","error","-i",encoded.getAbsolutePath(),"-c:v","copy",
+                    "-video_track_timescale","1000000",raw.getAbsolutePath()),x->{});
+        };
+        Files.delete(out.toPath());
+        SegmentEncoder hardware=new SegmentEncoder(hw,source,out,()->false,n->{},driver);
+        reject(()->hardware.hardware(callback,()->{if(count[0]==1)throw new IOException("cancelled");}));
+        check(count[0]==1);
+        hardware.hardware(callback,()->{});
+        check(count[0]==3);
+        new Mp4Edit(out).checkVideo(hevc,"",()->false);
         System.out.println(format+" interrupted and resumed, then recovered exactly one damaged part");
     }
+    private static void audio(String value,boolean pitch)throws Exception{
+        File source=new File("tempo.mp4");
+        File retimed=new File("retimed"+value+".mp4");
+        Files.copy(source.toPath(),retimed.toPath());
+        Mp4Edit movie=new Mp4Edit(retimed);
+        Mp4Edit.Rate rate=Mp4Edit.Rate.parse(value);
+        reject(()->movie.prepare(rate,()->false,false));
+        check(movie.prepare(rate,()->false,true));
+        List<File> outputs=new ArrayList<>();
+        List<String> command=new ArrayList<>(Arrays.asList("-hide_banner","-nostdin","-v","error","-xerror","-n",
+                "-protocol_whitelist","file","-f","mov","-i",source.getPath()));
+        for(int i=0;i<2;i++){
+            File out=new File("retime"+value+"-"+i+".m4a");
+            outputs.add(out);
+            AudioTempo.append(command,out,i,i==0?48000:44100,1,rate,pitch);
+        }
+        new Driver().run(command,n->{});
+        movie.retime(rate,outputs,()->false);
+        Mp4Edit after=new Mp4Edit(retimed);
+        check(after.audio.size()==2&&Mp4Edit.frameCount(after.videos.get(0))==480);
+    }
     public static void main(String[] args)throws Exception{
-        pending();metadata();resume("h264");resume("hevc");
+        pending();metadata();audio("0.5",false);audio("2",true);resume("h264");resume("hevc");
         System.out.println("Pending export, HDR guard, audio budget and resumable CPU checks passed.");
     }
 }
