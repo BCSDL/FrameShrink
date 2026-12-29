@@ -301,7 +301,7 @@ class _Controller(QObject):
             elif result.suffix == ".dmg":
                 step = "退出帧度后打开映像，将新版拖到应用程序目录。"
             elif result.suffix == ".flatpak":
-                step = "退出后通过软件中心打开，或用 flatpak install --user 安装此文件。"
+                step = "退出后通过软件中心打开，或用 flatpak install --user --or-update 安装此文件。"
             elif result.suffix == ".AppImage":
                 step = "退出后在文件属性中允许执行，再打开新版本。"
             else:

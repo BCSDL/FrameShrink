@@ -11,6 +11,8 @@ import sys
 # keeps the checked installer locked against replacement until Setup has exited.
 _SCRIPT = r"""
 $ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
 $app = $env:FS_TARGET
 $folder = [IO.Path]::GetDirectoryName($app)
 $setup = $env:FS_INSTALLER
@@ -38,7 +40,9 @@ try {
         throw '安装版本已改变，请重新检查更新。'
     }
     $inputFile = [IO.File]::Open($setup,'Open','Read','Read')
-    $digest = (Get-FileHash -InputStream $inputFile -Algorithm SHA256).Hash
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { $digest = [BitConverter]::ToString($sha.ComputeHash($inputFile)).Replace('-','') }
+    finally { $sha.Dispose() }
     if ($digest -ne $env:FS_HASH) { throw '安装包内容已改变，校验失败。' }
     $mutex = $null
     if ([Threading.Mutex]::TryOpenExisting('Local\FrameShrink.Installed', [ref]$mutex)) {
@@ -66,6 +70,10 @@ try {
     }
     $arguments = '/VERYSILENT /SP- /NORESTART /SUPPRESSMSGBOXES /DIR="' + $folder + '"'
     if ($env:FS_ISOLATED -eq '1') { $arguments += ' /FRAMECHECK=1 /NOICONS' }
+    if ([Threading.Mutex]::TryOpenExisting('Local\FrameShrink.Installed', [ref]$mutex)) {
+        $mutex.Dispose()
+        throw '程序已重新启动，停止升级。'
+    }
     $started = $true
     $install = Start-Process -FilePath $setup -ArgumentList $arguments -WorkingDirectory $folder -Wait -PassThru -WindowStyle Hidden
     if ($install.ExitCode -ne 0 -or [IO.File]::ReadAllText($marker).Trim() -ne $env:FS_TO) {
@@ -74,7 +82,7 @@ try {
     $ok = $true
 } catch {
     $reason = $_.Exception.Message
-    if ($started) {
+    if ($started -and ![Threading.Mutex]::TryOpenExisting('Local\FrameShrink.Installed', [ref]$mutex)) {
         try {
             foreach ($path in $files) {
                 $copy = Join-Path $backup $path.Substring($folder.Length+1)
@@ -119,7 +127,8 @@ def handoff(path, update, current, *, exe=None, parent_pid=None, isolated=False)
     env = dict(os.environ, FS_TARGET=str(app), FS_PARENT=str(parent_pid or os.getpid()),
                FS_FROM=current, FS_TO=update.version, FS_HASH=update.digest, FS_INSTALLER=str(path),
                FS_ISOLATED=str(int(isolated)), PYINSTALLER_RESET_ENVIRONMENT="1")
-    ps = Path(env["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    ps = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    env["PSMODULEPATH"] = str(ps.parent / "Modules")
     return subprocess.Popen([str(ps), "-NoProfile", "-NonInteractive", "-EncodedCommand",
                              base64.b64encode(_SCRIPT.encode("utf-16le")).decode("ascii")],
                             cwd=ps.parent, env=env, creationflags=subprocess.CREATE_NO_WINDOW,

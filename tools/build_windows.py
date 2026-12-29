@@ -204,6 +204,29 @@ def exercise(app):
                    env=dict(os.environ, PYTHONOPTIMIZE="0"))
 
 
+def verify_handoff(setup, dest, work):
+    """Use the real updater, without closing any user process or creating shortcuts."""
+    from compressor.updates import Update
+    from compressor.win_upgrade import handoff
+
+    expected = digest(setup)
+    for checksum in ("0" * 64, expected):
+        update = Update(__version__, setup.name, setup.stat().st_size, checksum, False)
+        child = handoff(setup, update, "0.0.1", exe=dest / "FrameShrink.exe",
+                        parent_pid=2147483647, isolated=True)
+        try:
+            _, error = child.communicate(timeout=360)
+        except subprocess.TimeoutExpired:
+            child.wait()
+            raise
+        correct = checksum == expected
+        if child.returncode != (0 if correct else 1):
+            raise RuntimeError(error.decode("utf8", errors="replace")[-1000:])
+        if (dest / ".frameshrink-installed").read_text("ascii") != (__version__ if correct else "0.0.1"):
+            raise RuntimeError("Unexpected installed version after handoff")
+    print("Rejected invalid digest and applied valid Windows update", flush=True)
+
+
 def verify_install(iscc, icon, setup, expected, work):
     # Test the same EXE that will ship. Only disposable hosted CI runners
     # should create real Start Menu entries or Windows uninstall records.
@@ -219,7 +242,10 @@ def verify_install(iscc, icon, setup, expected, work):
     keep = dest / "用户文件.txt"
     try:
         keep.write_bytes(b"keep")
-        install_check(setup, dest, work, version=__version__, isolated=not hosted)
+        if hosted:
+            install_check(setup, dest, work, version=__version__, isolated=False)
+        else:
+            verify_handoff(setup, dest, work)
         if keep.read_bytes() != b"keep":
             raise ValueError("Upgrade touched user data")
         for name, checksum in expected.items():
