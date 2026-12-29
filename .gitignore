@@ -24,3 +24,6 @@ output/playwright/
 /frameshrink-scan/
 /bin/frameshrink-scan
 /bin/frameshrink-scan.exe
+*.jks
+*.dpapi
+*.p8key

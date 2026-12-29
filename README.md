@@ -6,7 +6,9 @@
 
 ## 下载与平台状态
 
-**Windows 0.2.15 开发版**　新增中文离线安装程序 `Windows-Setup.exe` 和免安装 `Windows-Portable.zip`。两种包均包含 Python、Qt 与 FFmpeg。支持保留用户设置、检查和校验对应包型的更新。开发版构建见 [Desktop installers](https://github.com/BCSDL/FrameShrink/actions/workflows/desktop.yml)，正式下载以 [Releases](https://github.com/BCSDL/FrameShrink/releases) 的附件为准。[安装、升级及卸载](docs/DESKTOP.md)
+**[下载 0.2.16](https://github.com/BCSDL/FrameShrink/releases/tag/v0.2.16)**　[Windows 安装版](https://github.com/BCSDL/FrameShrink/releases/download/v0.2.16/FrameShrink-0.2.16-Windows-Setup.exe) · [免安装 ZIP](https://github.com/BCSDL/FrameShrink/releases/download/v0.2.16/FrameShrink-0.2.16-Windows-Portable.zip) · [macOS / Linux](docs/unix-offline.md) · [Android 正式签名 APK](https://github.com/BCSDL/FrameShrink/releases/download/v0.2.16/FrameShrink-0.2.16-android-system-signed.apk) · [iPhone / iPad 安装说明](docs/IOS.md)
+
+应用内升级需要用户确认。任务运行或暂停期间请保留当前应用。升级前请阅读[升级、断点兼容性及实测范围](docs/upgrade-0.2.16.md)。特别是 Android 旧版自行签名用户，请保留原签名，切勿卸载应用来切换签名。
 
 **[移动端 0.2.14 正式版](https://github.com/BCSDL/FrameShrink/releases/tag/v0.2.14)** 将硬件加速和 [FFmpeg 软解软编](docs/native-engine.md)放入同一个应用。指定大小压缩默认复制所有原音轨。新增独立的原码流拆分，可按大小、时长或两者先到为准。遇到 HEVC Main 10 编码器缺失，可手动勾选 CPU，在 iPhone、iPad 和 64 位 Android 设备上压缩逐行 10 位 4:2:0 视频。原生组合安装包和第三方依赖的授权见[许可说明](THIRD_PARTY.md)。
 
@@ -19,10 +21,10 @@ Android 0.2.3 增加「NPU 辅助首轮码率（实验）」。在麒麟 980 真
 | 平台 | 使用入口 | 验证范围 |
 | --- | --- | --- |
 | Windows | 离线安装版双击 Setup.exe，便携版完整解压后打开 FrameShrink.exe。旧版 Setup.zip 解压后运行 install.cmd。 | 安装后完成无损压缩、拆分、半速导出及旋转镜像。RTX 4090 Laptop 实测见[验收记录](VALIDATION.md) |
-| Linux | Debian 13 使用 `.deb`，其他发行版可通过 wheel 和系统 FFmpeg 安装 | Debian 13 容器内安装后完成四项导出。WSL2 Ubuntu 另有 NVIDIA 硬解硬编实测 |
-| macOS | 将 macOS 包中的 FrameShrink.app 拖入「应用程序」，首次启动安装依赖 | Apple Silicon 运行器挂载 DMG 后通过四项导出。此包未经 Developer ID 签名及公证，Intel Mac 和 VideoToolbox 硬编待实机验证 |
-| Android | [原生版 APK](https://github.com/BCSDL/FrameShrink/releases/download/v0.2.14/FrameShrink-0.2.14-android-system-unsigned.apk) 需自行签名，支持硬编与 CPU 软编。原有的网页编辑器封装版另提供无损像素旋转、限帧和拆分。两个 APK 可以同时安装 | 麒麟 980 真机验证 120 fps 原片加减速、音高、海思硬编和 HDR10 方向标记。增强版首次联网安装引擎后可离线编辑 |
-| iOS／iPadOS | [下载 0.2.14 未签名 IPA](https://github.com/BCSDL/FrameShrink/releases/download/v0.2.14/FrameShrink-0.2.14-iOS-unsigned.ipa)，按 [Windows 与 Sidelight 安装说明](docs/IOS.md) 自行签名。也可用 Safari 打开手机本地编辑器 | 支持 iOS／iPadOS 16 及以上。持续后台任务要求系统 26 及以上且获准运行。iPhone 实测 H.264 和 HEVC Main 10 压缩，iPad 待实机验证 |
+| Linux | x86-64 可运行 AppImage 或安装 Flatpak，另支持 Debian 和 wheel 构建 | 云端验证四项导出和旧设置，WSL 验证 NVIDIA 和 Flatpak 沙箱内导出 |
+| macOS | 按芯片下载 arm64 或 x86_64 的 DMG，将 FrameShrink.app 拖入「应用程序」 | 两种架构均在云端通过挂载、迁移和导出测试，未做 Developer ID 签名和公证，Mac 硬编待实机验证 |
+| Android | [原生版 APK](https://github.com/BCSDL/FrameShrink/releases/download/v0.2.16/FrameShrink-0.2.16-android-system-signed.apk) 使用正式签名，支持硬编与 CPU 软编。原有的网页编辑器封装版另提供无损像素旋转、限帧和拆分。两个 APK 可以同时安装 | 麒麟 980 真机验证 120 fps 原片加减速、音高、海思硬编和 HDR10 方向标记。增强版首次联网安装引擎后可离线编辑 |
+| iOS／iPadOS | [下载 0.2.16 未签名 IPA](https://github.com/BCSDL/FrameShrink/releases/download/v0.2.16/FrameShrink-0.2.16-iOS-unsigned.ipa)，按 [Windows 与 Sidelight 安装说明](docs/IOS.md) 自行签名。也可用 Safari 打开手机本地编辑器 | 支持 iOS／iPadOS 16 及以上。持续后台任务要求系统 26 及以上且获准运行。iPhone 实测 H.264 和 HEVC Main 10 压缩，iPad 待实机验证 |
 | 原生鸿蒙 | 浏览器可打开编辑器。ArkTS 原生工程提供系统压缩和内置编辑器两个入口 | DevEco 已构建未签名 HAP，包内编辑资源已核对。ArkWeb 的系统选片、导出与保存待真机验证 |
 
 桌面安装所需依赖、命令和日志目录见 [桌面安装说明](docs/DESKTOP.md)。手机本机压缩和远程使用电脑显卡的入口见 [移动端说明](mobile-local/README.md) 和 [手机控制电脑](mobile/README.md)。麒麟 980 真机推理测试、高通、联发科、三星、Google、苹果和原生鸿蒙的媒体及推理接口见 [移动芯片与 NPU](docs/移动芯片与NPU.md)。桌面基准及上游源码对照见 [性能与开源项目](docs/性能与开源项目.md)。

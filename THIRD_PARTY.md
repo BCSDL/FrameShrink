@@ -30,6 +30,17 @@ Before redistributing, verify the corresponding source, third-party licenses
 and availability of the exact dependency sources for the binary being shipped.
 The notices alone do not establish complete source availability.
 
+## macOS and Linux offline packages
+
+The bundled NOTICE.txt identifies the Python, Qt for Python, psutil and
+PyInstaller versions, licenses, and corresponding source locations. The
+separate media tools come from [Jellyfin FFmpeg portable GPL 8.1.3-2](https://github.com/jellyfin/jellyfin-ffmpeg/tree/v8.1.3-2).
+See the [pinned binaries and checksums](compressor/ffmpeg_setup.py) and
+[packaging script](tools/build_unix_offline.py). AppImage uses the
+[type 2 runtime](https://github.com/AppImage/type2-runtime/tree/20251108).
+Flatpak uses the system-provided Freedesktop runtime. These components keep
+their original licensing terms.
+
 ## Wheel-based desktop installations
 
 The Windows script installer and macOS launcher can obtain a separate pair
