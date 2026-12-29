@@ -11,11 +11,29 @@ enum ResumeStore {
 
     static func directory(_ source: URL, settings: String, base: URL = root) throws -> URL {
         let info = try source.resourceValues(forKeys:[.fileSizeKey, .contentModificationDateKey])
-        let build = Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "dev"
-        let key = [source.lastPathComponent, String(info.fileSize ?? 0),
-                   String(info.contentModificationDate?.timeIntervalSince1970 ?? 0), build, settings]
-        let hash = SHA256.hash(data:try JSONEncoder().encode(key)).map { String(format:"%02x",$0) }.joined()
-        var folder = base.appendingPathComponent(hash, isDirectory:true)
+        // Changing the app version does not change this checkpoint schema.
+        // The 214/215 development builds used the app build as a namespace.
+        func location(_ namespace: String) throws -> URL {
+            let key = [source.lastPathComponent, String(info.fileSize ?? 0),
+                       String(info.contentModificationDate?.timeIntervalSince1970 ?? 0), namespace, settings]
+            let hash = SHA256.hash(data:try JSONEncoder().encode(key)).map { String(format:"%02x",$0) }.joined()
+            return base.appendingPathComponent(hash, isDirectory:true)
+        }
+        var folder = try location("media-v1")
+        let fs = FileManager.default
+        if !fs.fileExists(atPath:folder.path) {
+            for build in ["215", "214"] {
+                let prior = try location(build)
+                guard fs.fileExists(atPath:prior.path) else { continue }
+                let props = try prior.resourceValues(forKeys:[.isSymbolicLinkKey,.isDirectoryKey])
+                guard props.isSymbolicLink != true, props.isDirectory == true else {
+                    throw ExportError.message("无法确认旧版续作目录")
+                }
+                // Keep the previous directory in place until final delivery.
+                folder = prior
+                break
+            }
+        }
         try FileManager.default.createDirectory(at:folder, withIntermediateDirectories:true)
         var flags = URLResourceValues()
         flags.isExcludedFromBackup = true

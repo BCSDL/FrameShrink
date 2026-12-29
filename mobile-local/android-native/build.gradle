@@ -37,6 +37,7 @@ def noticeTask = tasks.register('copyNotices', Copy) {
 tasks.named('preBuild').configure { dependsOn noticeTask }
 dependencies {
     implementation 'androidx.media3:media3-transformer:1.11.1'
+    implementation 'androidx.core:core:1.16.0'
     // package.py stages checksum-pinned inputs in a temporary build tree.
     implementation files('engine/ffmpeg-kit.aar', 'engine/smart-exception.jar', 'engine/smart-exception-common.jar')
 }

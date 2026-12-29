@@ -114,8 +114,10 @@ def publish_apks(project: Path, variants: list[tuple[Path, str]], family: str, e
             if native:
                 _check_android_engine(archive)
                 permissions = subprocess.check_output([aapt, "dump", "permissions", apk], encoding="utf-8")
-                if any("android.permission." + key in permissions for key in ("INTERNET", "ACCESS_NETWORK_STATE")):
-                    raise ValueError("Offline engine APK unexpectedly requests internet access")
+                if ("android.permission.ACCESS_NETWORK_STATE" in permissions or
+                        not all("android.permission." + key in permissions for key in
+                                ("INTERNET", "REQUEST_INSTALL_PACKAGES"))):
+                    raise ValueError("Unexpected update permissions in the native APK")
             else:
                 required.add("assets/index.html")
                 if not edition:

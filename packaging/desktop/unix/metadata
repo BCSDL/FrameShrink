@@ -1,0 +1,11 @@
+[Application]
+name=org.frameshrink.desktop
+runtime=org.freedesktop.Platform/x86_64/25.08
+sdk=org.freedesktop.Sdk/x86_64/25.08
+command=FrameShrink
+
+[Context]
+shared=network;ipc;
+sockets=wayland;fallback-x11;
+devices=dri;
+filesystems=xdg-videos;xdg-download;/run/media;/media;/mnt;

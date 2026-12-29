@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=FrameShrink
+Name[zh_CN]=帧度 FrameShrink
+Comment=Compress, split and transform videos
+Comment[zh_CN]=压缩、拆分、变速及旋转视频
+Exec=FrameShrink %F
+Icon=org.frameshrink.desktop
+Terminal=false
+Categories=AudioVideo;Video;
+StartupNotify=true

@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+appdir=${APPDIR:-${0%/*}}
+export FRAMESHRINK_PACKAGE=appimage
+exec "$appdir/usr/bin/FrameShrink" "$@"

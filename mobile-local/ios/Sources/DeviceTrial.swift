@@ -71,7 +71,7 @@ final class DeviceTrial: ObservableObject {
     }
 
     func run() async {
-        guard ready, !running else { return }
+        guard ready, !running, !IOSUpgrade.shared.paused else { return }
         running = true
         attempted = true
         let task = Task { await self.perform() }

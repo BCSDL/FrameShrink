@@ -1,0 +1,4 @@
+#!/bin/sh
+set -eu
+export FRAMESHRINK_PACKAGE=flatpak
+exec /app/lib/FrameShrink/FrameShrink "$@"

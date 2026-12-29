@@ -214,6 +214,9 @@ final class FolderWatch: ObservableObject {
         revision += 1
     }
     var enabled: Bool { config?.enabled == true }
+    var upgradeBusy: Bool {
+        working || ticking || savingRule || (enabled && !paused && !waiting.isEmpty)
+    }
     var paused: Bool { config?.paused == true }
     var presetLabel: String { config?.preset.label ?? "" }
     var sourceURL: URL? { config.flatMap { try? resolve($0.source) } }
@@ -300,7 +303,7 @@ final class FolderWatch: ObservableObject {
     }
 
     func tick(now: Date = Date()) async {
-        guard !ticking, !savingRule, var rule = config, rule.enabled, !rule.paused else { return }
+        guard !IOSUpgrade.shared.paused, !ticking, !savingRule, var rule = config, rule.enabled, !rule.paused else { return }
         ticking = true
         defer { ticking = false; working = false }
         let token = epoch

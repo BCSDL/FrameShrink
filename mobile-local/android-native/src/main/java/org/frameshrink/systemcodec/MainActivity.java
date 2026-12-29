@@ -79,6 +79,7 @@ public final class MainActivity extends Activity {
     private FolderWatch watch;
     private FolderWatch.Item automatic;
     private boolean foreground;
+    private UpdatePanel updates;
 
     private static final class Job {
         final AtomicBoolean stopped = new AtomicBoolean();
@@ -233,6 +234,7 @@ public final class MainActivity extends Activity {
         waiting=button(layout,"待保存成品",v->showPending());
         refreshPending();
         watch = new FolderWatch(this, layout);
+        updates = new UpdatePanel(this,layout);
         Intent offline = getPackageManager().getLaunchIntentForPackage("org.frameshrink.local");
         if (offline != null) button(layout, "打开本机离线编辑器",v->{if(!busy)startActivity(offline);});
         operation.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
@@ -248,12 +250,47 @@ public final class MainActivity extends Activity {
         splitMode.setOnItemSelectedListener(selectedOption);
         audioPolicy.setOnItemSelectedListener(selectedOption);
         layout.setFocusableInTouchMode(true); layout.requestFocus();
+        restoreControls();
         shared(getIntent());
         if(b!=null && b.getString("saving")!=null)for(PendingExport item:PendingExport.list(pendingDir))
             if(item.media.getName().equals(b.getString("saving"))) {
                 try{restore(item);selectingDestination=true;}catch(IOException ignored){}
             }
         updateControls();
+    }
+    private void restoreControls() {
+        android.content.SharedPreferences prefs = getSharedPreferences("manual-controls",0);
+        Spinner[] options = {operation,rotation,mirror,audioPolicy,audioEncoder,splitMode};
+        String[] keys = {"operation","rotation","mirror","audioPolicy","audioEncoder","splitMode"};
+        for (int i=0;i<keys.length;i++) {
+            int position=prefs.getInt(keys[i],0);
+            if(position>=0 && position<options[i].getCount())options[i].setSelection(position);
+        }
+        cap.setText(prefs.getString("cap","8"));
+        factor.setText(prefs.getString("factor","2"));
+        partSize.setText(prefs.getString("partSize","256"));
+        partSeconds.setText(prefs.getString("partSeconds","60"));
+        changePitch.setChecked(prefs.getBoolean("pitch",false));
+        cpu.setChecked(prefs.getBoolean("cpu",false));
+        if(!cpuReference && kirin980())npu.setChecked(prefs.getBoolean("npu",NPU_DEFAULT_ON));
+    }
+
+    private void storeControls() {
+        android.content.SharedPreferences.Editor prefs = getSharedPreferences("manual-controls",0).edit();
+        prefs.putInt("operation",operation.getSelectedItemPosition())
+            .putInt("rotation",rotation.getSelectedItemPosition())
+            .putInt("mirror",mirror.getSelectedItemPosition())
+            .putInt("audioPolicy",audioPolicy.getSelectedItemPosition())
+            .putInt("audioEncoder",audioEncoder.getSelectedItemPosition())
+            .putInt("splitMode",splitMode.getSelectedItemPosition())
+            .putString("cap",cap.getText().toString())
+            .putString("factor",factor.getText().toString())
+            .putString("partSize",partSize.getText().toString())
+            .putString("partSeconds",partSeconds.getText().toString())
+            .putBoolean("pitch",changePitch.isChecked())
+            .putBoolean("cpu",cpu.isChecked());
+        if(!cpuReference && kirin980())prefs.putBoolean("npu",npu.isChecked());
+        prefs.apply();
     }
     private EditText decimal(LinearLayout parent,String title,String value) {
         text(parent,title);
@@ -304,6 +341,7 @@ public final class MainActivity extends Activity {
         save.setVisibility(verified == null&&verifiedParts==null ? View.GONE : View.VISIBLE); save.setEnabled(!busy);
         save.setText(verifiedParts==null?"选择保存位置":"选择分段保存目录");
         waiting.setEnabled(!busy&&!selectingDestination);
+        if(updates!=null)updates.refresh();
     }
     String startRestriction() {
         return PowerPolicy.reason(this,coolStart.isChecked(),chargingStart.isChecked());
@@ -410,6 +448,7 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onActivityResult(int code,int result,Intent data) {
         super.onActivityResult(code,result,data);
+        if(updates!=null && updates.returned(code))return;
         if(watch!=null && watch.receiveTree(code,result,data))return;
         if(code==2||code==3){selectingDestination=false;updateControls();}
         if(result!=RESULT_OK||data==null||data.getData()==null)return;
@@ -490,7 +529,11 @@ public final class MainActivity extends Activity {
                 .put("resumeCpu",resumeCpu.isChecked()).put("audio",audioPolicy.getSelectedItemPosition()).put("cpu",cpu.isChecked())
                 .put("audioEncoder",audioEncoder.getSelectedItemPosition()).put("npu", npu.isChecked());
     }
-    boolean watchReady() { return foreground && !busy && !selectingDestination && automatic == null && verified == null && verifiedParts == null && !isDestroyed(); }
+    boolean updateReady() {
+        return foreground && !busy && job==null && automatic==null && !selectingDestination &&
+                !ExportService.processing() && (updates==null || !updates.waiting()) && !isFinishing() && !isDestroyed();
+    }
+    boolean watchReady() { return foreground && (updates==null || !updates.waiting()) && !busy && !selectingDestination && automatic == null && verified == null && verifiedParts == null && !isDestroyed(); }
     boolean watchConfigurable() { return !busy && automatic == null && !isDestroyed(); }
     void beginWatched(FolderWatch.Item entry, JSONObject preset) {
         if (!watchReady()) return;
@@ -498,7 +541,8 @@ public final class MainActivity extends Activity {
         begin(entry.uri, entry.size, preset);
     }
     private void begin() {
-        if (busy || selectingDestination || source == null) return;
+        if (busy || selectingDestination || source == null || updates.waiting()) return;
+        storeControls();
         String reason=startRestriction();
         if(!reason.isEmpty()){status.setText(reason+"。可在电量与温控中修改启动条件。");return;}
         if (operation.getSelectedItemPosition()==4) {beginSplit();return;}
@@ -1107,14 +1151,18 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onResume() {
         super.onResume(); foreground = true;
+        if (updates != null) updates.resume();
         if (watch != null) watch.resume();
     }
     @Override protected void onPause() {
-        foreground = false; if (watch != null) watch.pause();
+        foreground = false;
+        storeControls();
+        if (watch != null) watch.pause();
         super.onPause();
     }
     @Override protected void onDestroy() {
         automatic = null;
+        if (updates != null) updates.close();
         if (watch != null) watch.close();
         stopJob();
         if(pending==null){

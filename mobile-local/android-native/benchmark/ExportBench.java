@@ -88,6 +88,7 @@ public final class ExportBench extends Instrumentation {
         i.putExtra("frameshrink_cpu_reference",cpu);
         app=startActivitySync(i);
         runOnMainSync(()->{
+            described(Spinner.class,"处理方式").setSelection(0);
             activityResult(1,"source."+extension());
             find(EditText.class,null).setText(args.getString("cap","55"));
             described(Spinner.class,"音频策略").setSelection(Integer.parseInt(args.getString("audio","0")));

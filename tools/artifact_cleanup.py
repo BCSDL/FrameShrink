@@ -197,6 +197,10 @@ def _managed_path(relative: str, version: str) -> Path:
         valid = rel.name in (ipa, ipa + ".sha256")
     elif parent == f"{version}/Android":
         valid = re.fullmatch(rf"FrameShrink-{re.escape(version)}-android-[a-z-]+\.apk(?:\.sha256)?", rel.name)
+    elif parent == "installers" and re.fullmatch(
+        rf"FrameShrink-{re.escape(version)}-(?:macOS-(?:arm64|x86_64)\.dmg|Linux-x86_64\.(?:AppImage|flatpak))(?:\.sha256)?", rel.name
+    ):
+        valid = True
     elif parent == "installers" and rel.name in {
         f"FrameShrink-{version}-Windows-Setup.exe", f"FrameShrink-{version}-Windows-Setup.exe.sha256"
     }:

@@ -24,6 +24,7 @@ public final class ExportService extends Service {
     private PowerManager.WakeLock lock;
     private int current;
 
+    static boolean processing() { return owner != null; }
     static boolean begin(Context c, Runnable cancel) {
         if (owner != null) return false;
         owner = cancel;

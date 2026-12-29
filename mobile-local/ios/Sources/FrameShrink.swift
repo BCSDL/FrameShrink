@@ -110,7 +110,7 @@ final class Exporter: ObservableObject {
     }
 
     func split(_ input: URL, bytes: Int64, micros: Int64, resume: Bool = false, store: DeliveryStore? = nil) async {
-        guard !busy, !continued else { return }
+        guard !busy, !continued, !IOSUpgrade.shared.paused else { return }
         busy = true
         cancelled = false
         product = nil
@@ -161,7 +161,7 @@ final class Exporter: ObservableObject {
     func process(_ source: URL, cap: Int64, allowConversion: Bool, edit: MovieEdit = .none,
                  manual: Bool = true, audio: AudioPolicy = .copy, cpu: Bool = false,
                  mkvAudio: MKVAudioEncoder = .aac, movieAudio: MovieAudioEncoder = .aac, deferBackgroundFinish: Bool = false, resume: Bool = false, store: DeliveryStore? = nil) async {
-        guard !busy, !continued else { return }
+        guard !busy, !continued, !IOSUpgrade.shared.paused else { return }
         busy = true
         product = nil
         cancelled = false
@@ -322,8 +322,12 @@ final class Exporter: ObservableObject {
     }
 }
 
+@MainActor
 private struct ExportView: View {
     @StateObject private var model = Exporter()
+    @ObservedObject private var upgrade = IOSUpgrade.shared
+    @AppStorage("update.automatic") private var checkAtStartup = false
+    @AppStorage("update.previews") private var previews = false
     @EnvironmentObject private var watch: FolderWatch
     @Environment(\.scenePhase) private var scene
     @State private var source: URL?
@@ -331,22 +335,22 @@ private struct ExportView: View {
     @State private var clearResume = false
     @State private var deleteReceipt: DeliveryStore.Item?
     @State private var picking = false
-    @State private var cap = "8"
-    @State private var allowConversion = false
-    @State private var audio = AudioPolicy.copy
-    @State private var cpu = false
+    @AppStorage("export.cap") private var cap = "8"
+    @AppStorage("export.allowConversion") private var allowConversion = false
+    @AppStorage("export.audio") private var audio = AudioPolicy.copy
+    @AppStorage("export.cpu") private var cpu = false
     @State private var codecSummary = ""
-    @State private var operation = Operation.compress
-    @State private var rate = "2"
-    @State private var pitch = false
-    @State private var rotation = 90
-    @State private var mirror = MirrorAxis.none
+    @AppStorage("export.operation") private var operation = Operation.compress
+    @AppStorage("export.rate") private var rate = "2"
+    @AppStorage("export.pitch") private var pitch = false
+    @AppStorage("export.rotation") private var rotation = 90
+    @AppStorage("export.mirror") private var mirror = MirrorAxis.none
     @StateObject private var trial = DeviceTrial()
-    @State private var movieAudio: MovieAudioEncoder = .aac
-    @State private var mkvAudio: MKVAudioEncoder = .aac
-    @State private var splitMode = SplitMode.size
-    @State private var segmentSize = "512"
-    @State private var segmentSeconds = "60"
+    @AppStorage("export.movieAudio") private var movieAudio: MovieAudioEncoder = .aac
+    @AppStorage("export.mkvAudio") private var mkvAudio: MKVAudioEncoder = .aac
+    @AppStorage("export.splitMode") private var splitMode = SplitMode.size
+    @AppStorage("export.segmentSize") private var segmentSize = "512"
+    @AppStorage("export.segmentSeconds") private var segmentSeconds = "60"
     private enum SplitMode: String, CaseIterable {
         case size = "按大小", duration = "按时长", either = "先到为准"
     }
@@ -473,6 +477,16 @@ private struct ExportView: View {
                     }
                 }.disabled(model.busy || trial.running || watch.working)
             }
+        }
+    }
+
+    private var updateButton: some View {
+        NavigationLink {
+            IOSUpgradeView(upgrade:upgrade,watch:watch,model:model,trial:trial)
+        } label: {
+            let found = upgrade.latest.map { previews || !$0.preview } ?? false
+            Label(upgrade.paused ? "恢复处理" : found ? "发现新版本" : "版本更新",
+                  systemImage: found || upgrade.paused ? "arrow.down.circle.fill" : "arrow.down.circle")
         }
     }
 
@@ -616,7 +630,9 @@ private struct ExportView: View {
                     Text(model.status)
                 }
             }
+            .allowsHitTesting(!upgrade.paused)
             .scrollDismissesKeyboard(.immediately)
+            .toolbar { ToolbarItem(placement:.navigationBarTrailing) { updateButton } }
             .onChange(of: operation) { _ in editing = nil }
             .onDisappear { editing = nil }
             .navigationTitle("帧度")
@@ -627,15 +643,20 @@ private struct ExportView: View {
         .task(id:scene) {
             guard scene == .active else { return }
             while !Task.isCancelled {
-                if !model.busy && model.product == nil && deleteReceipt == nil {
+                if !model.busy && model.product == nil && deleteReceipt == nil && !upgrade.paused {
                     trial.refresh()
-                    if !trial.running && !trial.ready { await watch.tick() }
+                    if !trial.running && !trial.ready {
+                        await watch.tick()
+                        if checkAtStartup && !watch.upgradeBusy && !model.busy && model.product == nil {
+                            Task { await upgrade.check(previews:previews,automatic:true) }
+                        }
+                    }
                 }
                 do { try await Task.sleep(nanoseconds:3_000_000_000) } catch { return }
             }
         }
         .onOpenURL { url in
-            guard url.isFileURL, !model.busy, !trial.running, model.product == nil,
+            guard url.isFileURL, !upgrade.paused, !model.busy, !trial.running, model.product == nil,
                   ["mov","mp4","m4v","mkv","webm"].contains(url.pathExtension.lowercased()) else { return }
             source = url
             if url.pathExtension.lowercased() == "webm" { operation = .split }
