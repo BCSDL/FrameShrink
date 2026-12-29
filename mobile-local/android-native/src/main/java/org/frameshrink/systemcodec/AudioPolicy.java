@@ -41,6 +41,15 @@ final class AudioPolicy {
     long finalLimit(long outputSize) {
         return mode==PROPORTIONAL?share(outputSize,original,input):budget;
     }
+    // Tighten just the audio budget for an already encoded video. A <= r*(V+A)
+    // becomes A <= r*V/(1-r). Using the old total here would overshoot again.
+    long retryLimit(long nonAudio,long cap) {
+        if(nonAudio<0||cap<=nonAudio)return 0;
+        long room=cap-1-nonAudio;
+        if(mode==PROPORTIONAL&&original<input)
+            return Math.min(room,share(nonAudio,original,input-original));
+        return Math.min(room,budget);
+    }
     void verify(long size,long audio) throws IOException {
         if(audio>finalLimit(size))throw new IOException("实测音频超过所选策略的预算，未交付。请提高上限或更改音频策略。");
     }

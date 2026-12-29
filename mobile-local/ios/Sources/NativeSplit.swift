@@ -14,7 +14,7 @@ enum NativeSplit {
     }
 
     /// Creates only a new, private directory. The caller publishes it after verification.
-    static func run(_ source: URL, into directory: URL, bytes: Int64, micros: Int64,
+    static func run(_ source: URL, into directory: URL, bytes: Int64, micros: Int64, checkpoint: URL? = nil,
                     progress: @escaping @Sendable (Int) -> Void) throws -> Int {
         #if FSR_NATIVE_ENGINE
         let ext = source.pathExtension.lowercased()
@@ -30,13 +30,22 @@ enum NativeSplit {
         var success = false
         defer { if !success { try? files.removeItem(at: directory) } }
         var message = [CChar](repeating: 0, count: 768)
+        if let checkpoint {
+            try files.createDirectory(at: checkpoint, withIntermediateDirectories: true)
+        }
         let count = withExtendedLifetime(Listener(progress)) { listener in
-            message.withUnsafeMutableBufferPointer { buffer in
-                fs_split(source.path, directory.path, bytes, micros, { context, percent in
+            message.withUnsafeMutableBufferPointer { buffer -> Int32 in
+                let callback: FSSplitProgress = { context, percent in
                     guard let context, !Task.isCancelled else { return 1 }
                     Unmanaged<Listener>.fromOpaque(context).takeUnretainedValue().update(Int(percent))
                     return 0
-                }, Unmanaged.passUnretained(listener).toOpaque(), buffer.baseAddress, Int32(buffer.count))
+                }
+                let pointer = Unmanaged.passUnretained(listener).toOpaque()
+                if let checkpoint {
+                    return fs_split_resume(source.path, directory.path, checkpoint.path, bytes, micros,
+                                           callback, pointer, buffer.baseAddress, Int32(buffer.count))
+                }
+                return fs_split(source.path, directory.path, bytes, micros, callback, pointer, buffer.baseAddress, Int32(buffer.count))
             }
         }
         try Task.checkCancellation()

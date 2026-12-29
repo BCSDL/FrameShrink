@@ -127,7 +127,7 @@ final class NativeEngine {
     }
 
     void encode(MkvJob input, MediaCheck before, int bitrate, BooleanSupplier stopped,
-                IntConsumer progress) throws IOException {
+                File checkpoint, SegmentEncoder.Gate gate, IntConsumer progress) throws IOException {
         load();
         if (stopped.getAsBoolean()) throw new IOException("已取消。");
         JSONObject original = probe(input.video);
@@ -135,11 +135,20 @@ final class NativeEngine {
         List<String> args = new ArrayList<>(Arrays.asList(
             "-hide_banner","-nostdin","-v","error","-xerror","-n",
             "-protocol_whitelist","file","-noautorotate","-hwaccel","none",
-            "-threads","3","-c:v",hevc?"hevc":"h264","-f","mov","-i",input.video.getAbsolutePath(),
-            "-map","0:v:0","-an","-sn","-dn"));
-        videoOptions(args,original,before.durationUs,bitrate,"");
-        args.addAll(Arrays.asList("-tag:v",hevc?"hvc1":"avc1","-f","mp4",input.encoded.getAbsolutePath()));
-        execute(input.folder,args.toArray(new String[0]),stopped,progress);
+            "-threads","3","-c:v",hevc?"hevc":"h264","-f","mov"));
+        List<String> options=new ArrayList<>(Arrays.asList("-map","0:v:0","-an","-sn","-dn"));
+        videoOptions(options,original,before.durationUs,bitrate,"");
+        options.addAll(Arrays.asList("-tag:v",hevc?"hvc1":"avc1"));
+        if(checkpoint==null){
+            args.addAll(Arrays.asList("-i",input.video.getAbsolutePath()));
+            args.addAll(options);
+            args.addAll(Arrays.asList("-f","mp4",input.encoded.getAbsolutePath()));
+            execute(input.folder,args.toArray(new String[0]),stopped,progress);
+        }else{
+            SegmentEncoder encoder=new SegmentEncoder(checkpoint,input.video,input.encoded,stopped,progress,
+                    (command,listener)->execute(input.folder,command.toArray(new String[0]),stopped,listener));
+            encoder.run(args,options,gate);
+        }
         verifyVideo(original,probe(input.encoded));
     }
 

@@ -15,6 +15,7 @@ struct FrameShrinkApp: App {
 struct ExportFile: Identifiable {
     let id = UUID()
     let url: URL
+    var delivery: UUID? = nil
 }
 
 private struct SaveDocument: UIViewControllerRepresentable {
@@ -91,7 +92,24 @@ final class Exporter: ObservableObject {
         ContinuedExport.shared.finish(success: success)
     }
 
-    func split(_ input: URL, bytes: Int64, micros: Int64) async {
+    private func publish(_ file: URL, source: URL, store: DeliveryStore?) {
+        guard let store else { product = ExportFile(url:file); return }
+        let id = UUID()
+        var name = file.lastPathComponent
+        if name.hasPrefix("FrameShrink.") {
+            name = String(source.deletingPathExtension().lastPathComponent.prefix(48)) + "_processed." + file.pathExtension
+        }
+        do {
+            let saved = try store.retain(file, id:id, name:name, automatic:false)
+            discard()
+            product = ExportFile(url:saved, delivery:id)
+        } catch {
+            status = "无法保留副本，请立即保存 · " + error.localizedDescription
+            product = ExportFile(url:file)
+        }
+    }
+
+    func split(_ input: URL, bytes: Int64, micros: Int64, resume: Bool = false, store: DeliveryStore? = nil) async {
         guard !busy, !continued else { return }
         busy = true
         cancelled = false
@@ -116,8 +134,9 @@ final class Exporter: ObservableObject {
             pending = directory
             let name = String(input.deletingPathExtension().lastPathComponent.prefix(48)) + "_parts"
             let output = directory.appendingPathComponent(name, isDirectory: true)
+            let checkpoint = resume ? try ResumeStore.directory(input, settings:"split-\(bytes)-\(micros)") : nil
             let job = Task.detached(priority: .userInitiated) { [weak self] in
-                try NativeSplit.run(input, into: output, bytes: bytes, micros: micros) { [weak self] percent in
+                try NativeSplit.run(input, into: output, bytes: bytes, micros: micros, checkpoint: checkpoint) { [weak self] percent in
                     Task { @MainActor [weak self] in
                         guard let self, self.busy, !self.cancelled, self.pending == directory else { return }
                         ContinuedExport.shared.update(Double(percent) / 100)
@@ -131,7 +150,8 @@ final class Exporter: ObservableObject {
                                                               onCancel: { job.cancel() })
             try checkCancellation()
             status = "拆分完成 · \(count) 段 · 请选择保存位置"
-            product = ExportFile(url: output)
+            publish(output, source:input, store:store)
+            if let checkpoint { try? FileManager.default.removeItem(at:checkpoint) }
         } catch {
             discard()
             status = cancelled || error is CancellationError ? "拆分已停止" : error.localizedDescription
@@ -140,7 +160,7 @@ final class Exporter: ObservableObject {
 
     func process(_ source: URL, cap: Int64, allowConversion: Bool, edit: MovieEdit = .none,
                  manual: Bool = true, audio: AudioPolicy = .copy, cpu: Bool = false,
-                 mkvAudio: MKVAudioEncoder = .aac, deferBackgroundFinish: Bool = false) async {
+                 mkvAudio: MKVAudioEncoder = .aac, movieAudio: MovieAudioEncoder = .aac, deferBackgroundFinish: Bool = false, resume: Bool = false, store: DeliveryStore? = nil) async {
         guard !busy, !continued else { return }
         busy = true
         product = nil
@@ -183,6 +203,7 @@ final class Exporter: ObservableObject {
                 return n
             }
             var expectedBytes: Int?
+            var journal: URL?
             switch edit {
             case .none: break
             case .orientation(let degrees, let mirror):
@@ -218,6 +239,9 @@ final class Exporter: ObservableObject {
                     try await compressCompatible(input, to: output, cap: cap)
                 } else {
                     let original = input
+                    let settings = "video-\(cap)-\(cpu)-\(audio.rawValue)-\(mkvAudio.rawValue)-\(movieAudio.rawValue)-\(edit)"
+                    let checkpoint = resume && NativeEngine.available ? try ResumeStore.directory(source, settings:settings) : nil
+                    journal = checkpoint
                     let destination = output
                     let progress: VideoCompression.Progress = { [weak self] fraction, pass, frames in
                         Task { @MainActor [weak self] in self?.report(fraction, pass, frames) }
@@ -225,13 +249,13 @@ final class Exporter: ObservableObject {
                     let job = Task.detached(priority: .userInitiated) {
                         if ext == "mkv" {
                             return try await MKVBridge.run(original, output: destination, cap: cap,
-                                                           policy: audio, cpu: cpu, audioEncoder: mkvAudio, progress: progress)
+                                                           policy: audio, cpu: cpu, audioEncoder: mkvAudio, checkpoint: checkpoint, progress: progress)
                         }
                         let working = try await AudioStrategy.prepareMovie(source: original, folder: dir, cap: cap,
-                                                                          policy: audio, allowSystemAudio: !cpu)
+                                                                          policy: audio, allowSystemAudio: !cpu, encoder: movieAudio)
                         defer { if working != original { try? FileManager.default.removeItem(at: working) } }
                         let result = try await VideoCompression.run(working, output: destination,
-                                                                     cap: cap, cpu: cpu, progress: progress)
+                                                                     cap: cap, cpu: cpu, checkpoint: checkpoint, progress: progress)
                         try AudioStrategy.verifyMovie(destination, source: original, cap: cap, policy: audio)
                         return result
                     }
@@ -251,7 +275,8 @@ final class Exporter: ObservableObject {
                 let method = encoding.hardware ? "硬件" : cpu ? "CPU" : "系统"
                 status += "\n\(method) · \(encoding.encoder) · \(encoding.frames) 帧 · \(encoding.attempts) 轮"
             }
-            product = ExportFile(url: output)
+            publish(output, source:source, store:store)
+            if let journal { try? files.removeItem(at:journal) }
         } catch {
             discard()
             let expired = continued && ContinuedExport.shared.mode.hasPrefix("expired:")
@@ -302,6 +327,9 @@ private struct ExportView: View {
     @EnvironmentObject private var watch: FolderWatch
     @Environment(\.scenePhase) private var scene
     @State private var source: URL?
+    @AppStorage("resume.enabled") private var resume = false
+    @State private var clearResume = false
+    @State private var deleteReceipt: DeliveryStore.Item?
     @State private var picking = false
     @State private var cap = "8"
     @State private var allowConversion = false
@@ -314,6 +342,7 @@ private struct ExportView: View {
     @State private var rotation = 90
     @State private var mirror = MirrorAxis.none
     @StateObject private var trial = DeviceTrial()
+    @State private var movieAudio: MovieAudioEncoder = .aac
     @State private var mkvAudio: MKVAudioEncoder = .aac
     @State private var splitMode = SplitMode.size
     @State private var segmentSize = "512"
@@ -373,7 +402,8 @@ private struct ExportView: View {
         }
         return FolderPreset(operation:kind, cap:needsCap ? Int64(capValue * 1048576) : 0,
                             conversion:allowConversion && !cpu && audio == .copy, speed:factor ?? 1, pitch:pitch,
-                            degrees:rotation, mirror:mirror.rawValue, audioPolicy:audio.rawValue, cpu:cpu, mkvAudio:cpu && audio != .copy ? mkvAudio.rawValue : nil)
+                            degrees:rotation, mirror:mirror.rawValue, audioPolicy:audio.rawValue, cpu:cpu, mkvAudio:cpu && audio != .copy ? mkvAudio.rawValue : nil, resume:resume,
+                            movieAudio:cpu && audio != .copy ? movieAudio.rawValue : nil)
     }
 
     private var splitFields: some View {
@@ -403,7 +433,32 @@ private struct ExportView: View {
               let time = splitMode == .size ? 0 : read(segmentSeconds, scale: 1_000_000) else {
             model.status = "请输入有效的正数上限"; return
         }
-        Task { await model.split(input, bytes: size, micros: time) }
+        Task { await model.split(input, bytes: size, micros: time, resume:resume, store: watch.store) }
+    }
+
+    private var deliveries: some View {
+        let items = watch.retained
+        return Group {
+            if !items.isEmpty {
+                Section("已校验，等待保存") {
+                    Text("选择成品可另存为。自动队列也可在监视设置中重试保存，成功前请勿删除。").font(.footnote)
+                    ForEach(items) { item in
+                        HStack {
+                            Button(item.name) {
+                                do {
+                                    let url = try watch.store.resolve(item.id).1
+                                    model.product = ExportFile(url:url, delivery:item.id)
+                                } catch { model.status = error.localizedDescription }
+                            }
+                            Spacer()
+                            Button(role: .destructive) { deleteReceipt = item } label: {
+                                Image(systemName: "trash")
+                            }.accessibilityLabel("删除待保存副本")
+                        }.buttonStyle(.borderless)
+                    }
+                }.disabled(model.busy || trial.running || watch.working)
+            }
+        }
     }
 
     var body: some View {
@@ -422,6 +477,7 @@ private struct ExportView: View {
                         }
                     }
                 }
+                deliveries
                 Section("原视频") {
                     Button(source?.lastPathComponent ?? "选择视频文件") {
                         editing = nil
@@ -473,6 +529,13 @@ private struct ExportView: View {
                                         ForEach(MKVAudioEncoder.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                                     }
                                     Text("只在策略需要降低码率时转码，不主动混合声道。超出编码器声道限制时请选择原样复制。").font(.footnote)
+                                } else if cpu && NativeEngine.available {
+                                    Picker("转换音轨时使用",selection:$movieAudio) {
+                                        ForEach(MovieAudioEncoder.allCases, id:\.self) { Text($0.rawValue).tag($0) }
+                                    }
+                                    if movieAudio.lossless {
+                                        Text("仅转换 16 或 24 位整数音频。FLAC 限 MP4，播放器兼容性有限。超预算时停止，不自动降为有损。").font(.footnote)
+                                    }
                                 } else {
                                     Text("需要降码率时使用 AAC。MKV 多声道转码可选强制 CPU。").font(.footnote)
                                 }
@@ -493,6 +556,20 @@ private struct ExportView: View {
                             Text(codecSummary.isEmpty ? "正在检测…" : codecSummary).font(.footnote)
                         }
                     }.disabled(model.busy || trial.running)
+                }
+                if NativeEngine.available && (needsCap || operation == .split) {
+                    Section("断点续作") {
+                        Toggle("保留已完成分段", isOn:$resume)
+                        Text("中断后用同一文件和设置重新开始。长片压缩按约 90 秒后的独立关键帧分段，会额外占用空间。仅支持原格式压缩或原码流拆分。").font(.footnote)
+                        Button("清除未完成任务的分段", role:.destructive) { clearResume = true }
+                            .confirmationDialog("清除全部续作分段？待保存成品不会删除。", isPresented:$clearResume, titleVisibility:.visible) {
+                                Button("清除分段",role:.destructive) {
+                                    guard !model.busy && !watch.working else { return }
+                                    do { try ResumeStore.clear(); model.status = "已清除续作分段" }
+                                    catch { model.status = error.localizedDescription }
+                                }
+                            }
+                    }.disabled(model.busy || trial.running || watch.working)
                 }
                 Section {
                     if model.busy {
@@ -518,7 +595,7 @@ private struct ExportView: View {
                                 edit = .speed(speed, changePitch: pitch, compress: needsCap)
                             }
                             Task { await model.process(source, cap: bytes, allowConversion: allowConversion, edit: edit,
-                                                       audio: audio, cpu: cpu, mkvAudio: mkvAudio) }
+                                                       audio: audio, cpu: cpu, mkvAudio: mkvAudio, movieAudio:movieAudio, resume:resume, store: watch.store) }
                         }.disabled(source == nil || trial.running)
                     }
                     Text(model.status)
@@ -535,12 +612,19 @@ private struct ExportView: View {
         .task(id:scene) {
             guard scene == .active else { return }
             while !Task.isCancelled {
-                if !model.busy {
+                if !model.busy && model.product == nil && deleteReceipt == nil {
                     trial.refresh()
                     if !trial.running && !trial.ready { await watch.tick() }
                 }
                 do { try await Task.sleep(nanoseconds:3_000_000_000) } catch { return }
             }
+        }
+        .onOpenURL { url in
+            guard url.isFileURL, !model.busy, !trial.running, model.product == nil,
+                  ["mov","mp4","m4v","mkv","webm"].contains(url.pathExtension.lowercased()) else { return }
+            source = url
+            if url.pathExtension.lowercased() == "webm" { operation = .split }
+            model.status = "已从其他应用打开，请选择处理目标"
         }
         .onChange(of:scene) { if $0 != .active { watch.stopCurrent() } }
         .onChange(of:trial.running) { if $0 { watch.stopCurrent() } }
@@ -549,9 +633,24 @@ private struct ExportView: View {
                         UTType(filenameExtension: "mkv") ?? .data, UTType(filenameExtension: "webm") ?? .data]) { result in
             if case .success(let url) = result { source = url; model.status = "已选择原片" }
         }
-        .sheet(item: $model.product, onDismiss: { model.discard() }) { product in
+        .alert(item:$deleteReceipt) { item in
+            Alert(title:Text("删除待保存副本？"), message:Text(item.name + " 将被移除，原片不受影响。"),
+                  primaryButton:.destructive(Text("删除副本")) {
+                      do { try watch.finishManualSave(item.id, discarded:true) }
+                      catch { model.status = error.localizedDescription }
+                  }, secondaryButton:.cancel(Text("保留")))
+        }
+        .sheet(item: $model.product) { product in
             SaveDocument(url: product.url) { saved in
-                model.status = saved ? "已保存到所选位置" : "已取消保存"
+                if saved {
+                    do {
+                        if let id = product.delivery { try watch.finishManualSave(id) }
+                        model.discard()
+                        model.status = "已保存到所选位置"
+                    } catch { model.status = "已导出，待保存副本仍保留 · " + error.localizedDescription }
+                } else {
+                    model.status = product.delivery != nil ? "已保留成品，可再次保存" : "未保存，临时成品将在下次处理前清理"
+                }
                 model.product = nil
             }
         }

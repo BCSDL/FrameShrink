@@ -21,7 +21,7 @@ typedef struct {
     SwrContext *convert;
     AVAudioFifo *fifo;
     AVStream *input, *track;
-    int rate, channels, bitrate, inputFormat, mkv;
+    int rate, channels, bitrate, inputFormat, mkv, lossless;
     int64_t samples, submitted, written, origin;
     const char *encoding, *step;
     int (*cancelled)(void);
@@ -50,8 +50,23 @@ static int startAudio(Audio *a) {
     if (!codec) return AVERROR_ENCODER_NOT_FOUND;
     AVCodecContext *e = a->encoder = avcodec_alloc_context3(codec);
     if (!e) return AVERROR(ENOMEM);
-    e->bit_rate = a->bitrate;
-    e->sample_fmt = AV_SAMPLE_FMT_FLTP;
+    a->lossless = codec->id == AV_CODEC_ID_ALAC || codec->id == AV_CODEC_ID_FLAC;
+    if (a->lossless) {
+        // Never present a float-to-integer or a 32-to-24 conversion as lossless.
+        a->step = "无损音频要求 16 或 24 位整数输入";
+        enum AVSampleFormat packed = av_get_packed_sample_fmt(f->format);
+        int bits = a->decoder->bits_per_raw_sample;
+        if (!bits) bits = a->input->codecpar->bits_per_raw_sample;
+        if (!bits) bits = a->input->codecpar->bits_per_coded_sample;
+        CHECK((packed == AV_SAMPLE_FMT_S16 && bits == 16) || (packed == AV_SAMPLE_FMT_S32 && bits == 24));
+        e->sample_fmt = codec->id == AV_CODEC_ID_ALAC ? av_get_planar_sample_fmt(packed) : packed;
+        e->bits_per_raw_sample = bits;
+        if (codec->id == AV_CODEC_ID_FLAC) a->out->strict_std_compliance = FF_COMPLIANCE_EXPERIMENTAL;
+        a->step = "无损音频编码器初始化";
+    } else {
+        e->bit_rate = a->bitrate;
+        e->sample_fmt = AV_SAMPLE_FMT_FLTP;
+    }
     e->sample_rate = a->rate;
     e->time_base = (AVRational){1, a->rate};
     e->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
@@ -59,7 +74,9 @@ static int startAudio(Audio *a) {
     TRY(avcodec_open2(e, codec, NULL));
     const int aac = e->codec_id == AV_CODEC_ID_AAC;
     CHECK(e->sample_rate == a->rate && !av_channel_layout_compare(&f->ch_layout, &e->ch_layout) &&
-          e->initial_padding > 0 && e->initial_padding <= 8192 && e->frame_size == (aac ? 1024 : 1536));
+          (a->lossless ? (e->initial_padding == 0 && e->frame_size > 0 && e->frame_size <= 65536 &&
+                          (e->codec->capabilities & AV_CODEC_CAP_SMALL_LAST_FRAME)) :
+                         (e->initial_padding > 0 && e->initial_padding <= 8192 && e->frame_size == (aac ? 1024 : 1536))));
     if (a->mkv && aac) {
         // Copy the encoder's actual AudioSpecificConfig when remuxing.
         // Layouts such as 5.1(side) need a program config element.
@@ -93,8 +110,10 @@ static int sendAudio(Audio *a, AVFrame *f) {
         int rc = avcodec_receive_packet(e, p);
         if ((rc == AVERROR(EAGAIN) && f) || (rc == AVERROR_EOF && !f)) return 0;
         if (rc < 0) return rc;
-        CHECK(p->pts == a->written - e->initial_padding && p->pts == p->dts);
-        a->written += e->frame_size;
+        if (!p->size && a->lossless && !f) { av_packet_unref(p); continue; }
+        CHECK(p->size > 0 && p->pts == a->written - e->initial_padding && p->pts == p->dts);
+        if (a->lossless) CHECK(p->duration > 0 && p->duration <= e->frame_size);
+        a->written += a->lossless ? p->duration : e->frame_size;
         av_packet_rescale_ts(p, e->time_base, a->track->time_base);
         p->stream_index = a->track->index;
         TRY(av_interleaved_write_frame(a->out, p));
@@ -215,6 +234,7 @@ static int runAudio(Audio *a, const char *input, int index, const char *dest) {
     a->step = "核对音轨长度及编码延迟";
     int64_t tail = a->written - a->samples - a->encoder->initial_padding;
     CHECK(tail >= 0 && tail < a->encoder->frame_size && !av_audio_fifo_size(a->fifo));
+    if (a->lossless) CHECK(!tail && a->submitted == a->samples);
     TRY(av_write_trailer(a->out));
     return avio_closep(&a->out->pb);
 }
@@ -225,8 +245,9 @@ int fs_native_audio(const char *input, int mkv, int index, const char *output, c
     if (!input || !output || !encoder || !samples || !priming || !error || capacity < 1 ||
         !strcmp(input, output) || rate < 8000 || rate > 96000 || channels < 1 || index < 0 ||
         channels > 8 || channels == 7 || bitrate <= 0 ||
-        (strcmp(encoder, "aac") && (!mkv || channels > 6 ||
-            (strcmp(encoder, "ac3") && strcmp(encoder, "eac3"))))) return -1;
+        (strcmp(encoder, "aac") &&
+         (channels > 6 || (strcmp(encoder, "ac3") && strcmp(encoder, "eac3"))) &&
+         (mkv || (strcmp(encoder, "alac") && strcmp(encoder, "flac"))))) return -1;
     Audio a = {.rate = rate, .channels = channels, .bitrate = bitrate, .encoding = encoder,
                .mkv = mkv, .cancelled = cancelled};
     int rc = runAudio(&a, input, index, output);

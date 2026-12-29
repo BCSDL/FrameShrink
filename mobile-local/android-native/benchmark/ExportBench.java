@@ -133,7 +133,7 @@ public final class ExportBench extends Instrumentation {
             if(outcome.contains("失败")||now()-started>1200000) throw new IllegalStateException("Split: "+outcome);
             Thread.sleep(250);
         }
-        File[] dirs=getTargetContext().getCacheDir().listFiles(f->f.isDirectory()&&f.getName().startsWith("fs-parts-"));
+        File[] dirs=getTargetContext().getNoBackupFilesDir().toPath().resolve("deliveries").toFile().listFiles(f->f.isDirectory()&&f.getName().endsWith(".parts"));
         if(dirs==null||dirs.length!=1)throw new IOException("Expected one result folder");
         File[] parts=dirs[0].listFiles();
         if(parts==null||parts.length<2)throw new IOException("Expected multiple parts");

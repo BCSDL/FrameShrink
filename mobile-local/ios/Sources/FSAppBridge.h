@@ -5,6 +5,7 @@
 #ifdef FSR_NATIVE_ENGINE
 #include "FSSplit.h"
 #include "FSNativeAudio.h"
+#include "FSVideoParts.h"
 // Source is local. The output is a fresh, private staging file.
 // Returning nonzero from the callback requests cancellation.
 // hdr receives flags (bit 0 = mdcv, bit 1 = clli), 24 bytes of mdcv and 4 of clli.

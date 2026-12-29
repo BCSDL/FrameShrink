@@ -55,6 +55,10 @@ final class FolderWatch {
                     (uri.toString() + "\n" + size + "\n" + modified).getBytes("UTF-8")));
         }
     }
+    void completeManual(PendingExport entry) throws IOException {
+        if(!entry.watchKey.isEmpty()&&!journal.edit().putString(entry.watchKey,"done").commit())
+            throw new IOException("成品已写入，无法更新监视记录。");
+    }
     FolderWatch(MainActivity app, LinearLayout layout) {
         this.app = app;
         resolver = app.getContentResolver();
@@ -275,7 +279,7 @@ final class FolderWatch {
         Set<String> visible=new HashSet<>(); Item next=null; int count=0;
         files.sort(Comparator.comparingLong((Item f)->f.modified).thenComparing(f->f.name));
         for(Item item:files){
-            if(item.size<=0 || journal.contains(item.key)) continue;
+            if(item.size<=0 || journal.contains(item.key) || app.hasPending(item.key)) continue;
             count++; visible.add(item.key);
             Long since=settling.get(item.key);
             if(since==null)settling.put(item.key,now);
@@ -284,6 +288,8 @@ final class FolderWatch {
         settling.keySet().retainAll(visible);
         if(count==0){note("监视中 · "+rule.getString("last","等待新视频"));return;}
         if(!inWindow()) {note("待处理 "+count+" · 等待指定时段");return;}
+        String reason=app.startRestriction();
+        if(!reason.isEmpty()){note("待处理 "+count+" · "+reason);return;}
         if(!app.watchReady()) {note("待处理 "+count+" · 等待手动任务保存或完成");return;}
         if(next==null) {note("待处理 "+count+" · 等待视频写入稳定");return;}
         try {
@@ -305,7 +311,7 @@ final class FolderWatch {
         if(dir==null)throw new IOException("无法创建 FrameShrink 子文件夹");
         return dir;
     }
-    private static String hex(byte[] b) {
+    static String hex(byte[] b) {
         StringBuilder s=new StringBuilder(b.length*2);
         for(byte v:b)s.append(Character.forDigit((v>>>4)&15,16)).append(Character.forDigit(v&15,16));
         return s.toString();
@@ -326,14 +332,15 @@ final class FolderWatch {
                 throw new IOException("输入已改变，等待下一次稳定扫描");
         }
     }
-    String saveChecked(Item item,File product) throws Exception {
+    String saveChecked(Item item,File product,PendingExport entry) throws Exception {
         unchanged(item);
         Uri dest=publishDir();
         String stem=item.name.substring(0,item.name.length()-4);
         if(stem.length()>60)stem=stem.substring(0,60);
         String target=stem+"_export_"+item.key.substring(0,12)+(product.getName().endsWith(".mkv")?".mkv":".mp4");
         String digest;
-        try(InputStream in=new FileInputStream(product)){digest=transfer(in,null);}
+        if(entry!=null)digest=entry.hex();
+        else try(InputStream in=new FileInputStream(product)){digest=transfer(in,null);}
         for(Item child:children(dest)){
             if(!target.equals(child.name))continue;
             try(InputStream in=resolver.openInputStream(child.uri)){

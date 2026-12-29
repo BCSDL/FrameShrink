@@ -57,6 +57,7 @@ final class NativeMovie {
             sizes=new long[audio.size()];
             for(int i=0;i<audio.size();i++)sizes[i]=Mp4Edit.sampleBytes(index.audio.get(i));
             hdr=hdrFields(file,video);
+            index.checkVideo("hevc".equals(video.optString("codec_name")),hdr,stop);
         }
     }
     private static int number(JSONObject object,String key,int scale)throws IOException{
@@ -170,13 +171,23 @@ final class NativeMovie {
         bitrate=NativeEngine.bitrate(cap-reserved,original.durationUs);
     }
 
-    private List<String> arguments(){
+    private List<String> arguments(File encoded){
         List<String> args=new ArrayList<>(Arrays.asList("-hide_banner","-nostdin","-v","error","-xerror","-n",
                 "-protocol_whitelist","file","-noautorotate","-hwaccel","none","-threads","3",
-                "-c:v",original.video.optString("codec_name"),"-f","mov","-i",input.getPath(),"-map","0"));
-        for(int i=0;i<rates.length;i++)if(drop[i])args.addAll(Arrays.asList("-map","-0:a:"+i));
+                "-c:v",original.video.optString("codec_name"),"-f","mov","-i",input.getPath()));
+        if(encoded==null) {
+            args.addAll(Arrays.asList("-map","0"));
+            for(int i=0;i<rates.length;i++)if(drop[i])args.addAll(Arrays.asList("-map","-0:a:"+i));
+        } else {
+            args.addAll(Arrays.asList("-protocol_whitelist","file","-f","mov","-i",encoded.getPath()));
+            // Source audio only, never a second lossy generation.
+            for(int i=0,a=0;i<=rates.length;i++){
+                if(i==original.video.optInt("index"))args.addAll(Arrays.asList("-map","1:v:0"));
+                else {if(!drop[a])args.addAll(Arrays.asList("-map","0:a:"+a));a++;}
+            }
+        }
         args.addAll(Arrays.asList("-map_metadata","0","-map_chapters","0","-c","copy"));
-        NativeEngine.videoOptions(args,original.video,original.durationUs,bitrate,original.hdr);
+        if(encoded==null)NativeEngine.videoOptions(args,original.video,original.durationUs,bitrate,original.hdr);
         String tag=original.video.optString("codec_tag_string");
         if(tag.equals("hvc1")||tag.equals("hev1")||tag.equals("avc1"))args.addAll(Arrays.asList("-tag:v",tag));
         for(int i=0,j=0;i<rates.length;i++){
@@ -231,15 +242,19 @@ final class NativeMovie {
         return audioBytes;
     }
     String run(Consumer<String> report, IntConsumer progress)throws IOException{
+        File encoded=null;
+        try{
         for(attempt=1;attempt<=3;attempt++){
             if(stop.getAsBoolean())throw new IOException("已取消。");
             Files.deleteIfExists(output.toPath());
             final int pass=attempt;
-            report.accept("FFmpeg · "+label+" · 第 "+attempt+" 轮 · "+bitrate/1000+" kb/s");
+            report.accept(encoded==null?"FFmpeg · "+label+" · 第 "+attempt+" 轮 · "+bitrate/1000+" kb/s":
+                    "视频已符合预算 · 仅重新编码原音轨");
             long start=android.os.SystemClock.elapsedRealtime();
             android.util.Log.i("FrameShrinkExport","encoding attempt="+attempt+" bitrate="+bitrate);
-            engine.execute(input.getParentFile(),arguments().toArray(new String[0]),stop,
-                    frames->{if(pass==attempt)progress.accept(frames);});
+            boolean audioOnly=encoded!=null;
+            engine.execute(input.getParentFile(),arguments(encoded).toArray(new String[0]),stop,
+                    frames->{if(pass==attempt&&!audioOnly)progress.accept(frames);});
             long size=output.length();
             if(size<=0)throw new IOException("未产生有效文件。");
             if(attempt==1)firstBytes=size;
@@ -252,8 +267,21 @@ final class NativeMovie {
             if(actual>limit) {
                 if(rates.length==0||audioCodec.equals("alac")||audioCodec.equals("flac"))
                     throw new IOException("原音轨无损转码超过预算，请提高上限或改用有损编码。");
-                plan((long)(limit*.94));
+                long narrower=policy.retryLimit(size-actual,cap);
+                if(narrower>0 && size<cap && attempt<3){
+                    int videoRate=bitrate;
+                    plan((long)(narrower*.94));
+                    bitrate=videoRate;
+                    if(encoded==null){
+                        encoded=File.createTempFile("retry-video-",".mp4",output.getParentFile());
+                        Files.move(output.toPath(),encoded.toPath(),java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                    }
+                }else{
+                    if(encoded!=null){Files.deleteIfExists(encoded.toPath());encoded=null;}
+                    plan((long)(limit*.94));
+                }
             } else if(size>=cap){
+                if(encoded!=null){Files.deleteIfExists(encoded.toPath());encoded=null;}
                 long room=cap-1-(size-result.videoBytes);
                 bitrate=(int)(bitrate*Math.min(.98,.98*room/Math.max(1,result.videoBytes)));
                 if(bitrate<8000)throw new IOException("保留音轨后视频可用空间不足。");
@@ -264,5 +292,8 @@ final class NativeMovie {
             }
         }
         throw new IOException("三次测量仍超出体积或音频预算，请提高上限。");
+        }finally{
+            if(encoded!=null)encoded.delete();
+        }
     }
 }

@@ -3,6 +3,29 @@ import UniformTypeIdentifiers
 import CryptoKit
 import AVFoundation
 
+enum QueuePolicy {
+    static func evaluate(powerOnly: Bool, protect: Bool, plugged: Bool, level: Float,
+                         lowPower: Bool, thermal: ProcessInfo.ThermalState) -> String? {
+        if powerOnly && !plugged { return "等待连接电源" }
+        guard protect else { return nil }
+        if thermal == .serious || thermal == .critical { return "等待设备降温" }
+        if lowPower { return "等待退出低电量模式" }
+        if !plugged && level >= 0 && level < 0.2 { return "等待电量恢复到 20%" }
+        return nil
+    }
+    @MainActor static func waitReason() -> String? {
+        let device = UIDevice.current
+        let monitoring = device.isBatteryMonitoringEnabled
+        device.isBatteryMonitoringEnabled = true
+        defer { device.isBatteryMonitoringEnabled = monitoring }
+        let info = ProcessInfo.processInfo
+        return evaluate(powerOnly: UserDefaults.standard.bool(forKey:"queue.onPower"),
+                        protect: UserDefaults.standard.object(forKey:"queue.protect") as? Bool ?? true,
+                        plugged: device.batteryState == .charging || device.batteryState == .full,
+                        level: device.batteryLevel, lowPower: info.isLowPowerModeEnabled, thermal: info.thermalState)
+    }
+}
+
 struct FolderPreset: Codable, Equatable {
     var operation: String
     var cap: Int64
@@ -14,6 +37,8 @@ struct FolderPreset: Codable, Equatable {
     var audioPolicy: String? = nil
     var cpu: Bool? = nil
     var mkvAudio: String? = nil
+    var resume: Bool? = nil
+    var movieAudio: String? = nil
 
     var edit: MovieEdit {
         switch operation {
@@ -50,6 +75,7 @@ private struct QueueEntry: Codable {
     var checksum: Data?
     var resultBytes: Int?
     var failure: String?
+    var deliveryID: UUID?
 }
 
 private struct WatchedRule: Codable {
@@ -151,6 +177,7 @@ final class FolderWatch: ObservableObject {
     @Published private(set) var revision = 0
     private var config: WatchedRule?
     private let stateFile: URL
+    let store: DeliveryStore
     private let settle: TimeInterval
     private let encoder = Exporter()
     private var epoch = 0
@@ -159,7 +186,9 @@ final class FolderWatch: ObservableObject {
 
     init(stateFile: URL? = nil, settle: TimeInterval = 30) {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        self.stateFile = stateFile ?? base.appendingPathComponent("watch-folder.json")
+        let queue = stateFile ?? base.appendingPathComponent("watch-folder.json")
+        self.stateFile = queue
+        self.store = DeliveryStore(base: queue.deletingLastPathComponent())
         self.settle = settle
         do {
             if FileManager.default.fileExists(atPath: self.stateFile.path) {
@@ -167,6 +196,22 @@ final class FolderWatch: ObservableObject {
                 status = enabled ? "等待检查监视文件夹" : "监视已关闭"
             }
         } catch { status = error.localizedDescription }
+    }
+    var retained: [DeliveryStore.Item] { store.available() }
+    func finishManualSave(_ id: UUID, discarded: Bool = false) throws {
+        guard !working else { throw ExportError.message("自动队列正在使用文件，请稍后重试") }
+        if var rule = config, let name = rule.entries.first(where: { $0.value.deliveryID == id })?.key {
+            rule.entries[name]?.deliveryID = nil
+            rule.entries[name]?.state = discarded ? "failed" : "done"
+            if discarded {
+                rule.entries[name]?.outputName = nil
+                rule.entries[name]?.checksum = nil
+                rule.entries[name]?.failure = "已清除待保存成品，可重新处理"
+            }
+            try persist(rule)
+        }
+        try store.release(id)
+        revision += 1
     }
     var enabled: Bool { config?.enabled == true }
     var paused: Bool { config?.paused == true }
@@ -214,7 +259,7 @@ final class FolderWatch: ObservableObject {
             let list = try await Task.detached { try inventory(source) }.value
             entries = list.mapValues { QueueEntry(stamp:$0, state:"baseline", since:Date()) }
         } else if let old = config, old.output != output || (output == .custom && customURL.map(canon) != custom.map(canon)) {
-            guard !entries.values.contains(where: { $0.state == "pending" && $0.checksum != nil }) else {
+            guard !entries.values.contains(where: { $0.state == "pending" && $0.checksum != nil && $0.deliveryID == nil }) else {
                 throw ExportError.message("有待核对的成品，请先完成当前队列再更换输出目录")
             }
         }
@@ -241,6 +286,7 @@ final class FolderWatch: ObservableObject {
         status = "监视已关闭"
     }
     func retry() throws {
+        guard !working else { return }
         guard var rule = config else { return }
         for name in Array(rule.entries.keys) where rule.entries[name]?.state == "failed" {
             rule.entries[name]?.state = "pending"
@@ -289,6 +335,10 @@ final class FolderWatch: ObservableObject {
                 let inside = begin < end ? minute >= begin && minute < end : minute >= begin || minute < end
                 if !inside { status = "等待允许启动的时间段"; return }
             }
+            if entry.deliveryID == nil, let reason = QueuePolicy.waitReason() {
+                status = reason
+                return
+            }
             processing = name
             status = "正在处理 " + name
             working = true
@@ -314,49 +364,76 @@ final class FolderWatch: ObservableObject {
                     let matches = try await Task.detached { try readCoordinated(existing) { try checksum($0) == digest } }.value
                     try valid(token)
                     guard matches else { throw ExportError.message("预留文件名已有其他内容，原文件已保留") }
+                    let id = entry.deliveryID
+                    entry.deliveryID = nil
                     entry.state = "done"; rule.entries[name] = entry; try persist(rule)
+                    if let id { try? store.release(id) }
                     status = "已恢复成品 " + saved
                     return
                 }
             }
-            let scratch = fs.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-            try fs.createDirectory(at:scratch,withIntermediateDirectories:true)
-            defer { try? fs.removeItem(at:scratch); encoder.discard() }
-            let local = scratch.appendingPathComponent(name), originalStamp = entry.stamp
-            try await Task.detached {
-                try readCoordinated(src) { input in
-                    guard try stamp(input) == originalStamp else { throw CancellationError() }
-                    try FileManager.default.copyItem(at: input, to: local)
-                    guard try stamp(input) == originalStamp else { throw CancellationError() }
+            let originalStamp = entry.stamp
+            let product: URL, filename: String, digest: Data
+            if let id = entry.deliveryID, let saved = entry.outputName, let expected = entry.checksum {
+                status = "正在核对待保存的成品 " + saved
+                let restored = try store.resolve(id)
+                let retained = restored.1
+                guard restored.0.name == saved, restored.0.automatic,
+                      try await Task.detached(operation: { try checksum(retained) }).value == expected else {
+                    throw ExportError.message("待保存成品的校验记录不符")
                 }
-            }.value
-            try valid(token)
-            if local.pathExtension.lowercased() != "mkv" {
-                let videoTracks = try await AVURLAsset(url:local).loadTracks(withMediaType:.video)
-                guard !videoTracks.isEmpty else {
-                    throw ExportError.message("无法读取完整的视频轨道")
+                try valid(token)
+                filename = saved
+                digest = expected
+                product = retained
+            } else {
+                let scratch = fs.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+                try fs.createDirectory(at:scratch,withIntermediateDirectories:true)
+                defer { try? fs.removeItem(at:scratch); encoder.discard() }
+                let local = scratch.appendingPathComponent(name)
+                try await Task.detached {
+                    try readCoordinated(src) { input in
+                        guard try stamp(input) == originalStamp else { throw CancellationError() }
+                        try FileManager.default.copyItem(at: input, to: local)
+                        guard try stamp(input) == originalStamp else { throw CancellationError() }
+                    }
+                }.value
+                try valid(token)
+                if local.pathExtension.lowercased() != "mkv" {
+                    let videoTracks = try await AVURLAsset(url:local).loadTracks(withMediaType:.video)
+                    guard !videoTracks.isEmpty else {
+                        throw ExportError.message("无法读取完整的视频轨道")
+                    }
                 }
+                await encoder.process(local, cap:rule.preset.cap, allowConversion:rule.preset.conversion,
+                                      edit:rule.preset.edit, manual: false,
+                                      audio:AudioPolicy(rawValue: rule.preset.audioPolicy ?? "") ?? .copy,
+                                      cpu:rule.preset.cpu ?? false,
+                                      mkvAudio:MKVAudioEncoder(rawValue: rule.preset.mkvAudio ?? "") ?? .aac,
+                                      movieAudio:MovieAudioEncoder(rawValue:rule.preset.movieAudio ?? "") ?? .aac,
+                                      resume:rule.preset.resume == true)
+                try valid(token)
+                guard let encoded = encoder.product?.url else { throw ExportError.message(encoder.status) }
+                digest = try await Task.detached { try checksum(encoded) }.value
+                try valid(token)
+                let basename = src.deletingPathExtension().lastPathComponent + "_processed"
+                var candidate = basename + "." + encoded.pathExtension
+                var index = 2
+                while fs.fileExists(atPath:target.appendingPathComponent(candidate).path) {
+                    candidate = basename + "_" + String(index) + "." + encoded.pathExtension
+                    index += 1
+                }
+                filename = candidate
+                let id = UUID()
+                entry.outputName = filename
+                entry.checksum = digest
+                entry.resultBytes = try encoded.resourceValues(forKeys:[.fileSizeKey]).fileSize
+                product = try store.retain(encoded, id:id, name:filename, automatic:true)
+                entry.deliveryID = id
+                rule.entries[name] = entry
+                try persist(rule)
             }
-            await encoder.process(local, cap:rule.preset.cap, allowConversion:rule.preset.conversion,
-                                  edit:rule.preset.edit, manual: false,
-                                  audio:AudioPolicy(rawValue: rule.preset.audioPolicy ?? "") ?? .copy,
-                                  cpu:rule.preset.cpu ?? false,
-                                  mkvAudio:MKVAudioEncoder(rawValue: rule.preset.mkvAudio ?? "") ?? .aac)
-            try valid(token)
-            guard let product = encoder.product?.url else { throw ExportError.message(encoder.status) }
-            let digest = try await Task.detached { try checksum(product) }.value
-            try valid(token)
-            let basename = src.deletingPathExtension().lastPathComponent + "_processed"
-            var filename = basename + "." + product.pathExtension
-            var index = 2
-            while fs.fileExists(atPath:target.appendingPathComponent(filename).path) {
-                filename = basename + "_" + String(index) + "." + product.pathExtension
-                index += 1
-            }
-            entry.outputName = filename; entry.checksum = digest
-            entry.resultBytes = try product.resourceValues(forKeys:[.fileSizeKey]).fileSize
-            rule.entries[name] = entry
-            try persist(rule)
+            status = "已校验，正在保存 " + filename
             let final = target.appendingPathComponent(filename)
             let staging = target.appendingPathComponent(".frameshrink-" + UUID().uuidString + ".tmp")
             defer { try? fs.removeItem(at:staging) }
@@ -384,13 +461,19 @@ final class FolderWatch: ObservableObject {
                                                      to:dir.appendingPathComponent(final.lastPathComponent))
                 }
             }.value
-            entry.state = "done"; rule.entries[name] = entry; try persist(rule)
+            let retained = entry.deliveryID
+            entry.state = "done"
+            entry.deliveryID = nil
+            rule.entries[name] = entry
+            try persist(rule)
+            if let retained { try? store.release(retained) }
             status = "已保存 " + filename
         } catch {
             if token == epoch && !Task.isCancelled {
                 if let name = processing, !(error is CancellationError) {
                     rule.entries[name]?.state = "failed"
-                    rule.entries[name]?.failure = error.localizedDescription
+                    let retained = rule.entries[name]?.deliveryID != nil
+                    rule.entries[name]?.failure = (retained ? "已校验，等待保存 · " : "") + error.localizedDescription
                     try? persist(rule)
                 }
                 status = error is CancellationError ? "原视频有变化，等待录制结束" : error.localizedDescription
@@ -408,6 +491,8 @@ struct FolderWatchView: View {
     @State private var picking = false
     @State private var pickOutput = false
     @State private var saving = false
+    @AppStorage("queue.onPower") private var onPower = false
+    @AppStorage("queue.protect") private var protect = true
     @State private var limitHours = false
     @State private var begin = Date()
     @State private var end = Date()
@@ -437,6 +522,9 @@ struct FolderWatchView: View {
             Section("自动处理预设") {
                 if model.enabled { Text("已保存：" + model.presetLabel) }
                 Text("主界面当前设置：" + (preset?.label ?? "请先输入有效参数"))
+                Toggle("仅在充电或已充满时启动", isOn:$onPower)
+                Toggle("发热、低电量或低电量模式下等待", isOn:$protect)
+                Text("电量不足 20% 且未充电，或系统报告严重发热时暂缓启动。不会中断已经开始的任务，也不影响待保存成品。").font(.footnote)
                 Toggle("限制新任务启动时段", isOn:$limitHours)
                 if limitHours {
                     DatePicker("开始", selection:$begin, displayedComponents:.hourAndMinute)
@@ -467,9 +555,9 @@ struct FolderWatchView: View {
                 }
                 if !model.failures.isEmpty {
                     ForEach(model.failures, id:\.self) { Text($0).font(.footnote) }
-                    Button("重试失败任务") {
+                    Button("重试失败任务（待保存项免重编）") {
                         do { try model.retry() } catch { model.notice(error.localizedDescription) }
-                    }
+                    }.disabled(model.working)
                 }
             }
         }.navigationTitle("监视文件夹")

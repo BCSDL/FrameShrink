@@ -256,7 +256,7 @@ enum VideoCompression {
 
     private static func encode(_ asset: AVURLAsset, track: AVAssetTrack, format: Format,
                                to url: URL, budget: Int64, duration: CMTime, fps: Float, scale: CMTimeScale,
-                               pass: Int, cpu: Bool, progress: @escaping Progress) async throws -> (Int, Bool) {
+                               pass: Int, cpu: Bool, progress: @escaping Progress) async throws -> (Int, Bool, StaticHDR) {
         let reader = try AVAssetReader(asset: asset)
         let decoder = try FrameDecoder(format.description, pixels: format.pixels, cpu: cpu)
         let lane = AVAssetReaderTrackOutput(track: track, outputSettings: decoder.compressed ? nil : [
@@ -324,7 +324,79 @@ enum VideoCompression {
         try sink.close(duration)
         await sink.writer.finishWriting()
         guard sink.writer.status == .completed else { throw sink.writer.error ?? error("视频封装失败") }
-        return (frames, accelerated)
+        return (frames, accelerated, decoder.hdr)
+    }
+
+    private static func encodeSegments(_ source: URL, to target: URL, folder: URL, budget: Int64,
+                                       format: Format, cpu: Bool, scale: CMTimeScale, fps: Float, seconds: Double,
+                                       interval: Int, pass: Int, progress: @escaping Progress) async throws -> (Bool, StaticHDR) {
+        #if FSR_NATIVE_ENGINE
+        let fs = FileManager.default
+        let workspace = target.deletingLastPathComponent().appendingPathComponent(UUID().uuidString)
+        try fs.createDirectory(at:workspace, withIntermediateDirectories:false)
+        defer { try? fs.removeItem(at:workspace) }
+        guard let step = Int32(exactly:interval),
+              let parts = fs_parts_open(source.path, target.path, step, { Task.isCancelled ? 1 : 0 }) else {
+            throw error("此轨道无法分段续作，请关闭续作后重试")
+        }
+        defer { fs_parts_close(parts) }
+        let slice = workspace.appendingPathComponent("video.mp4")
+        let result = workspace.appendingPathComponent("native.mp4")
+        let hevc = format.subtype == kCMVideoCodecType_HEVC
+        let rate = Int(min(Double(Int32.max), Double(budget) * 8 / seconds))
+        guard rate >= 8000 else { throw error("剩余空间不足以编码视频") }
+        var hdr = format.hdr
+        var total = 0, accelerated = true
+        while true {
+            try Task.checkCancellation()
+            var start: Int64 = 0, duration: Int64 = 0
+            let count = fs_parts_read(parts, slice.path, &start, &duration)
+            try Task.checkCancellation()
+            if count == 0 { break }
+            guard count > 0, duration > 0 else { throw error("无法安全分段，请关闭续作或检查可用空间") }
+            defer { try? fs.removeItem(at:slice) }
+            let segment = try ResumeStore.Segment(folder:folder, input:slice, budget:budget, start:start, frames:Int(count))
+            let begin = Double(start) / Double(scale), span = CMTime(value:duration,timescale:scale)
+            let previous = total
+            let record: ResumeStore.Record
+            if let saved = try segment.resume() {
+                record = saved
+            } else {
+                var notes = StaticHDR()
+                var hardware = false
+                if cpu {
+                    notes = try await NativeEngine.encode(input:slice,output:result,rate:rate,
+                        tenBit:hevc && format.profileCode == 2, hevc:hevc) { n, elapsed in
+                        progress(min(0.97,(begin + elapsed) / seconds * 0.97), pass, previous+n)
+                    }
+                } else {
+                    let asset = AVURLAsset(url:slice,options:[AVURLAssetPreferPreciseDurationAndTimingKey:true])
+                    guard let track = try await asset.loadTracks(withMediaType:.video).first,
+                          try await track.load(.naturalTimeScale) == scale else { throw error("分段视频时钟不符") }
+                    let localBudget = max(1,Int64(Double(budget) * min(1,span.seconds / seconds)))
+                    let response = try await encode(asset,track:track,format:format,to:result,budget:localBudget,
+                        duration:span,fps:fps,scale:scale,pass:pass,cpu:false) { p, _, n in
+                        progress(min(0.97,(begin+p*span.seconds) / seconds * 0.97),pass,previous+n)
+                    }
+                    guard response.0 == Int(count) else { throw error("分段帧数不符，请关闭续作后重试") }
+                    hardware = response.1
+                    notes = response.2
+                }
+                record = try segment.save(result, hardware:hardware, hdr:notes)
+            }
+            for (key,value) in record.hdr { try hdr.add(key,value) }
+            accelerated = accelerated && record.hardware
+            let joined = fs_parts_append(parts,segment.url.path)
+            try Task.checkCancellation()
+            guard joined == 0 else { throw error("各段编码参数不一致或空间不足，未拼接。请关闭续作后重试") }
+            total += record.frames
+            progress(min(0.97,(begin+span.seconds) / seconds * 0.97),pass,total)
+        }
+        guard total > 0, Int(fs_parts_finish(parts)) == total else { throw error("合并分段时帧数或文件校验失败") }
+        return (accelerated,hdr)
+        #else
+        throw error("此安装包不支持分段续作")
+        #endif
     }
 
     // The initial x265 ABR overshoot is concentrated in the first few
@@ -336,7 +408,7 @@ enum VideoCompression {
     }
 
     static func run(_ source: URL, output: URL, cap: Int64, cpu: Bool = false, mkvVideo: Bool = false,
-                    maxAttempts: Int = 3, progress: @escaping Progress) async throws -> Result {
+                    maxAttempts: Int = 3, checkpoint: URL? = nil, segmentSeconds: Int = 90, progress: @escaping Progress) async throws -> Result {
         guard ["mp4", "m4v", "mov"].contains(source.pathExtension.lowercased()) else {
             throw error("原格式压缩目前支持 MP4、M4V 和 MOV")
         }
@@ -375,7 +447,14 @@ enum VideoCompression {
             defer { try? files.removeItem(at: video) }
             let accelerated: Bool
             var hdr = format.hdr
-            if native {
+            let segmented = checkpoint != nil && NativeEngine.available && range.duration.seconds > Double(segmentSeconds)
+            if segmented, let checkpoint {
+                let outcome = try await encodeSegments(source, to:video, folder:checkpoint,
+                    budget:budget, format:format, cpu:cpu, scale:scale, fps:fps, seconds:range.duration.seconds,
+                    interval:segmentSeconds, pass:pass, progress:progress)
+                accelerated = outcome.0
+                hdr = outcome.1
+            } else if native {
                 let seconds = range.duration.seconds
                 let rate = Int(min(Double(Int32.max), Double(budget) * 8 / seconds))
                 guard rate >= 8000 else { throw error("剩余空间不足以按原规格编码视频") }
@@ -391,10 +470,11 @@ enum VideoCompression {
                 let result = try await encode(asset, track: track, format: format, to: video, budget: budget,
                     duration: range.duration, fps: fps, scale: scale, pass: pass, cpu: cpu, progress: progress)
                 accelerated = result.1
+                for (key,value) in result.2.values { try hdr.add(key,value) }
             }
             try Task.checkCancellation()
             let frames = try MovieTimeline.replaceVideo(source, encoded: video, output: output, hdr: hdr,
-                                                        verifyEveryStart: native)
+                                                        verifyEveryStart: native || segmented)
             progress(0.985, pass, frames)
             try Task.checkCancellation()
             var fresh = output

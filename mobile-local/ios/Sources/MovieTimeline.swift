@@ -303,7 +303,7 @@ struct StaticHDR {
         }
     }
 
-    private mutating func readSEI(_ escaped: Data) throws {
+    mutating func readSEI(_ escaped: Data) throws {
         var bytes = [UInt8](), zeros = 0
         for byte in escaped {
             if zeros == 2 && byte == 3 { zeros = 0; continue }
@@ -324,6 +324,10 @@ struct StaticHDR {
         while pos+1 < bytes.count {
             let type = try number(), length = try number()
             guard pos+length <= bytes.count else { throw badIndex() }
+            if type == 4, length >= 3, bytes[pos] == 0xb5,
+               bytes[pos+1] == 0, [0x3c,0x3b].contains(bytes[pos+2]) {
+                throw ExportError.message("检测到动态 HDR，当前无法无损保留，请使用原码流")
+            }
             if type == 137 || type == 144 {
                 try add(type == 137 ? "mdcv" : "clli", Data(bytes[pos..<(pos+length)]))
             }
@@ -445,7 +449,7 @@ enum MovieTimeline {
             // this rounding error, never a missing AAC frame.
             guard ticks > priming, scale > 0,
                   try times(ticks - priming, clock) > times(length - 1, scale) else {
-                throw ExportError.message("AAC 去除预延迟后不足以覆盖原音轨时长（\(ticks) − \(priming) / \(scale)，目标 \(length) / \(clock)）")
+                throw ExportError.message("音频去除预延迟后不足以覆盖原音轨时长（\(ticks) − \(priming) / \(scale)，目标 \(length) / \(clock)）")
             }
         }
         return AudioWindow(clock: clock, delay: delay, length: length)
@@ -465,7 +469,7 @@ enum MovieTimeline {
             return entries
         }
         guard try windows(source, checkCoverage: false) == windows(result, checkCoverage: true) else {
-            throw ExportError.message("AAC 编辑列表的播放起点或时长改变")
+            throw ExportError.message("音频编辑列表的播放起点或时长改变")
         }
     }
 
@@ -976,7 +980,8 @@ enum MovieTimeline {
         let new = try generated.one("stsd")
         // Channel layout may be represented in the esds rather than the legacy
         // channel-count field; also verify effective audio properties in AVFoundation.
-        guard try new.data.name(12) == "mp4a" else { throw badIndex() }
+        let codec = try new.data.name(12)
+        guard ["mp4a","alac","fLaC","ac-3","ec-3"].contains(codec) else { throw badIndex() }
         let offset = try out.offset()+16
         var mdat = Data(repeating: 0,count:16)
         try mdat.put(1,at:0); mdat.replaceSubrange(4..<8,with:"mdat".utf8)
@@ -1013,7 +1018,10 @@ enum MovieTimeline {
             guard n == 1 || (n == 2 && (try? el.data.word(8+w,w)) == sentinel) else { throw badIndex() }
             if n == 2 { delay = try el.data.word(8,w) }
         }
-        let priming = try aacPriming(url, lane: lane)
+        let priming: UInt64 = ["alac","fLaC"].contains(codec) ? 0 : try aacPriming(url, lane: lane)
+        if ["ac-3","ec-3"].contains(codec), priming != 256 {
+            throw ExportError.message("无法确认 AC-3 的编码延迟")
+        }
         guard target > delay, clock > 0 else { throw badIndex() }
         let n = delay > 0 ? 2 : 1
         var edits = Data(repeating:0,count:8+20*n)

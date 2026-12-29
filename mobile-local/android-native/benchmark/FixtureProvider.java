@@ -43,7 +43,7 @@ public final class FixtureProvider extends ContentProvider {
     public String getType(Uri uri) { return file(uri).getName().endsWith(".mkv")?"video/x-matroska":"video/mp4"; }
     public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException {
         File f = file(uri);
-        if (f.getName().matches("source[.](mp4|mkv)") && "r".equals(mode))
+        if (f.getName().matches("(source|out-[0-9]+)[.](mp4|mkv)") && "r".equals(mode))
             return ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY);
         if ((f.getName().startsWith("out-") || f.getName().equals("events.jsonl")) && mode.contains("w") && !f.exists()) {
             if (!f.getParentFile().isDirectory() && !f.getParentFile().mkdirs()) throw new FileNotFoundException("Test directory unavailable");

@@ -57,14 +57,22 @@ public final class MainActivity extends Activity {
     private boolean cpuReference;
     // Only enable by default after controlled target-device evidence warrants it.
     private static final boolean NPU_DEFAULT_ON = false;
-    private Button pick, start, cancel, save;
+    private Button pick, start, cancel, save, waiting;
+    private CheckBox coolStart, chargingStart, resumeCpu;
+    private CheckpointStore checkpoints;
+    private PendingExport pending;
+    private File pendingDir;
+    private Uri verifiedSource;
+    private String exportName;
+    private final java.util.Set<String> pendingKeys=new java.util.HashSet<>();
+    private boolean selectingDestination;
     private ProgressBar bar;
     private Uri source;
     private String name = "";
     private long inputSize = -1;
     private File verified;
     private final Handler main = new Handler(Looper.getMainLooper());
-    private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private static final ExecutorService worker = Executors.newSingleThreadExecutor();
     private Job job;
     private Transformer transformer;
     private boolean busy;
@@ -77,7 +85,9 @@ public final class MainActivity extends Activity {
         Uri source;
         final long cap, start = SystemClock.elapsedRealtime();
         final File temp;
-        File editFile, audioFile, audioInput;
+        File editFile, audioFile, audioInput, checkpoint;
+        byte[] identity;
+        final boolean resumeCpu;
         MkvJob mkv;
         SplitFiles parts;
         Runnable revoke;
@@ -97,6 +107,7 @@ public final class MainActivity extends Activity {
         Job(Uri src, long limit, File tmp, JSONObject settings) {
             source = src; cap = limit; temp = tmp;
             policy=settings.optInt("audio",AudioPolicy.COPY);
+            resumeCpu=settings.optBoolean("resumeCpu");
             cpu=settings.optBoolean("cpu",false);
             audioEncoder=cpu&&policy!=AudioPolicy.COPY&&NativeEngine.INCLUDED?settings.optInt("audioEncoder",0):0;
             usePlanner=settings.optBoolean("npu",false)&&!cpu;
@@ -180,30 +191,53 @@ public final class MainActivity extends Activity {
         turnOptions = group(layout);
         rotation = choice(turnOptions, "顺时针旋转", "0°","90°","180°","270°");
         mirror = choice(turnOptions, "旋转后的镜像", "不镜像","左右镜像","上下镜像");
+        LinearLayout power=group(layout);
+        power.setVisibility(View.GONE);
+        Button powerButton=new Button(this);
+        powerButton.setText("电量、温控与断点续作");
+        powerButton.setOnClickListener(v->power.setVisibility(power.getVisibility()==View.VISIBLE?View.GONE:View.VISIBLE));
+        layout.addView(powerButton,layout.indexOfChild(power));
+        coolStart=new CheckBox(this);
+        coolStart.setText("电量低于 20% 且未充电，或系统严重过热时暂缓启动");
+        chargingStart=new CheckBox(this);chargingStart.setText("仅在充电时启动任务");
+        android.content.SharedPreferences energy=getSharedPreferences("energy",0);
+        coolStart.setChecked(energy.getBoolean("thermal",true));
+        chargingStart.setChecked(energy.getBoolean("charging",false));
+        coolStart.setOnCheckedChangeListener((v,b1)->energy.edit().putBoolean("thermal",b1).apply());
+        chargingStart.setOnCheckedChangeListener((v,b1)->energy.edit().putBoolean("charging",b1).apply());
+        power.addView(coolStart);power.addView(chargingStart);
+        checkpoints=new CheckpointStore(getNoBackupFilesDir());
+        text(power,"原码流拆分自动保留已完成分段。中断后重新选择相同原片和设置即可续作。");
+        resumeCpu=new CheckBox(this);
+        resumeCpu.setText("长 MKV 的 FFmpeg CPU 压缩也启用分段续作（额外占用成品大小的空间）");
+        resumeCpu.setChecked(energy.getBoolean("resumeCpu",false));
+        resumeCpu.setOnCheckedChangeListener((v,b1)->energy.edit().putBoolean("resumeCpu",b1).apply());
+        if(NativeEngine.INCLUDED)power.addView(resumeCpu);
+        button(power,"清理中断任务的断点",v->new android.app.AlertDialog.Builder(this)
+                .setMessage("删除所有中断任务的断点？待保存成品与原文件会保留。")
+                .setNegativeButton("返回",null).setPositiveButton("删除断点",(dialog,which)->{
+                    if(busy||selectingDestination){status.setText("请在当前任务结束后清理。");return;}
+                    worker.execute(()->{
+                        try{checkpoints.clear();main.post(()->{if(!busy)status.setText("已清理断点。");});}
+                        catch(IOException e){main.post(()->{if(!busy)status.setText("断点清理失败。");});}
+                    });
+                }).show());
+        text(power,"监视队列会等待条件恢复。系统温度状态变化时，新的 CPU 续作分段也会等待。");
         start = button(layout,"开始兼容导出",v -> begin());
         cancel = button(layout,"取消当前任务",v -> stopJob());
         bar = new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal); bar.setMax(100); layout.addView(bar);
         status = text(layout,"原片小于上限时按字节复制。");status.setContentDescription("处理进度");
-        save = button(layout,"选择保存位置",v -> {
-            if (verifiedParts!=null) {
-                startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
-                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION),3);
-                return;
-            }
-            if(verified==null)return;
-            String ext=verified.getName().substring(verified.getName().lastIndexOf('.')+1);
-            Intent create = new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-                    .setType(SplitFiles.mime(ext)).putExtra(Intent.EXTRA_TITLE,
-                    name.replaceFirst("(?i)\\.(mp4|mkv|mov|m4v)$", "") + "_export."+ext);
-            startActivityForResult(create,2);
-        });
+        save = button(layout,"选择保存位置",v -> chooseDestination());
+        pendingDir=new File(getNoBackupFilesDir(),"deliveries");
+        waiting=button(layout,"待保存成品",v->showPending());
+        refreshPending();
         watch = new FolderWatch(this, layout);
         Intent offline = getPackageManager().getLaunchIntentForPackage("org.frameshrink.local");
         if (offline != null) button(layout, "打开本机离线编辑器",v->{if(!busy)startActivity(offline);});
         operation.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
             public void onNothingSelected(AdapterView<?> a) { }
             public void onItemSelected(AdapterView<?> a, View v, int p, long id) {
-                if(!busy){clearVerified();status.setText("");updateControls();}
+                if(!busy&&!selectingDestination){clearVerified();updateControls();}
             }
         });
         AdapterView.OnItemSelectedListener selectedOption=new AdapterView.OnItemSelectedListener() {
@@ -213,6 +247,11 @@ public final class MainActivity extends Activity {
         splitMode.setOnItemSelectedListener(selectedOption);
         audioPolicy.setOnItemSelectedListener(selectedOption);
         layout.setFocusableInTouchMode(true); layout.requestFocus();
+        shared(getIntent());
+        if(b!=null && b.getString("saving")!=null)for(PendingExport item:PendingExport.list(pendingDir))
+            if(item.media.getName().equals(b.getString("saving"))) {
+                try{restore(item);selectingDestination=true;}catch(IOException ignored){}
+            }
         updateControls();
     }
     private EditText decimal(LinearLayout parent,String title,String value) {
@@ -263,42 +302,155 @@ public final class MainActivity extends Activity {
         bar.setVisibility(job == null ? View.GONE : View.VISIBLE);
         save.setVisibility(verified == null&&verifiedParts==null ? View.GONE : View.VISIBLE); save.setEnabled(!busy);
         save.setText(verifiedParts==null?"选择保存位置":"选择分段保存目录");
+        waiting.setEnabled(!busy&&!selectingDestination);
+    }
+    String startRestriction() {
+        return PowerPolicy.reason(this,coolStart.isChecked(),chargingStart.isChecked());
+    }
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        if (busy || selectingDestination) {
+            Toast.makeText(this,"正在处理任务，请完成后再分享。",Toast.LENGTH_LONG).show();
+            return;
+        }
+        shared(intent);
+    }
+    private void shared(Intent intent) {
+        if(!Intent.ACTION_SEND.equals(intent.getAction()))return;
+        try {
+            Uri uri=Build.VERSION.SDK_INT>=33 ? intent.getParcelableExtra(Intent.EXTRA_STREAM,Uri.class) :
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM);
+            if(uri==null && intent.getClipData()!=null && intent.getClipData().getItemCount()==1)
+                uri=intent.getClipData().getItemAt(0).getUri();
+            if(uri==null || !"content".equals(uri.getScheme()) ||
+                    (intent.getFlags() & Intent.FLAG_GRANT_READ_URI_PERMISSION)==0)
+                throw new IllegalArgumentException();
+            selectSource(uri);
+        } catch (RuntimeException e) { status.setText("无法读取分享的视频，请使用系统文件面板选择原片。"); }
+    }
+    private void selectSource(Uri uri) {
+        source=uri;clearVerified();name="video.mp4";inputSize=-1;
+        try (Cursor c = getContentResolver().query(uri,new String[]{OpenableColumns.DISPLAY_NAME,OpenableColumns.SIZE},null,null,null)) {
+            if (c!=null && c.moveToFirst()) {
+                if (!c.isNull(0))name=safeName(c.getString(0));
+                if (!c.isNull(1))inputSize=c.getLong(1);
+            }
+        } catch (RuntimeException ignored) { }
+        selected.setText(name);status.setText("已选择原片，请核对处理方式。");updateControls();
+    }
+    private static String safeName(String title){
+        title=title.replace('/','_').replace((char)92,'_').replaceAll("[\\p{Cntrl}]","_");
+        return title.length()>180?title.substring(title.length()-180):title;
+    }
+    boolean hasPending(String key){return pendingKeys.contains(key);}
+    private void refreshPending(){
+        List<PendingExport> entries=PendingExport.list(pendingDir);
+        pendingKeys.clear();
+        for(PendingExport item:entries)if(!item.watchKey.isEmpty())pendingKeys.add(item.watchKey);
+        waiting.setVisibility(entries.isEmpty()?View.GONE:View.VISIBLE);
+        waiting.setText("待保存成品 · "+entries.size()+" 项（可重启后另存）");
+    }
+    private void restore(PendingExport item)throws IOException{
+        clearVerified();
+        pending=item;verifiedSource=Uri.parse(item.sourceUri);exportName=item.name;
+        if(item.count>0)verifiedParts=new SplitFiles(item);
+        else verified=item.media;
+    }
+    private void showPending(){
+        List<PendingExport> entries=PendingExport.list(pendingDir);
+        String[] titles=new String[entries.size()];
+        for(int i=0;i<entries.size();i++){
+            PendingExport x=entries.get(i);
+            titles[i]=safeName(x.name)+" · "+(x.count>0?x.count+" 段 · ":"")+
+                    String.format(Locale.ROOT,"%.2f MiB",x.bytes/1048576d);
+        }
+        new android.app.AlertDialog.Builder(this).setTitle("已校验 · 待保存")
+            .setItems(titles,(dlg,index)->{
+                PendingExport entry=entries.get(index);
+                new android.app.AlertDialog.Builder(this).setTitle(titles[index])
+                    .setMessage("可直接选择新的保存位置，无需重新编码。另存成功后将清除本机暂存。")
+                    .setPositiveButton("另存",(d,n)->{
+                        if(busy || selectingDestination)return;
+                        try {restore(entry);updateControls();chooseDestination();}
+                        catch(IOException e){status.setText(e.getMessage());}
+                    })
+                    .setNeutralButton("放弃暂存",(d,n)->new android.app.AlertDialog.Builder(this)
+                        .setMessage("确认删除这份待保存成品？原视频保留。")
+                        .setNegativeButton("取消",null).setPositiveButton("删除",(d2,k)->{
+                            if(busy || selectingDestination)return;
+                            try {
+                                if(pending!=null && pending.media.equals(entry.media))clearVerified();
+                                entry.remove();refreshPending();updateControls();
+                            } catch(IOException e){status.setText(e.getMessage());}
+                        }).show())
+                    .setNegativeButton("返回",null).show();
+            }).setNegativeButton("关闭",null).show();
+    }
+    private void chooseDestination(){
+        if(busy||selectingDestination||(verifiedParts==null&&verified==null))return;
+        selectingDestination=true;
+        try{
+            if(verifiedParts!=null) {
+                startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION),3);
+            } else {
+                String ext=verified.getName().substring(verified.getName().lastIndexOf('.')+1);
+                Intent create=new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                        .setType(SplitFiles.mime(ext)).putExtra(Intent.EXTRA_TITLE,
+                        safeName(exportName).replaceFirst("(?i)[.](mp4|mkv|mov|m4v)$","")+"_export."+ext);
+                startActivityForResult(create,2);
+            }
+        }catch(RuntimeException e){selectingDestination=false;status.setText("无法打开系统保存面板。");}
+    }
+    @Override protected void onSaveInstanceState(Bundle out){
+        super.onSaveInstanceState(out);
+        if(selectingDestination&&pending!=null)out.putString("saving",pending.media.getName());
     }
     @Override protected void onActivityResult(int code,int result,Intent data) {
         super.onActivityResult(code,result,data);
-        if (watch != null && watch.receiveTree(code,result,data)) return;
-        if (result != RESULT_OK || data == null || data.getData() == null) return;
-        Uri uri = data.getData();
-        if (!"content".equals(uri.getScheme())) return;
-        if (code == 1 && !busy) {
-            source = uri; clearVerified(); name = "video.mp4"; inputSize = -1;
-            try (Cursor c = getContentResolver().query(uri,new String[]{OpenableColumns.DISPLAY_NAME,OpenableColumns.SIZE},null,null,null)) {
-                if (c != null && c.moveToFirst()) {
-                    if (!c.isNull(0)) name = c.getString(0);
-                    if (!c.isNull(1)) inputSize = c.getLong(1);
-                }
-            } catch (RuntimeException ignored) { }
-            selected.setText(name); status.setText("可开始兼容导出。"); updateControls();
-        } else if (code == 3 && verifiedParts!=null && !busy) {
-            final SplitFiles parts=verifiedParts;final String original=name;
-            busy=true;updateControls();
-            worker.execute(()->{
-                try {
-                    String output=parts.save(getContentResolver(),uri,original,
-                            count->main.post(()->{if (!isDestroyed())status.setText("已保存并回读 "+count+" 段…");}));
-                    main.post(()->{if (!isDestroyed()){clearVerified();saved("已保存全部分段 · "+output);}});
-                } catch(Exception e){main.post(()->saved("保存失败，可重试。"+e.getMessage()));}
-            });
-        } else if (code == 2 && verified != null && !busy) {
-            if (uri.equals(source)) { status.setText("请选择另一个文件，原片和成品不能共用目标。"); return; }
-            final File ready = verified; busy = true; updateControls();
-            worker.execute(() -> {
-                try (InputStream in = new FileInputStream(ready); OutputStream out = getContentResolver().openOutputStream(uri, "wt")) {
-                    if (out == null || copy(in, out, () -> false) != ready.length()) throw new IOException("保存长度不一致。");
-                } catch (Exception ex) { main.post(() -> saved("保存失败，目标可能不完整。"+ex.getMessage())); return; }
-                main.post(() -> saved("已保存 " + ready.length() + " 字节。"));
-            });
+        if(watch!=null && watch.receiveTree(code,result,data))return;
+        if(code==2||code==3){selectingDestination=false;updateControls();}
+        if(result!=RESULT_OK||data==null||data.getData()==null)return;
+        Uri uri=data.getData();
+        if(!"content".equals(uri.getScheme()))return;
+        if(code==1&&!busy){selectSource(uri);return;}
+        if(busy||!(code==2&&verified!=null || code==3&&verifiedParts!=null))return;
+        if(uri.equals(verifiedSource) || uri.equals(source)){
+            status.setText("请选择另一个文件，原片和成品不能共用目标。");return;
         }
+        final PendingExport item=pending;
+        final File ready=verified;
+        final SplitFiles parts=verifiedParts;
+        final String original=safeName(exportName);
+        busy=true;updateControls();
+        worker.execute(()->{
+            String message;
+            try{
+                if(parts!=null && item!=null)item.check();
+                if(parts!=null){
+                    String output=parts.save(getContentResolver(),uri,original,
+                            count->main.post(()->{if(!isDestroyed())status.setText("已保存并回读 "+count+" 段…");}));
+                    message="已保存全部分段 · "+output;
+                }else{
+                    java.security.MessageDigest hash=PendingExport.sha();
+                    try(InputStream in=new java.security.DigestInputStream(new FileInputStream(ready),hash);
+                        OutputStream out=getContentResolver().openOutputStream(uri,"wt")){
+                        if(out==null||copy(in,out,()->false)!=ready.length() )
+                            throw new IOException("保存长度或内容不一致。");
+                    }
+                    byte[] expected=hash.digest();
+                    if(item!=null&&!item.matches(expected))throw new IOException("待保存文件内容改变，无法交付。");
+                    try(InputStream back=getContentResolver().openInputStream(uri)){
+                        if(back==null||!java.util.Arrays.equals(expected,PendingExport.digest(back,()->false)))
+                            throw new IOException("保存后回读校验失败。");
+                    }
+                    message="已保存 "+ready.length()+" 字节。";
+                }
+                if(item!=null){watch.completeManual(item);item.remove();}
+                final String done=message;
+                main.post(()->{if(!isDestroyed()){clearVerified();refreshPending();saved(done);}});
+            } catch(Exception e){main.post(()->saved("保存失败，请选择其他位置重试。"+e.getMessage()));}
+        });
     }
     private void saved(String message) { if (!isDestroyed()) { busy = false; status.append("\n"+message); updateControls(); } }
     private interface Stop { boolean stopped(); }
@@ -325,10 +477,10 @@ public final class MainActivity extends Activity {
         return new JSONObject().put("op", op).put("limit", cap.getText().toString())
                 .put("factor", factor.getText().toString()).put("angle", rotation.getSelectedItemPosition()*90)
                 .put("mirror", mirror.getSelectedItemPosition()).put("pitch", changePitch.isChecked())
-                .put("audio",audioPolicy.getSelectedItemPosition()).put("cpu",cpu.isChecked())
+                .put("resumeCpu",resumeCpu.isChecked()).put("audio",audioPolicy.getSelectedItemPosition()).put("cpu",cpu.isChecked())
                 .put("audioEncoder",audioEncoder.getSelectedItemPosition()).put("npu", npu.isChecked());
     }
-    boolean watchReady() { return foreground && !busy && automatic == null && verified == null && verifiedParts == null && !isDestroyed(); }
+    boolean watchReady() { return foreground && !busy && !selectingDestination && automatic == null && verified == null && verifiedParts == null && !isDestroyed(); }
     boolean watchConfigurable() { return !busy && automatic == null && !isDestroyed(); }
     void beginWatched(FolderWatch.Item entry, JSONObject preset) {
         if (!watchReady()) return;
@@ -336,7 +488,9 @@ public final class MainActivity extends Activity {
         begin(entry.uri, entry.size, preset);
     }
     private void begin() {
-        if (busy || source == null) return;
+        if (busy || selectingDestination || source == null) return;
+        String reason=startRestriction();
+        if(!reason.isEmpty()){status.setText(reason+"。可在电量与温控中修改启动条件。");return;}
         if (operation.getSelectedItemPosition()==4) {beginSplit();return;}
         try { begin(source, inputSize, watchPreset()); }
         catch(Exception e) { status.setText("请输入有效的大小或倍速。"); }
@@ -361,32 +515,36 @@ public final class MainActivity extends Activity {
             us=mode==0?0:SplitFiles.durationUs(partSeconds.getText().toString());
             ext=SplitFiles.extension(name);
             clearVerified();
-            job=new Job(source,Long.MAX_VALUE,File.createTempFile("fs-split-","."+ext,getCacheDir()),new JSONObject());
+            job=new Job(source,Long.MAX_VALUE,File.createTempFile("fs-split-","."+ext,CheckpointStore.cache(getCacheDir())),new JSONObject());
         } catch(Exception e){status.setText("导出失败 · 请核对封装、每段大小或时长。");return;}
         Job j=job;busy=true;keepRunning(j);updateControls();
         status.setText("读取原片，准备拆分…");bar.setIndeterminate(true);
         worker.execute(()->{
             try {
-                try(InputStream in=getContentResolver().openInputStream(j.source); OutputStream out=new FileOutputStream(j.temp)){
-                    if(copy(in,out,j.stopped::get)==0)throw new IOException("原文件为空。");
-                }
-                j.parts=new SplitFiles(this,ext);
-                int count=j.parts.create(j.temp,limit,us,j.stopped::get,
+                if(readSource(j,j.temp,true)==0)throw new IOException("原文件为空。");
+                j.checkpoint=checkpoints.open(j.identity,"split-1:"+ext+":"+limit+":"+us);
+                j.parts=new SplitFiles(j.temp.getParentFile(),ext);
+                int count=j.parts.create(j.temp,j.checkpoint,limit,us,j.stopped::get,
                         p->main.post(()->{
                             if(!active(j))return;
                             bar.setIndeterminate(false);bar.setProgress(p);status.setText("原码流拆分与校验 · "+p+"%");
                         }));
                 j.temp.delete();
-                main.post(()->{
-                    if(!active(j))return;
-                    ExportService.end(this,j.revoke);
-                    verifiedParts=j.parts;j.parts=null;job=null;busy=false;
-                    status.setText(String.format(Locale.ROOT,"校验通过 · %d 段 · %.3f 秒",count,(SystemClock.elapsedRealtime()-j.start)/1000.0));
-                    updateControls();
-                });
+                main.post(()->finishReady(j,"",count));
             } catch(Exception e){main.post(()->fail(j,e));}
               catch(LinkageError e){main.post(()->fail(j,new IOException("无法加载原生拆分引擎。")));}
         });
+    }
+    private long readSource(Job j,File target,boolean identify)throws IOException{
+        try(InputStream in=getContentResolver().openInputStream(j.source);
+            OutputStream out=new FileOutputStream(target)){
+            if(in==null)throw new IOException("无法打开视频。");
+            if(!identify)return copy(in,out,j.stopped::get);
+            java.security.MessageDigest sha=PendingExport.sha();
+            long size=copy(new java.security.DigestInputStream(in,sha),out,j.stopped::get);
+            j.identity=sha.digest();
+            return size;
+        }
     }
     private void begin(Uri input, long reportedBytes, JSONObject settings) {
         final boolean automated = automatic != null;
@@ -401,7 +559,7 @@ public final class MainActivity extends Activity {
                     (extension.equals("mov")||extension.equals("m4v"))))
                 throw new IOException("此操作不支持当前封装。MOV 和 M4V 指定大小请勾选 CPU。");
             if(mkv&&op!=0)throw new IOException("MKV 目前仅支持指定大小压缩。");
-            clearVerified(); job = new Job(input,bytes,File.createTempFile("fs-native-","."+extension, getCacheDir()),settings);
+            clearVerified(); job = new Job(input,bytes,File.createTempFile("fs-native-","."+extension, CheckpointStore.cache(getCacheDir())),settings);
             keepRunning(job);
             if(op!=0) {
                 startEdit(job,op,speed,settings.getInt("angle"),settings.getInt("mirror"),settings.getBoolean("pitch"));
@@ -416,10 +574,8 @@ public final class MainActivity extends Activity {
             try {
                 j.inputBytes = reportedBytes;
                 if(j.temp.getName().endsWith(".mkv")) {
-                    j.mkv=new MkvJob(getCacheDir(),j.cpu,j.stopped::get);
-                    try(InputStream in=getContentResolver().openInputStream(j.source);OutputStream out=new FileOutputStream(j.mkv.source)) {
-                        j.inputBytes=copy(in,out,j.stopped::get);
-                    }
+                    j.mkv=new MkvJob(CheckpointStore.cache(getCacheDir()),j.cpu,j.stopped::get);
+                    j.inputBytes=readSource(j,j.mkv.source,j.cpu&&j.resumeCpu&&NativeEngine.INCLUDED);
                     if(j.inputBytes==0)throw new IOException("原文件为空。");
                     if(j.inputBytes<j.cap) {
                         java.nio.file.Files.move(j.mkv.source.toPath(),j.temp.toPath(),java.nio.file.StandardCopyOption.REPLACE_EXISTING);
@@ -434,15 +590,13 @@ public final class MainActivity extends Activity {
                 boolean nativeMovie=j.cpu&&NativeEngine.INCLUDED;
                 if (nativeMovie || j.inputBytes < 0 || j.inputBytes < j.cap) {
                     // Providers can omit or misreport size; count the actual stream before accepting it.
-                    try (InputStream in=getContentResolver().openInputStream(j.source); OutputStream out=new FileOutputStream(j.temp)) {
-                        j.inputBytes=copy(in,out,j.stopped::get);
-                    }
+                    j.inputBytes=readSource(j,j.temp,false);
                     if (j.inputBytes == 0) throw new IOException("原文件为空。");
                     if (automated && j.inputBytes < j.cap) new Mp4Edit(j.temp);
                     if (j.inputBytes < j.cap) { main.post(() -> finish(j,"原片已低于上限，按字节复制")); return; }
                 }
                 if(nativeMovie) {
-                    j.editFile=File.createTempFile("fs-native-movie-",".mp4",getCacheDir());
+                    j.editFile=File.createTempFile("fs-native-movie-",".mp4",CheckpointStore.cache(getCacheDir()));
                     java.nio.file.Files.move(j.temp.toPath(),j.editFile.toPath(),java.nio.file.StandardCopyOption.REPLACE_EXISTING);
                     encodeMovie(j); return;
                 }
@@ -511,10 +665,10 @@ public final class MainActivity extends Activity {
                 if(audio) {
                     MediaCheck.requireEditableAac(j.temp,j.cpu);
                     if(movie.hasDelayedAudio()){
-                        j.audioInput=File.createTempFile("fs-native-aac-input-",".mp4",getCacheDir());
+                        j.audioInput=File.createTempFile("fs-native-aac-input-",".mp4",CheckpointStore.cache(getCacheDir()));
                         movie.writeUndelayedAudio(j.audioInput,j.stopped::get);
                     }
-                    j.audioFile=File.createTempFile("fs-native-audio-",".mp4",getCacheDir());
+                    j.audioFile=File.createTempFile("fs-native-audio-",".mp4",CheckpointStore.cache(getCacheDir()));
                     if(!j.audioFile.delete())throw new IOException("无法创建临时音轨。");
                     main.post(()->encodeEditedAudio(j,movie,speed,pitch,op==3));
                 } else completeEdit(j,movie,speed,op==3);
@@ -550,7 +704,7 @@ public final class MainActivity extends Activity {
         if(j.audioFile!=null)j.audioFile.delete();
         if(!compress || j.temp.length()<j.cap){main.post(()->finish(j,"变速时间轴已校验，保留原视频包"));return;}
         if(!movie.plainAvForCompression())throw new IOException("系统兼容压缩不能保留额外轨道或章节，请使用仅变速。");
-        j.editFile=File.createTempFile("fs-native-retimed-",".mp4",getCacheDir());
+        j.editFile=File.createTempFile("fs-native-retimed-",".mp4",CheckpointStore.cache(getCacheDir()));
         if(!j.temp.renameTo(j.editFile))throw new IOException("无法暂存变速文件。");
         j.source=Uri.fromFile(j.editFile);
         if(j.cpu && NativeEngine.INCLUDED){encodeMovie(j);return;}
@@ -558,7 +712,8 @@ public final class MainActivity extends Activity {
         j.inputBytes=j.editFile.length();
         prepareCompression(j);
     }
-    private static void cleanInputs(Job j){if(j.parts!=null)j.parts.clear();if(j.mkv!=null)j.mkv.close();if(j.editFile!=null)j.editFile.delete();if(j.audioFile!=null)j.audioFile.delete();if(j.audioInput!=null)j.audioInput.delete();}
+    private static void cleanInputs(Job j){if(j.parts!=null)j.parts.clear();cleanSingleInputs(j);}
+    private static void cleanSingleInputs(Job j){if(j.mkv!=null)j.mkv.close();if(j.editFile!=null)j.editFile.delete();if(j.audioFile!=null)j.audioFile.delete();if(j.audioInput!=null)j.audioInput.delete();}
     private boolean active(Job j) { return job == j && !j.stopped.get() && !isDestroyed(); }
     private static boolean kirin980() {
         return Build.VERSION.SDK_INT == 29 && "LYA-AL10".equalsIgnoreCase(Build.MODEL) &&
@@ -671,6 +826,17 @@ public final class MainActivity extends Activity {
             transformer.start(item.build(),target.toString()); updateProgress(j, transformer);
         } catch(Exception e) { if (trial) trialFailed(j, e); else fail(j,e); }
     }
+    private void awaitPower(Job j)throws IOException{
+        android.content.SharedPreferences settings=getSharedPreferences("energy",0);
+        String previous="";
+        while(!j.stopped.get()){
+            String reason=PowerPolicy.reason(this,settings.getBoolean("thermal",true),settings.getBoolean("charging",false));
+            if(reason.isEmpty())return;
+            if(!previous.equals(reason)){report(j,"已保留断点 · "+reason);previous=reason;}
+            SystemClock.sleep(1000);
+        }
+        throw new IOException("已取消。");
+    }
     private void encodeNative(Job j) {
         int attempt = j.attempt;
         String codec = "video/hevc".equals(j.before.videoMime)?"libx265":"libx264";
@@ -678,7 +844,14 @@ public final class MainActivity extends Activity {
         status.setText(heading);
         worker.execute(() -> {
             try {
-                j.nativeEngine.encode(j.mkv, j.before, j.bitrate, j.stopped::get, frames -> main.post(() -> {
+                File parts=null;
+                if(j.resumeCpu && j.identity!=null && j.before.durationUs>=120_000_000L){
+                    j.checkpoint=checkpoints.open(j.identity,"mkv-cpu-1:"+j.cap+":"+j.policy+":"+j.audioEncoder+
+                            ":"+NativeEngine.load()+":"+android.os.Build.SUPPORTED_ABIS[0]);
+                    parts=new File(j.checkpoint,"rate-"+j.bitrate);
+                    java.nio.file.Files.createDirectories(parts.toPath());
+                }
+                j.nativeEngine.encode(j.mkv,j.before,j.bitrate,j.stopped::get,parts,()->awaitPower(j),frames -> main.post(() -> {
                     if (!active(j) || j.attempt != attempt) return;
                     bar.setProgress((int)Math.min(99, frames * 100L / j.before.videoCount));
                     status.setText(heading + "\n" + frames + " / " + j.before.videoCount + " 帧");
@@ -737,31 +910,67 @@ public final class MainActivity extends Activity {
     private void finish(Job j,String message) {
         if (!active(j)) return;
         if (j.temp.length() <= 0 || j.temp.length() >= j.cap) { fail(j,new IOException("成品大小未通过校验。")); return; }
-        ExportService.end(this,j.revoke);cleanInputs(j);verified=j.temp; job=null; busy=false;
-        Log.i(EXPORT_LOG, "verified bytes=" + verified.length() + " attempts=" + j.attempt + " total_ms="
-                + (SystemClock.elapsedRealtime()-j.start) + " " + message);
-        long elapsed = SystemClock.elapsedRealtime() - j.start;
-        String timing = String.format(Locale.ROOT,"校验通过 · %,d 字节 · %.3f 秒", verified.length(),elapsed/1000.0);
-        String rounds = j.attempt > 0 ? " · " + j.attempt + " 轮" : "";
-        if (j.attempt > 1) rounds += String.format(Locale.ROOT,"\n首轮 %,d 字节",j.firstBytes);
-        status.setText(message + "\n" + timing + rounds);
-        if (automatic != null) {
-            FolderWatch.Item item = automatic;
-            File product = verified;
-            verified = null; busy = true;
-            worker.execute(() -> {
-                String outcome;
-                try { outcome = "已自动保存 · " + watch.saveChecked(item,product); }
-                catch (Exception e) { outcome = "自动保存失败 · " + e.getMessage(); watch.recordFailure(item, outcome); }
-                product.delete();
-                final String result = outcome;
-                main.post(() -> {
-                    if (isDestroyed()) return;
-                    automatic = null; busy = false; watch.note(result); updateControls();
-                });
+        finishReady(j,message,0);
+    }
+    private void finishReady(Job j,String message,int count) {
+        if(!active(j))return;
+        cleanSingleInputs(j);
+        final FolderWatch.Item item=automatic;
+        final String original=item==null?name:item.name;
+        final Uri initial=item==null?source:item.uri;
+        final File ready=count>0?j.parts.folder:j.temp;
+        final long bytes=ready.length();
+        status.setText("登记待保存成品与完整校验摘要…");
+        worker.execute(()->{
+            PendingExport entry=null;
+            String result="";
+            boolean saved=false;
+            try {
+                entry=PendingExport.stage(pendingDir,ready,safeName(original),initial.toString(),
+                        item==null?"":item.key,SplitFiles.extension(original),count,j.stopped::get);
+            } catch(Exception e){
+                result="存储空间不足，无法持久化。请勿退出，请立即另存。";
+            }
+            if(entry!=null && j.checkpoint!=null)try{checkpoints.discard(j.checkpoint);}
+                catch(IOException cleanup){result="断点未清理，可在电量与温控设置中手动清理。";}
+            if(item!=null && entry!=null && !j.stopped.get()) {
+                try{
+                    result="已自动保存 · "+watch.saveChecked(item,entry.media,entry);
+                    saved=true;entry.remove();
+                }catch(Exception e){
+                    result=(saved?"成品已保存，暂存清理失败 · ":"自动保存失败，请到待保存成品中另存 · ")+e.getMessage();
+                    if(!saved)watch.recordFailure(item,result);
+                }
+            }
+            final String statusMessage=result;
+            final PendingExport record=entry;
+            final boolean delivered=saved;
+            main.post(()->{
+                if(!active(j)){if(!isDestroyed())refreshPending();return;}
+                ExportService.end(this,j.revoke);job=null;busy=false;automatic=null;
+                if(!delivered) {
+                    if(record==null){
+                        verifiedSource=initial;exportName=original;
+                        if(count>0)verifiedParts=j.parts;
+                        else verified=j.temp;
+                    } else if(item==null)try{restore(record);}catch(IOException e){status.setText(e.getMessage());}
+                }
+                j.parts=null;
+                refreshPending();
+                if(item!=null)watch.note(statusMessage);
+                long elapsed=SystemClock.elapsedRealtime()-j.start;
+                if(count>0)status.setText(String.format(Locale.ROOT,"校验通过 · %d 段 · %.3f 秒",count,elapsed/1000d));
+                else {
+                    Log.i(EXPORT_LOG, "verified bytes=" + bytes + " attempts=" + j.attempt + " total_ms="+elapsed+" "+message);
+                    String timing=String.format(Locale.ROOT,"校验通过 · %,d 字节 · %.3f 秒",bytes,elapsed/1000d);
+                    String rounds=j.attempt>0?" · "+j.attempt+" 轮":"";
+                    if(j.attempt>1)rounds+=String.format(Locale.ROOT,"\n首轮 %,d 字节",j.firstBytes);
+                    status.setText(message+"\n"+timing+rounds);
+                }
+                if(!statusMessage.isEmpty())status.append("\n"+statusMessage);
+                updateControls();
             });
-        }
-        updateControls();
+        });
     }
     private void fail(Job j,Exception ex) {
         if (!active(j)) return;
@@ -781,11 +990,15 @@ public final class MainActivity extends Activity {
         if (j.nativeEngine != null) j.nativeEngine.cancel();
         transformer=null; job=null; busy=false; worker.execute(()->{j.temp.delete();cleanInputs(j);});
         if (automatic != null && !isFinishing() && !isDestroyed()) watchFailed("已取消");
-        status.setText("已取消。"); updateControls();
+        status.setText(j.checkpoint==null?"已取消。":"已取消。重新选择相同原片和设置可复用已完成分段。"); updateControls();
     }
     private void clearVerified() {
-        if (verifiedParts!=null) {SplitFiles ready=verifiedParts;verifiedParts=null;worker.execute(ready::clear);}
-        if (verified != null) { verified.delete(); verified=null; } }
+        if(pending==null){
+            if(verifiedParts!=null)worker.execute(verifiedParts::clear);
+            if(verified!=null)verified.delete();
+        }
+        pending=null;verifiedParts=null;verified=null;verifiedSource=null;exportName=null;
+    }
     @Override protected void onResume() {
         super.onResume(); foreground = true;
         if (watch != null) watch.resume();
@@ -798,8 +1011,10 @@ public final class MainActivity extends Activity {
         automatic = null;
         if (watch != null) watch.close();
         stopJob();
-        if (verifiedParts!=null){SplitFiles ready=verifiedParts;verifiedParts=null;worker.execute(ready::clear);}
-        if (verified != null) { File f = verified; verified = null; worker.execute(f::delete); }
-        main.removeCallbacksAndMessages(null); worker.shutdown(); super.onDestroy();
+        if(pending==null){
+            if(verifiedParts!=null)worker.execute(verifiedParts::clear);
+            if(verified!=null)worker.execute(verified::delete);
+        }
+        main.removeCallbacksAndMessages(null); super.onDestroy();
     }
 }

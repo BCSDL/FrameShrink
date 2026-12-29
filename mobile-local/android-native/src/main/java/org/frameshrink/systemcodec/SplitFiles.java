@@ -1,7 +1,6 @@
 package org.frameshrink.systemcodec;
 
 import android.content.ContentResolver;
-import android.content.Context;
 import android.net.Uri;
 import android.provider.DocumentsContract;
 import java.io.File;
@@ -45,14 +44,22 @@ final class SplitFiles {
             default: return "video/mp4";
         }
     }
-    SplitFiles(Context context,String extension) throws IOException {
+    SplitFiles(File cache,String extension) throws IOException {
         this.extension=extension;
-        folder=Files.createTempDirectory(context.getCacheDir().toPath(),"fs-parts-").toFile();
+        folder=Files.createTempDirectory(cache.toPath(),"fs-parts-").toFile();
     }
-    int create(File source,long bytes,long us,BooleanSupplier stopped,IntConsumer progress) throws IOException {
+    SplitFiles(PendingExport record) throws IOException {
+        if(record.count<=0)throw new IOException("无可保存分段。");
+        folder=record.media;
+        extension=record.ext;
+        parts=new File[record.count];
+        for(int i=0;i<parts.length;i++)
+            parts[i]=new File(folder,String.format(Locale.ROOT,"part-%05d.%s",i+1,extension));
+    }
+    int create(File source,File checkpoint,long bytes,long us,BooleanSupplier stopped,IntConsumer progress) throws IOException {
         if (bytes >= source.length()) throw new IOException("每段大小上限必须小于原片大小。");
         if (bytes < 0 || us < 0 || (bytes == 0 && us == 0)) throw new IOException("请输入每段大小或时长。");
-        parts=NativeSplit.split(source,folder,bytes,us,stopped,progress);
+        parts=NativeSplit.split(source,folder,checkpoint,bytes,us,stopped,progress);
         if (parts == null || parts.length == 0) throw new IOException("没有可交付的分段。");
         for (File part:parts) {
             if (stopped.getAsBoolean()) throw new IOException("已取消。");

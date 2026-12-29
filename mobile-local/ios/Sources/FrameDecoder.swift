@@ -43,6 +43,39 @@ final class FrameDecoder {
     }
 
     private let packets = Packets()
+    private var lengthWidth: Int = 0
+    private(set) var hdr = StaticHDR()
+
+    // Only read HEVC NAL headers and SEI payloads, never copy a large slice.
+    private func readHDR(_ sample: CMSampleBuffer) throws {
+        guard let block = sample.dataBuffer else { throw ExportError.message("缺少 HEVC 数据") }
+        let size = CMBlockBufferGetDataLength(block)
+        func bytes(_ offset: Int, _ count: Int) throws -> Data {
+            guard count > 0, count <= 4_194_304, offset <= size-count else {
+                throw ExportError.message("HEVC 元数据长度无效")
+            }
+            var data = Data(count:count)
+            let code = data.withUnsafeMutableBytes {
+                CMBlockBufferCopyDataBytes(block,atOffset:offset,dataLength:count,destination:$0.baseAddress!)
+            }
+            guard code == noErr else { throw ExportError.message("无法读取 HEVC 元数据") }
+            return data
+        }
+        var pos = 0
+        while pos < size {
+            let header = try bytes(pos,lengthWidth+2)
+            let count = header.prefix(lengthWidth).reduce(0) { ($0 << 8) + Int($1) }
+            pos += lengthWidth
+            guard count >= 2, count <= size-pos else { throw ExportError.message("HEVC 视频帧损坏") }
+            switch (header[lengthWidth] >> 1) & 63 {
+            case 62,63: throw ExportError.message("无法原样保留杜比视界增强数据，请使用原码流")
+            case 39,40: try hdr.readSEI(bytes(pos+2,count-2))
+            default: break
+            }
+            pos += count
+        }
+    }
+
     struct Frame {
         let pixel: CVPixelBuffer
         let time: CMTime
@@ -62,6 +95,12 @@ final class FrameDecoder {
 
     init(_ description: CMFormatDescription, pixels: OSType, cpu: Bool) throws {
         self.cpu = cpu
+        if CMFormatDescriptionGetMediaSubType(description) == kCMVideoCodecType_HEVC,
+           let props = CMFormatDescriptionGetExtensions(description) as NSDictionary?,
+           let atoms = props[kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms] as? NSDictionary,
+           let hevc = atoms["hvcC"] as? Data, hevc.count >= 23 {
+            lengthWidth = Int(hevc[21] & 3)+1
+        }
         #if !targetEnvironment(simulator)
         guard #available(iOS 17.0, *) else {
             guard !cpu, VTIsHardwareDecodeSupported(CMFormatDescriptionGetMediaSubType(description))
@@ -93,6 +132,7 @@ final class FrameDecoder {
         while true {
             while !finished && lookahead.count < 17 {
                 guard let packet = try packets.next(lane) else { finished = true; break }
+                if lengthWidth > 0 { try readHDR(packet) }
                 lookahead.append(packet)
             }
             // The VT callback uses the output PTS, including edit-list offsets.

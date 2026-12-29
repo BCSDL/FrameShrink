@@ -12,7 +12,7 @@ import java.security.NoSuchAlgorithmException;
 import java.util.Arrays;
 import java.util.function.BooleanSupplier;
 
-/** Inspect every sample header; only copied AAC payloads are read into Java. */
+/** Check compressed packets for late HDR events and hash copied AAC payloads. */
 final class MediaCheck {
     long durationUs, audioBytes, videoCount, audioCount, firstAudioUs;
     int width, height, rotation, sampleRate, channels;
@@ -97,6 +97,8 @@ final class MediaCheck {
         catch (NoSuchAlgorithmException e) { throw new AssertionError(e); }
         ByteBuffer buf = ByteBuffer.allocateDirect(8192);
         ByteBuffer timestamp = ByteBuffer.allocate(8);
+        HdrGuard guard=new HdrGuard("video/hevc".equals(info.videoMime));
+        ByteBuffer packet=ByteBuffer.allocate(65536);
         while (ex.getSampleTrackIndex() >= 0) {
             if (stopped.getAsBoolean()) throw new IOException("已取消。");
             if ((ex.getSampleFlags() & MediaExtractor.SAMPLE_FLAG_ENCRYPTED) != 0)
@@ -113,7 +115,15 @@ final class MediaCheck {
                 timing.update(timestamp.array());
                 timestamp.clear(); timestamp.putLong(size); hash.update(timestamp.array());
                 hash.update(buf); info.audioCount++; info.audioBytes += size;
-            } else info.videoCount++;
+            } else {
+                long size=ex.getSampleSize();
+                if(size<=0||size>32*1024*1024)throw new IOException("视频包大小异常。");
+                if(packet.capacity()<size)packet=ByteBuffer.allocate(Math.max((int)size,packet.capacity()*2));
+                packet.clear();
+                if(ex.readSampleData(packet,0)!=size)throw new IOException("无法核对视频包。");
+                guard.annexB(packet.array(),(int)size);
+                info.videoCount++;
+            }
             if (!ex.advance()) break;
         }
         if (info.videoCount == 0 || (info.audio && info.audioCount == 0)) throw new IOException("轨道中没有有效的媒体包。");

@@ -33,7 +33,9 @@ final class SplitTests: XCTestCase {
         defer { try? fm.removeItem(at: dir) }
         XCTAssertThrowsError(try NativeSplit.run(source, into: dir, bytes: 100, micros: 0) { _ in })
         XCTAssertFalse(fm.fileExists(atPath: dir.path))
-        let n = try NativeSplit.run(source, into: dir, bytes: 0, micros: 2_100_000) { _ in }
+        let checkpoint = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? fm.removeItem(at: checkpoint) }
+        let n = try NativeSplit.run(source, into: dir, bytes: 0, micros: 2_100_000, checkpoint: checkpoint) { _ in }
         XCTAssertEqual(n, 3)
         var frames: [Data] = []
         for i in 1...n {

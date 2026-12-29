@@ -20,12 +20,17 @@
 #include <sys/stat.h>
 #ifdef _WIN32
 #include <io.h>
+#include <windows.h>
+#define fs_link(a,b) (CreateHardLinkA(b, a, NULL) ? 0 : -1)
+#define fs_unlink _unlink
 #define fs_write _write
 #define fs_close _close
 #define fs_seek _lseeki64
 #define fs_new(path) _open(path, _O_CREAT|_O_EXCL|_O_BINARY|_O_RDWR, _S_IREAD|_S_IWRITE)
 #else
 #include <unistd.h>
+#define fs_link link
+#define fs_unlink unlink
 #include <strings.h>
 #define fs_write write
 #define fs_close close
@@ -42,16 +47,21 @@
 enum { TRACKS = 64, PARTS = 10000, MAX_KEYS = 1000000, MAX_SUBS = 500000,
        MAX_OPEN = 16, BUFFER = 128 * 1024 };
 #define MAX_TIME (INT64_MAX / 8)
-typedef struct { int64_t time, bytes; int unsafe; } Key;
+typedef struct { int64_t time, bytes; int unsafe; int64_t high_before; } Key;
 typedef struct { int64_t start, end; } Span;
 typedef struct {
-    int begin, end, fd, created;
+    int begin, end, fd, created, published, ready, checked, visited;
     AVFormatContext *mux;
     int64_t written;
     unsigned chapter_count;
 } Part;
 typedef struct {
-    const char *source, *folder, *ext, *format, *demux;
+    const char *source, *folder, *ext, *format, *demux, *checkpoint;
+    char identity[65];
+    struct AVSHA *identity_sha;
+    uint8_t expected[TRACKS][32];
+    int rejected, round, cancelled;
+    int64_t pending, copied;
     int64_t cap, us, file_size, bytes, skew, finish;
     int video, count, tracks, keys, subs, opened, percent;
     int map[TRACKS];
@@ -72,7 +82,11 @@ static int problem(Split *s, const char *message) {
 }
 static int tick(Split *s, int p) {
     if (p > s->percent) s->percent = p;
-    return s->callback && s->callback(s->context, s->percent) ? problem(s, "拆分已取消") : 0;
+    if (s->callback && s->callback(s->context, s->percent)) {
+        s->cancelled = 1;
+        return problem(s, "拆分已取消");
+    }
+    return 0;
 }
 static int64_t micros(int64_t stamp, AVRational base) {
     return av_rescale_q(stamp, base, AV_TIME_BASE_Q);
@@ -156,7 +170,7 @@ static int add_key(Split *s, int64_t time) {
         if (!p) return problem(s, "无法分配关键帧索引");
         s->key = p;
     }
-    s->key[s->keys++] = (Key){ time, s->bytes, 0 };
+    s->key[s->keys++] = (Key){ .time=time, .bytes=s->bytes };
     return 0;
 }
 static int add_caption(Split *s, int64_t pts, int64_t duration) {
@@ -189,6 +203,7 @@ static int scan(Split *s, AVFormatContext *in) {
             if (p->flags & AV_PKT_FLAG_KEY) {
                 if (pts <= video_high) return problem(s, "关键帧顺序异常");
                 if (add_key(s, pts)) return -1;
+                s->key[s->keys - 1].high_before = high;
             }
             if (!s->keys) return problem(s, "首个视频包不是关键帧");
             // An open GOP can contain leading pictures belonging to the old
@@ -197,6 +212,10 @@ static int scan(Split *s, AVFormatContext *in) {
             video_high = FFMAX(video_high, pts);
         } else if (st->codecpar->codec_type == AVMEDIA_TYPE_SUBTITLE) {
             if (add_caption(s, pts, dur)) return -1;
+        }
+        if (s->identity_sha) {
+            int64_t stamps[] = { id, p->pts, p->dts, p->duration, p->flags };
+            av_sha_update(s->identity_sha, (const uint8_t *)stamps, sizeof(stamps));
         }
         s->finish = FFMAX(s->finish, pts + dur);
         s->skew = FFMAX(s->skew, high - pts);
@@ -225,6 +244,19 @@ static int scan(Split *s, AVFormatContext *in) {
         s->finish = video_high + micros(1, av_inv_q(rate));
     }
     if (add_key(s, s->finish)) return -1;
+    for (int i = 0; i < s->tracks; ++i) {
+        if (s->map[i] < 0) continue;
+        av_sha_final(s->before[i], s->expected[i]);
+        if (s->identity_sha) av_sha_update(s->identity_sha, s->expected[i], 32);
+    }
+    if (s->identity_sha) {
+        uint8_t hash[32];
+        av_sha_final(s->identity_sha, hash);
+        for (int i = 0; i < 32; ++i) snprintf(s->identity + 2 * i, 3, "%02x", hash[i]);
+    } else {
+        // The non-resumable API only stages in the caller's new private folder.
+        strcpy(s->identity, "tmp");
+    }
     return tick(s, 30);
 }
 
@@ -247,6 +279,20 @@ static int choose(Split *s) {
 
 static char *filename(const Split *s, int index) {
     return av_asprintf("%s/part-%05d.%s", s->folder, index + 1, s->ext);
+}
+/* Key-range names survive later renumbering. Only a closed segment is
+ * promoted to .ready. A process death leaves a disposable .work file. */
+static char *stage_name(const Split *s, const Part *t, const char *state) {
+    return av_asprintf("%s/.fs-split-v1-%s-%d-%d.%s.%s",
+        s->checkpoint ? s->checkpoint : s->folder, s->identity, t->begin, t->end, s->ext, state);
+}
+static int forget_stage(Split *s, Part *t) {
+    char *path = stage_name(s, t, t->ready ? "ready" : "work");
+    int failed = !path || fs_unlink(path);
+    av_free(path);
+    if (failed) return problem(s, "无法清理拆分临时文件");
+    t->created = t->ready = 0;
+    return 0;
 }
 static int put_bytes(void *ctx, const uint8_t *buf, int size) {
     Part *part = ctx;
@@ -286,22 +332,47 @@ static int close_part(Split *s, Part *t) {
     t->fd = -1;
     release_writer(t);
     --s->opened;
-    return (r < 0 || t->written <= 0) ? problem(s, "分段写入未完成，请检查设备存储空间") : 0;
+    if (r < 0 || t->written <= 0) return problem(s, "分段写入未完成，请检查设备存储空间");
+    if (s->checkpoint) {
+        char *path = stage_name(s, t, "work"), *ready = stage_name(s, t, "ready");
+        int failed = !path || !ready || rename(path, ready);
+        av_free(path);
+        av_free(ready);
+        if (failed) return problem(s, "拆分断点提交失败");
+        t->ready = 1;
+    }
+    return 0;
 }
-static int remove_parts(Split *s) {
+static int clean_parts(Split *s, int rollback) {
     int failed = 0;
     for (int i = 0; i < s->count; ++i) {
         Part *t = &s->parts[i];
         release_writer(t);
-        if (!t->created) continue;
-        char *path = filename(s, i);
-        if (!path || remove(path)) failed = 1;
-        else t->created = 0;
-        t->written = 0;
-        av_free(path);
+        if (t->published && rollback) {
+            char *path = filename(s, i);
+            if (!path || fs_unlink(path)) failed = 1;
+            av_free(path);
+        }
+        if (t->created && (!t->ready || s->rejected) && forget_stage(s, t)) failed = 1;
     }
     s->opened = 0;
     return failed ? problem(s, "临时分段清理失败") : 0;
+}
+
+static int publish(Split *s) {
+    for (int i = 0; i < s->count; ++i) {
+        Part *t = &s->parts[i];
+        char *path = stage_name(s, t, t->ready ? "ready" : "work"), *dest = filename(s, i);
+        // link is atomic, does not replace any existing destination, and
+        // shares blocks with the private checkpoint until the caller clears it.
+        int failed = !path || !dest || fs_link(path, dest);
+        av_free(path);
+        av_free(dest);
+        if (failed) return problem(s, "无法独占交付分段，请使用同一设备中的新本地目录");
+        t->published = 1;
+        if (tick(s, 99)) return -1;
+    }
+    return tick(s, 100);
 }
 
 static int chapters(Split *s, AVFormatContext *in, Part *part) {
@@ -332,7 +403,7 @@ static int start_part(Split *s, AVFormatContext *in, int index) {
     Part *t = &s->parts[index];
     if (t->created || ++s->opened > MAX_OPEN)
         return problem(s, "源轨道交错跨度过大，无法安全拆分");
-    char *path = filename(s, index);
+    char *path = stage_name(s, t, "work");
     if (!path) return problem(s, "分段文件名分配失败");
     t->fd = fs_new(path);
     av_free(path);
@@ -376,10 +447,22 @@ static int locate(Split *s, int64_t pts) {
     }
     return i;
 }
-static int write_parts(Split *s, AVFormatContext *in) {
+/* Only scan source ranges for missing parts. Seek to an earlier key whose
+ * predecessor packets all predate the desired boundary. Start at the head
+ * if no such anchor exists. Every completed set still undergoes the full
+ * per-stream content check, including parts recovered after interruption. */
+static int write_range(Split *s, AVFormatContext *in, int first, int limit, int use_seek) {
     if ((int)in->nb_streams != s->tracks) return problem(s, "源视频轨道发生变化");
     AVPacket *p = s->pkt;
-    int close_index = 0, code;
+    int close_index = first, code;
+    int anchor = s->parts[first].begin;
+    int64_t begin = s->key[anchor].time;
+    while (anchor > 0 && (s->key[anchor].time >= begin - s->skew ||
+                          s->key[anchor].high_before >= begin)) --anchor;
+    if (use_seek && anchor > 0) {
+        int64_t timestamp = av_rescale_q(s->key[anchor].time, AV_TIME_BASE_Q, in->streams[s->video]->time_base);
+        if (av_seek_frame(in, s->video, timestamp, AVSEEK_FLAG_BACKWARD) < 0) return 1;
+    }
     int64_t bytes = 0, high = -MAX_TIME;
     unsigned seq = 0;
     while ((code = av_read_frame(in, p)) >= 0) {
@@ -392,7 +475,13 @@ static int write_parts(Split *s, AVFormatContext *in) {
         if (p->pts == AV_NOPTS_VALUE || pts <= -MAX_TIME || pts >= MAX_TIME)
             return problem(s, "源文件时间轴发生变化");
         high = FFMAX(high, pts);
+        if (!(++seq % 64) && tick(s, s->percent)) return -1;
         int ix = locate(s, pts);
+        if (ix < first || ix >= limit) {
+            av_packet_unref(p);
+            if (limit < s->count && s->key[s->parts[limit].begin].time <= high - s->skew) break;
+            continue;
+        }
         Part *t = &s->parts[ix];
         // The complete first pass measured the worst reorder/interleave.
         // A packet from an earlier part cannot turn up beyond that point.
@@ -414,16 +503,52 @@ static int write_parts(Split *s, AVFormatContext *in) {
         bytes += p->size;
         if (av_interleaved_write_frame(t->mux, p) < 0 || t->mux->pb->error < 0)
             return problem(s, "分段写入失败，请检查存储空间与时间戳");
-        if (!(++seq % 64) && tick(s, 30 + (int)av_rescale(FFMIN(bytes, s->bytes), 40, s->bytes))) return -1;
+        if (!(seq % 64)) {
+            int fraction = s->round ? 3 : 35;
+            int base_progress = s->round ? FFMIN(75, 65 + 3 * (s->round - 1)) : 30;
+            if (tick(s, base_progress + (int)av_rescale(FFMIN(s->copied + bytes, s->pending),
+                                                        fraction, s->pending))) return -1;
+        }
     }
-    if (code != AVERROR_EOF || in->pb->error < 0 || bytes != s->bytes)
+    if ((code < 0 && code != AVERROR_EOF) || in->pb->error < 0 ||
+        (!first && limit == s->count && bytes != s->bytes))
         return problem(s, "原片读取不完整，已停止拆分");
-    for (; close_index < s->count; ++close_index) {
+    for (; close_index < limit; ++close_index) {
         Part *t = &s->parts[close_index];
         if (!t->mux) return problem(s, "分段缺少视频");
         if (close_part(s, t)) return -1;
     }
-    return tick(s, 70);
+    s->copied += bytes;
+    return tick(s, s->round ? FFMIN(78, 65 + 3 * s->round) : s->percent);
+}
+
+static int write_parts(Split *s, AVFormatContext **in) {
+    // Keep one source open per sequential run of adjacent missing ranges.
+    s->pending = s->copied = 0;
+    for (int i = 0; i < s->count; ++i) {
+        Part *t = &s->parts[i];
+        if (!t->created) s->pending += s->key[t->end].bytes - s->key[t->begin].bytes;
+    }
+    s->pending = FFMAX(s->pending, 1);
+    int i = 0;
+    while (i < s->count) {
+        if (s->parts[i].created) { ++i; continue; }
+        int first = i;
+        while (i < s->count && !s->parts[i].created) ++i;
+        avformat_close_input(in);
+        if (open_movie(s, in, s->source)) return -1;
+        int result = write_range(s, *in, first, i, 1);
+        if (result == 1) {
+            // Seeking is optional. A failed seek may leave the demuxer in
+            // an undefined state; reopen it before sequential fallback.
+            avformat_close_input(in);
+            if (open_movie(s, in, s->source)) return -1;
+            result = write_range(s, *in, first, i, 0);
+        }
+        if (result) return -1;
+    }
+    if (!*in && open_movie(s, in, s->source)) return -1;
+    return tick(s, 65);
 }
 
 
@@ -478,17 +603,43 @@ static int confirm(Split *s, AVFormatContext *src, AVFormatContext *out, int *in
             *bytes += p->size;
         }
         av_packet_unref(p);
-        if (!(++n % 64) && tick(s, 70 + (int)av_rescale(FFMIN(*bytes, s->bytes), 29, s->bytes))) return -1;
+        if (!(++n % 64) && tick(s, 78 + (int)av_rescale(FFMIN(*bytes, s->bytes), 21, s->bytes))) return -1;
     }
     if (!started || code != AVERROR_EOF || out->pb->error < 0)
         return problem(s, "分段读取或首帧校验失败");
     return validate_tracks(s, src, out);
 }
 
-/* When the real mux overhead or audio tail exceeds a limit, mark only
- * offending ranges for subdivision. An unsplittable GOP must fail closed. */
+/* Check all cut limits before reading back the complete result. Recheck only
+ * new ranges during subdivision; do not keep hashing an unchanged prefix. */
+static int inspect_parts(Split *s) {
+    int retry = 0;
+    for (int i = 0; i < s->count; ++i) {
+        Part *t = &s->parts[i];
+        if (t->checked) continue;
+        char *path = stage_name(s, t, t->ready ? "ready" : "work");
+        if (!path) return problem(s, "文件名分配失败");
+        AVFormatContext *out = NULL;
+        int code = open_movie(s, &out, path);
+        av_free(path);
+        if (code) { s->rejected = 1; return -1; }
+        int64_t size = avio_size(out->pb), duration = out->duration;
+        if (out->nb_chapters != t->chapter_count) code = problem(s, "分段章节数不匹配");
+        else if (size != t->written || duration <= 0) code = problem(s, "无法核对分段的实际体积及时长");
+        else if ((s->cap && size >= s->cap) || (s->us && duration > s->us)) {
+            if (t->end - t->begin <= 1) code = problem(s, "单个独立关键帧区间已超过限制，请提高大小或时长上限");
+            t->written = -1;
+            ++retry;
+        } else t->checked = 1;
+        avformat_close_input(&out);
+        if (code) { s->rejected = 1; return -1; }
+        if (tick(s, s->percent)) return -1;
+    }
+    return retry;
+}
+
 static int verify(Split *s, AVFormatContext *src) {
-    int inverse[TRACKS], retry = 0;
+    int inverse[TRACKS];
     int64_t bytes = 0;
     for (int i = 0; i < TRACKS; ++i) inverse[i] = -1;
     for (int i = 0; i < s->tracks; ++i) {
@@ -498,55 +649,156 @@ static int verify(Split *s, AVFormatContext *src) {
     }
     for (int i = 0; i < s->count; ++i) {
         Part *t = &s->parts[i];
-        char *path = filename(s, i);
+        char *path = stage_name(s, t, t->ready ? "ready" : "work");
         if (!path) return problem(s, "文件名分配失败");
         AVFormatContext *out = NULL;
         int code = open_movie(s, &out, path);
         av_free(path);
-        if (code) return -1;
-        int64_t size = avio_size(out->pb), duration = out->duration;
-        if (out->nb_chapters != t->chapter_count) code = problem(s, "分段章节数不匹配");
-        else if (size != t->written || duration <= 0) code = problem(s, "无法核对分段的实际体积及时长");
-        else if ((s->cap && size >= s->cap) || (s->us && duration > s->us)) {
-            if (t->end - t->begin <= 1) code = problem(s, "单个独立关键帧区间已超过限制，请提高大小或时长上限");
-            t->written = -1;
-            ++retry;
-        } else if (!retry) code = confirm(s, src, out, inverse, &bytes);
+        if (!code) {
+            if (out->nb_chapters != t->chapter_count || avio_size(out->pb) != t->written ||
+                out->duration <= 0 || (s->cap && t->written >= s->cap) ||
+                (s->us && out->duration > s->us)) code = problem(s, "分段在校验时发生变化");
+            else code = confirm(s, src, out, inverse, &bytes);
+        }
         avformat_close_input(&out);
-        if (code || tick(s, s->percent)) return -1;
+        if (code) { if (!s->cancelled) s->rejected = 1; return -1; }
+        if (tick(s, s->percent)) return -1;
     }
-    if (retry) return retry;
     for (int i = 0; i < s->tracks; ++i) {
         if (s->map[i] < 0) continue;
-        uint8_t a[32], b[32];
-        av_sha_final(s->before[i], a);
+        uint8_t b[32];
         av_sha_final(s->after[i], b);
-        if (memcmp(a, b, 32)) return problem(s, "分段的媒体包内容或顺序不符，已停止交付");
+        if (memcmp(s->expected[i], b, 32)) {
+            s->rejected = 1;
+            return problem(s, "分段的媒体包内容或顺序不符，已停止交付");
+        }
     }
-    return tick(s, 100);
+    return tick(s, 99);
 }
+
 static int refine(Split *s, int extra) {
     int n = s->count + extra;
     if (n > PARTS) return problem(s, "分段超过 10000 个，请提高上限");
-    Part *parts = av_calloc(PARTS, sizeof(*parts));
-    if (!parts) return problem(s, "分段索引分配失败");
-    int next = 0;
+    // Readers and muxers are all closed. First release oversized files, then
+    // expand in place from the tail so that indexes may change without I/O.
     for (int i = 0; i < s->count; ++i) {
-        Part *old = &s->parts[i];
-        int begin = old->begin;
-        if (old->written < 0) {
-            int mid = begin + (old->end - begin) / 2;
-            parts[next++] = (Part){ .begin=begin, .end=mid, .fd=-1 };
-            begin = mid;
+        Part *t = &s->parts[i];
+        if (t->written >= 0 || !t->created) continue;
+        if (s->checkpoint) {
+            char *marker = stage_name(s, t, "divide");
+            int fd = marker ? fs_new(marker) : -1;
+            av_free(marker);
+            if (fd < 0 || fs_close(fd)) return problem(s, "无法记录拆分切点");
         }
-        parts[next++] = (Part){ .begin=begin, .end=old->end, .fd=-1 };
+        if (forget_stage(s, t)) return -1;
     }
-    if (remove_parts(s)) { av_free(parts); return -1; }
-    av_free(s->parts);
-    s->parts = parts;
+    int next = n;
+    for (int i = s->count - 1; i >= 0; --i) {
+        Part old = s->parts[i];
+        if (old.written < 0) {
+            int mid = old.begin + (old.end - old.begin) / 2;
+            s->parts[--next] = (Part){ .begin=mid, .end=old.end, .fd=-1 };
+            s->parts[--next] = (Part){ .begin=old.begin, .end=mid, .fd=-1 };
+        } else s->parts[--next] = old;
+    }
     s->count = n;
     return 0;
 }
+
+/* The app owns the private checkpoint directory. Do not follow links or
+ * consume unrelated files. The range key incorporates the input packet
+ * hashes and timing, metadata and exact split limits, not just a path. */
+#ifdef _WIN32
+static int64_t stage_size(const char *name) {
+    struct _stat64 st;
+    if (!name) return -2;
+    if (_stat64(name, &st)) return errno == ENOENT ? -1 : -2;
+    if (GetFileAttributesA(name) & FILE_ATTRIBUTE_REPARSE_POINT) return -2;
+    return (st.st_mode & _S_IFMT) == _S_IFREG ? st.st_size : -2;
+}
+#else
+static int64_t stage_size(const char *name) {
+    struct stat st;
+    if (!name) return -2;
+    if (lstat(name, &st)) return errno == ENOENT ? -1 : -2;
+    return S_ISREG(st.st_mode) ? st.st_size : -2;
+}
+#endif
+
+static int restore(Split *s, AVFormatContext *in) {
+    for (;;) {
+        int splits = 0;
+        for (int i = 0; i < s->count; ++i) {
+            Part *t = &s->parts[i];
+            if (t->created || t->visited) continue;
+            t->visited = 1;
+            char *part = stage_name(s, t, "ready");
+            char *marker = stage_name(s, t, "divide");
+            char *partial = stage_name(s, t, "work");
+            int64_t size = stage_size(part), cut = stage_size(marker), stale = stage_size(partial);
+            int invalid = size < -1 || cut < -1 || cut > 0 || stale < -1;
+            if (!invalid && stale >= 0 && fs_unlink(partial)) invalid = 1;
+            if (!invalid && size >= 0 && (cut == 0 || !size)) {
+                if (fs_unlink(part)) invalid = 1;
+                size = -1;
+            }
+            av_free(part);
+            av_free(marker);
+            av_free(partial);
+            if (invalid) return problem(s, "拆分断点目录无效，请重新开始任务");
+            if (cut == 0) {
+                if (t->end - t->begin < 2) return problem(s, "拆分断点切点无效");
+                t->written = -1;
+                ++splits;
+            } else if (size > 0) {
+                t->created = t->ready = 1;
+                t->written = size;
+                int64_t start = s->key[t->begin].time, end = s->key[t->end].time;
+                for (unsigned j = 0; j < in->nb_chapters; ++j) {
+                    AVChapter *chapter = in->chapters[j];
+                    if (micros(chapter->start, chapter->time_base) < end &&
+                        micros(chapter->end, chapter->time_base) > start) ++t->chapter_count;
+                }
+            }
+            if (tick(s, s->percent)) return -1;
+        }
+        if (!splits) return 0;
+        if (refine(s, splits)) return -1;
+    }
+}
+
+static int identify(Split *s, AVFormatContext *in) {
+    struct AVSHA *sha = s->identity_sha = av_sha_alloc();
+    if (!sha) return problem(s, "无法分配拆分断点摘要");
+    av_sha_init(sha, 256);
+    int64_t params[] = {s->file_size, s->tracks, s->us, s->cap, in->nb_chapters};
+    av_sha_update(sha, (const uint8_t *)params, sizeof(params));
+    for (int i = 0; i < s->tracks; ++i) {
+        AVStream *st = in->streams[i];
+        AVCodecParameters *par = st->codecpar;
+        int64_t fields[] = {st->time_base.num, st->time_base.den, st->disposition, par->codec_type,
+                            par->codec_id, par->width, par->height, par->sample_rate, par->extradata_size};
+        av_sha_update(sha, (const uint8_t *)fields, sizeof(fields));
+        if (par->extradata_size > 0) av_sha_update(sha, par->extradata, par->extradata_size);
+    }
+    for (unsigned i = 0; i < in->nb_chapters; ++i) {
+        AVChapter *c = in->chapters[i];
+        int64_t fields[] = {c->id, c->time_base.num, c->time_base.den, c->start, c->end};
+        av_sha_update(sha, (const uint8_t *)fields, sizeof(fields));
+    }
+    for (int64_t i = -1; i < s->tracks + (int64_t)in->nb_chapters; ++i) {
+        AVDictionary *meta = i < 0 ? in->metadata : i < s->tracks ? in->streams[i]->metadata :
+                             in->chapters[i - s->tracks]->metadata;
+        const AVDictionaryEntry *entry = NULL;
+        while ((entry = av_dict_iterate(meta, entry))) {
+            av_sha_update(sha, (const uint8_t *)entry->key, strlen(entry->key) + 1);
+            av_sha_update(sha, (const uint8_t *)entry->value, strlen(entry->value) + 1);
+        }
+        av_sha_update(sha, (const uint8_t *)"", 1);
+    }
+    return 0;
+}
+
 static int perform(Split *s) {
     const char *dot = strrchr(s->source, '.');
     const char *types[] = {"mkv", "webm", "mp4", "mov", "m4v"};
@@ -565,27 +817,42 @@ static int perform(Split *s) {
     s->file_size = avio_size(in->pb);
     int status = s->file_size <= 0 || s->cap >= s->file_size ?
                  problem(s, "每段大小上限必须严格小于原片大小") : setup_tracks(s, in);
+    if (!status && s->checkpoint) status = identify(s, in);
     if (!status) status = scan(s, in);
-    avformat_close_input(&in);
-    if (status || choose(s)) return -1;
-    for (;;) {
-        if (open_movie(s, &in, s->source)) return -1;
-        status = write_parts(s, in);
-        if (!status) status = verify(s, in);
-        avformat_close_input(&in);
-        if (!status) return s->count;
-        if (status < 0 || refine(s, status)) return -1;
+    if (!status) status = choose(s);
+    if (!status && s->checkpoint) status = restore(s, in);
+    while (!status) {
+        if (write_parts(s, &in)) { status = -1; break; }
+        int extra = inspect_parts(s);
+        if (!extra) {
+            if (tick(s, 78) || verify(s, in) || publish(s)) status = -1;
+            break;
+        }
+        ++s->round;
+        if (extra < 0 || refine(s, extra)) status = -1;
     }
+    avformat_close_input(&in);
+    return status ? -1 : s->count;
 }
 
 int fs_split(const char *input, const char *folder, int64_t cap, int64_t us, FSSplitProgress progress,
              void *context, char *error, int capacity) {
+    return fs_split_resume(input, folder, NULL, cap, us, progress, context, error, capacity);
+}
+
+int fs_split_resume(const char *input, const char *folder, const char *checkpoint, int64_t cap, int64_t us,
+                    FSSplitProgress progress, void *context, char *error, int capacity) {
     if (!input || !*input || !folder || !*folder || !error || capacity < 1) return -1;
     *error = 0;
-    Split s = { .source=input, .folder=folder, .cap=cap, .us=us, .callback=progress,
+    if (checkpoint && (!*checkpoint || !strcmp(folder, checkpoint))) return -1;
+    Split s = { .source=input, .folder=folder, .checkpoint=checkpoint, .cap=cap, .us=us, .callback=progress,
                 .context=context, .error=error, .capacity=capacity };
     int result = perform(&s);
-    if (result < 0) remove_parts(&s);
+    if (clean_parts(&s, result < 0) && result > 0) {
+        clean_parts(&s, 1);
+        result = -1;
+    }
+    av_free(s.identity_sha);
     av_packet_free(&s.pkt);
     for (int i = 0; i < TRACKS; ++i) {
         av_free(s.before[i]);

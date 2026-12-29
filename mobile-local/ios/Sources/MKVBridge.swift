@@ -21,7 +21,7 @@ enum MKVBridge {
     }
 
     static func run(_ source: URL, output: URL, cap: Int64, policy: AudioPolicy, cpu: Bool, audioEncoder: MKVAudioEncoder = .aac,
-                    progress: @escaping VideoCompression.Progress) async throws -> VideoCompression.Result {
+                    checkpoint: URL? = nil, progress: @escaping VideoCompression.Progress) async throws -> VideoCompression.Result {
         let files = FileManager.default
         let work = output.deletingLastPathComponent().appendingPathComponent(UUID().uuidString, isDirectory: true)
         try files.createDirectory(at: work, withIntermediateDirectories: false)
@@ -46,7 +46,7 @@ enum MKVBridge {
             let started = ContinuousClock.now
             let previous = history.count
             let result = try await VideoCompression.run(movie, output: encoded, cap: videoCap, cpu: cpu,
-                                                        mkvVideo: true, maxAttempts: 1) { p, pass, frames in
+                                                        mkvVideo: true, maxAttempts: 1, checkpoint: checkpoint) { p, pass, frames in
                 progress(0.04 + 0.90 * p, previous + pass, frames)
             }
             guard let video = result.history.first else { throw ExportError.message("未能确认视频编码结果") }

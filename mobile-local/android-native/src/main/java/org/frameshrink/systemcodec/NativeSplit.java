@@ -23,9 +23,9 @@ final class NativeSplit {
         return false;
     }
 
-    private native int process(String input, String folder, long bytes, long micros) throws IOException;
+    private native int process(String input, String folder, String resume, long bytes, long micros) throws IOException;
 
-    static File[] split(File input, File folder, long bytes, long micros, BooleanSupplier stopped,
+    static File[] split(File input, File folder, File checkpoint, long bytes, long micros, BooleanSupplier stopped,
                         IntConsumer progress) throws IOException {
         if (!android.os.Process.is64Bit()) throw new IOException("原生拆分需要 64 位应用。");
         String name = input.getName();
@@ -40,7 +40,7 @@ final class NativeSplit {
         try {
             System.loadLibrary("frameshrink_split");
             count = new NativeSplit(stopped, progress).process(input.getAbsolutePath(),
-                    folder.getAbsolutePath(), bytes, micros);
+                    folder.getAbsolutePath(), checkpoint==null?null:checkpoint.getAbsolutePath(), bytes, micros);
         } catch (LinkageError ex) {
             throw new IOException("无法加载原生 FFmpeg 拆分引擎。", ex);
         }

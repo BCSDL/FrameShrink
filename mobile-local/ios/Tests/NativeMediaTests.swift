@@ -63,6 +63,63 @@ final class NativeMediaTests: XCTestCase {
         }
     }
 
+    func testResumableCompressionAndInvalidCheckpoint() async throws {
+        guard NativeEngine.available else { throw XCTSkip("Bundled codecs unavailable") }
+        let input = try fixture("segments","mp4")
+        let folder = try temporary()
+        let fs = FileManager.default
+        defer { try? fs.removeItem(at:folder) }
+        let cache = try ResumeStore.directory(input,settings:"test-cpu",base:folder)
+        let first = folder.appendingPathComponent("first.mp4")
+        let second = folder.appendingPathComponent("second.mp4")
+        let encoded = try await VideoCompression.run(input, output:first, cap:1_900_000, cpu:true,
+                                                     checkpoint:cache, segmentSeconds:2) { _,_,_ in }
+        XCTAssertEqual(encoded.frames,180)
+        let files = try fs.contentsOfDirectory(at:cache,includingPropertiesForKeys:nil)
+            .filter { $0.pathExtension == "mp4" }.sorted { $0.path < $1.path }
+        XCTAssertGreaterThanOrEqual(files.count,3)
+        let keep = try XCTUnwrap(files.first)
+        let broken = try XCTUnwrap(files.last)
+        let sentinel = Date(timeIntervalSince1970:1000000000)
+        try fs.setAttributes([.modificationDate:sentinel],ofItemAtPath:keep.path)
+        try Data([1]).write(to:broken)
+        let resumed = try await VideoCompression.run(input,output:second,cap:1_900_000,cpu:true,
+                                                     checkpoint:cache,segmentSeconds:2) { _,_,_ in }
+        XCTAssertEqual(resumed.frames,180)
+        let modified = try fs.attributesOfItem(atPath:keep.path)[.modificationDate] as? Date
+        XCTAssertEqual(modified,sentinel)
+        XCTAssertGreaterThan(try Data(contentsOf:broken).count,1)
+        XCTAssertEqual(try MovieTimeline.audioIndex(second).count,0)
+    }
+
+    func testLosslessMovieEncoders() async throws {
+        guard NativeEngine.available else { throw XCTSkip("Bundled codecs unavailable") }
+        let folder = try temporary()
+        defer { try? FileManager.default.removeItem(at:folder) }
+        let input = try fixture("main8","mov")
+        let id = try XCTUnwrap(MovieTimeline.audioIndex(input).first?.id)
+        for encoder in [MovieAudioEncoder.alac, .flac] {
+            let destination = folder.appendingPathComponent(encoder.name + ".m4a")
+            let rendered = try NativeEngine.renderAudio(input:input, track:Int(id), mkv:false,
+                output:destination,encoder:.aac,sampleRate:48000,channels:6,bitrate:1,movie:encoder)
+            XCTAssertEqual(rendered.samples,96000)
+            XCTAssertEqual(rendered.skip,0)
+            XCTAssertEqual(try MovieTimeline.audioIndex(destination).count,1)
+        }
+        let result = try await AudioStrategy.prepareMovie(source:input,folder:folder,cap:750000,
+                                                          policy:.emergency,allowSystemAudio:false,encoder:.alac)
+        XCTAssertNotEqual(input,result)
+        try AudioStrategy.verifyMovie(result,source:input,cap:750000,policy:.emergency)
+    }
+
+    func testRejectChangingOrDynamicInBandHDR() throws {
+        var hdr = StaticHDR()
+        try hdr.readSEI(Data([144,4,3,232,1,144,128]))
+        XCTAssertEqual(hdr.values["clli"],Data([3,232,1,144]))
+        XCTAssertThrowsError(try hdr.readSEI(Data([144,4,3,232,1,143,128])))
+        XCTAssertThrowsError(try hdr.readSEI(Data([4,4,0xb5,0,0x3c,0,0x80])))
+    }
+
     func testNativeRangeChecks() throws {
         XCTAssertThrowsError(try AudioStrategy.nativeBitrates(.ac3, budget: 100_000, seconds: 2,
                                                               sampleRate: 96000, channels: 2))

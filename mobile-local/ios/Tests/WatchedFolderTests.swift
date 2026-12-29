@@ -82,4 +82,60 @@ final class WatchedFolderTests: XCTestCase {
         try w.disable()
         XCTAssertFalse(w.enabled)
     }
+    func testVerifiedOutputSurvivesWriteFailureAndRelaunch() async throws {
+        let fs = FileManager.default
+        let root = fs.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let source = root.appendingPathComponent("videos")
+        try fs.createDirectory(at:source, withIntermediateDirectories:true)
+        defer { try? fs.removeItem(at:root) }
+        let state = root.appendingPathComponent("queue.json")
+        let watch = FolderWatch(stateFile:state, settle:0)
+        try await watch.configure(source:source, output:.child, custom:nil, preset:preset)
+        let clip = try XCTUnwrap(Bundle(for:type(of:self)).url(forResource:"source",withExtension:"mp4"))
+        let path = source.appendingPathComponent("new.mp4")
+        try fs.copyItem(at:clip,to:path)
+        let blocked = source.appendingPathComponent("FrameShrink")
+        try Data([42]).write(to:blocked)
+        await watch.tick()
+        await watch.tick()
+        XCTAssertEqual(watch.failures.count, 1, watch.status)
+        let saved = try XCTUnwrap(watch.retained.first)
+        let retained = try watch.store.resolve(saved.id).1
+        XCTAssertEqual(try Data(contentsOf:retained), try Data(contentsOf:clip))
+        let relaunched = FolderWatch(stateFile:state,settle:0)
+        try fs.removeItem(at:blocked)
+        // New encoder settings cannot possibly fit. Delivery must use the saved bytes.
+        var changed = preset
+        changed.cap = 10
+        try await relaunched.configure(source:source,output:.child,custom:nil,preset:changed)
+        try relaunched.retry()
+        await relaunched.tick()
+        let result = blocked.appendingPathComponent("new_processed.mp4")
+        XCTAssertEqual(try Data(contentsOf:result), try Data(contentsOf:clip))
+        XCTAssertTrue(relaunched.retained.isEmpty)
+        XCTAssertTrue(relaunched.failures.isEmpty)
+    }
+
+    func testQueueProtection() async {
+        XCTAssertEqual(QueuePolicy.evaluate(powerOnly:true,protect:false,plugged:false,level:1,lowPower:false,thermal:.nominal), "等待连接电源")
+        XCTAssertNil(QueuePolicy.evaluate(powerOnly:false,protect:true,plugged:false,level:-1,lowPower:false,thermal:.fair))
+        XCTAssertNotNil(QueuePolicy.evaluate(powerOnly:false,protect:true,plugged:true,level:1,lowPower:false,thermal:.critical))
+    }
+
+    func testCancelledPickerCanReopenStagedFile() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at:root,withIntermediateDirectories:true)
+        defer { try? FileManager.default.removeItem(at:root) }
+        let file = root.appendingPathComponent("source.mp4")
+        try Data([1,2,3]).write(to:file)
+        let store = DeliveryStore(base:root)
+        let id = UUID()
+        XCTAssertThrowsError(try store.retain(file, id:id, name:"../other", automatic:false))
+        try store.retain(file,id:id,name:"clip.mp4",automatic:false)
+        let second = DeliveryStore(base:root)
+        XCTAssertEqual(second.available().map(\.id), [id])
+        XCTAssertEqual(try Data(contentsOf:second.resolve(id).1), Data([1,2,3]))
+        try second.release(id)
+        XCTAssertTrue(store.available().isEmpty)
+    }
 }

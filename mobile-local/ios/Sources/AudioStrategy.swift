@@ -13,6 +13,21 @@ enum MKVAudioEncoder: String, CaseIterable, Sendable, Identifiable {
     }
 }
 
+enum MovieAudioEncoder: String, CaseIterable, Sendable {
+    case aac = "AAC", ac3 = "AC-3", eac3 = "E-AC-3", alac = "ALAC", flac = "FLAC"
+    var name: String { rawValue.replacingOccurrences(of:"-",with:"").lowercased() }
+    var lossless: Bool { self == .alac || self == .flac }
+    var format: AudioFormatID {
+        switch self {
+        case .aac: return kAudioFormatMPEG4AAC
+        case .ac3: return kAudioFormatAC3
+        case .eac3: return kAudioFormatEnhancedAC3
+        case .alac: return kAudioFormatAppleLossless
+        case .flac: return kAudioFormatFLAC
+        }
+    }
+}
+
 enum AudioPolicy: String, CaseIterable, Identifiable, Sendable {
     case copy, auto, emergency, proportional
     var id: String { rawValue }
@@ -151,10 +166,12 @@ enum AudioStrategy {
     // Retry only the affected audio track. Never pay for another video pass
     // merely because a VBR audio encoder exceeded its nominal bit rate.
     private static func render(_ output: URL, budget: Int64, seconds: Double, rate: Int, channels: Int,
-                               native: MKVAudioEncoder? = nil, mkv: Bool = false,
+                               native: MKVAudioEncoder? = nil, mkv: Bool = false, movie: MovieAudioEncoder = .aac,
                                write: (Int) async throws -> Void) async throws -> Int64 {
         let choices: [Int]
-        if let native {
+        if movie.lossless {
+            choices = [1] // Lossless encoders choose their own bitrate. Check actual bytes once.
+        } else if let native {
             choices = try nativeBitrates(native, budget: budget, seconds: seconds, sampleRate: rate, channels: channels)
         } else {
             choices = try bitrates(budget: budget, seconds: seconds, sampleRate: rate, channels: channels)
@@ -173,10 +190,10 @@ enum AudioStrategy {
                 guard let track = try await asset.loadTracks(withMediaType: .audio).first,
                       let format = try await track.load(.formatDescriptions).first,
                       let actual = CMAudioFormatDescriptionGetStreamBasicDescription(format)?.pointee,
-                      actual.mFormatID == kAudioFormatMPEG4AAC, actual.mSampleRate == Double(rate),
+                      actual.mFormatID == movie.format, actual.mSampleRate == Double(rate),
                       Int(actual.mChannelsPerFrame) == channels,
                       abs(try await track.load(.timeRange).duration.seconds - seconds) < 0.10 else {
-                    throw fail("AAC 成品时长、声道或采样率不符")
+                    throw fail(movie.rawValue + " 无法在此系统确认格式、时长、声道或采样率")
                 }
                 return bytes
             }
@@ -230,7 +247,7 @@ enum AudioStrategy {
     }
 
     static func prepareMovie(source: URL, folder: URL, cap: Int64, policy: AudioPolicy,
-                             allowSystemAudio: Bool = true) async throws -> URL {
+                             allowSystemAudio: Bool = true, encoder: MovieAudioEncoder = .aac) async throws -> URL {
         if policy == .copy { return source }
         let indexed = try MovieTimeline.audioIndex(source)
         let decision = try moviePlan(source, indexed, cap, policy)
@@ -256,10 +273,15 @@ enum AudioStrategy {
                 let url = folder.appendingPathComponent(UUID().uuidString + ".m4a")
                 replacements[entry.id] = url
                 if !allowSystemAudio && NativeEngine.available {
+                    guard encoder != .flac || source.pathExtension.lowercased() == "mp4" else {
+                        throw fail("FLAC 只用于 MP4，请改选 ALAC 或原样复制")
+                    }
+                    let lossy = MKVAudioEncoder(rawValue:encoder.rawValue) ?? .aac
                     _ = try await render(url, budget: budget, seconds: range.duration.seconds, rate: rate,
-                                         channels: channels, native: .aac) { bps in
+                                         channels: channels, native: lossy, movie:encoder) { bps in
                         _ = try NativeEngine.renderAudio(input: source, track: Int(entry.id), mkv: false, output: url,
-                                                         encoder: .aac, sampleRate: rate, channels: channels, bitrate: bps)
+                                                         encoder: lossy, sampleRate: rate, channels: channels, bitrate: bps,
+                                                         movie:encoder)
                     }
                     continue
                 }

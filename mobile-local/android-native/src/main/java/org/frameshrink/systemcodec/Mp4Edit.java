@@ -293,9 +293,23 @@ final class Mp4Edit {
     static long frameCount(Box track) throws IOException {return u32(table(track).need("stsz").data,8);}
     static long videoClock(Box track) throws IOException {return clock(track.need("mdia").need("mdhd"));}
 
+    byte[] codecConfig()throws IOException{
+        byte[] body=table(videos.get(0)).need("stsd").data;
+        for(int p=94;p<body.length;){
+            long length=u32(body,p);
+            if(length<8||length>body.length-p)throw bad("无效的视频配置。");
+            String kind=type(body,p+4);
+            if(kind.equals("avcC")||kind.equals("hvcC"))return Arrays.copyOfRange(body,p,p+(int)length);
+            p+=(int)length;
+        }
+        throw bad("分段缺失编码配置。");
+    }
     // Reorder only the few frames around each B-frame group. Compare relative
     // presentation timestamps in original video ticks, independent of DTS.
     static byte[] presentation(Box video) throws IOException {
+        return presentation(video,null);
+    }
+    static byte[] presentation(Box video,java.util.function.LongConsumer timestamps) throws IOException {
         Box st=table(video),times=st.need("stts"),ct=st.one("ctts");
         long expected=frameCount(video);
         if(expected>100_000_000)throw bad("视频帧数太多，无法核验。");
@@ -323,6 +337,7 @@ final class Mp4Edit {
                     long next=queue.remove();
                     if(first==Long.MIN_VALUE)first=next;
                     digest.update(stamp.putLong(0,next-first).array());
+                    if(timestamps!=null)timestamps.accept(next-first);
                 }
             }
         }
@@ -331,6 +346,7 @@ final class Mp4Edit {
             long next=queue.remove();
             if(first==Long.MIN_VALUE)first=next;
             digest.update(stamp.putLong(0,next-first).array());
+            if(timestamps!=null)timestamps.accept(next-first);
         }
         return digest.digest();
     }
@@ -339,11 +355,20 @@ final class Mp4Edit {
         catch(java.security.NoSuchAlgorithmException e){throw new AssertionError(e);}
     }
     byte[] audioFingerprint(Box track,BooleanSupplier stopped) throws IOException {
+        return inspectPackets(track,stopped,null);
+    }
+    void checkVideo(boolean hevc,String hdr,BooleanSupplier stopped)throws IOException{
+        HdrGuard guard=new HdrGuard(hevc);
+        inspectPackets(videos.get(0),stopped,guard);
+        guard.checkStatic(hdr);
+    }
+    private byte[] inspectPackets(Box track,BooleanSupplier stopped,HdrGuard guard) throws IOException {
         java.security.MessageDigest hash=digest();
         Box st=table(track),sz=st.need("stsz"),runs=st.need("stsc"),offsets=st.one("co64");
         if(offsets==null)offsets=st.need("stco");
+        int nalWidth=guard==null?0:guard.configuration(st.need("stsd").data);
         int width=offsets.kind.equals("co64")?8:4,chunks=rows(offsets,width),n=rows(runs,12),run=0;
-        if(n<1||u32(runs.data,8)!=1)throw bad("缺少音频区块索引。");
+        if(n<1||u32(runs.data,8)!=1)throw bad("缺少媒体区块索引。");
         hash.update(sz.data);
         hash.update(st.need("stts").data);
         long samples=u32(sz.data,8),fixed=u32(sz.data,4),used=0;
@@ -352,13 +377,25 @@ final class Mp4Edit {
             for(int i=0;i<chunks;i++){
                 if(run+1<n && u32(runs.data,8+12*(run+1))==i+1)run++;
                 long count=u32(runs.data,12+12*run);
-                if(count>samples-used)throw bad("音频区块样本数不符。");
+                if(count>samples-used)throw bad("媒体区块样本数不符。");
                 long bytes=Math.multiplyExact(fixed,count);
                 if(fixed==0)for(long j=0;j<count;j++)bytes+=u32(sz.data,12+4*(int)(used+j));
                 used+=count;
                 long offset=width==8?i64(offsets.data,8+i*8):u32(offsets.data,8+i*4);
-                if(offset<0 || bytes>in.length()-offset)throw bad("音频数据越界。");
+                if(offset<0 || bytes>in.length()-offset)throw bad("媒体数据越界。");
                 in.seek(offset);
+                if(guard!=null){
+                    for(long j=used-count;j<used;j++){
+                        stop(stopped);
+                        long length=fixed==0?u32(sz.data,12+4*(int)j):fixed;
+                        if(length<=0||length>32*1024*1024)throw bad("视频包大小异常。");
+                        int len=(int)length;
+                        if(len>buffer.length)buffer=new byte[Math.max(len,buffer.length*2)];
+                        in.readFully(buffer,0,len);
+                        guard.sample(buffer,len,nalWidth);
+                    }
+                    continue;
+                }
                 while(bytes>0){
                     stop(stopped);
                     int len=(int)Math.min(buffer.length,bytes);
@@ -366,7 +403,7 @@ final class Mp4Edit {
                 }
             }
         }
-        if(used!=samples)throw bad("原音轨样本缺失。");
+        if(used!=samples)throw bad("轨道样本缺失。");
         return hash.digest();
     }
     private static int[] compose(int[] m, int[] a) {

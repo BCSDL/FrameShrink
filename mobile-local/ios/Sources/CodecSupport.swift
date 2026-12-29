@@ -62,7 +62,7 @@ enum CodecSupport {
         }
         lines.append("\n视频 · 强制 CPU\n" + cpuHint)
         if NativeEngine.available {
-            lines.append("\n音频 · 强制 CPU\nFFmpeg 支持 AAC、AC-3、E-AC-3、FLAC、ALAC、MP3、PCM 等解码。可转为 AAC，MKV 还可选 AC-3 或 E-AC-3。仅转换符合声道、采样率和连续时间要求的音轨。")
+            lines.append("\n音频 · 强制 CPU\nFFmpeg 支持 AAC、AC-3、E-AC-3、FLAC、ALAC、MP3、PCM 等解码。可转为 AAC、AC-3 或 E-AC-3。整数音频还可选择 ALAC 或 MP4 内的 FLAC，取决于系统容器支持。仅转换符合声道、采样率和连续时间要求的音轨。")
         }
         lines.append("\n音频 · 系统解码 / 编码")
         let formats: [(String, AudioFormatID)] = [("AAC", kAudioFormatMPEG4AAC), ("ALAC", kAudioFormatAppleLossless),

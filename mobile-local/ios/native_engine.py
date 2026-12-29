@@ -107,9 +107,9 @@ def compile_engine(work, sdk):
         "--disable-avdevice", "--disable-avfilter", "--enable-swresample", "--disable-swscale",
         "--disable-videotoolbox", "--disable-audiotoolbox", "--disable-x86asm",
         "--enable-gpl", "--enable-libx265", "--enable-libx264",
-        "--enable-encoder=libx264,libx265,aac,ac3,eac3",
+        "--enable-encoder=libx264,libx265,aac,ac3,eac3,alac,flac",
         "--enable-decoder=h264,hevc,vp8,vp9,av1,aac,aac_latm,ac3,eac3,alac,flac,opus,vorbis,"
-        "mp3float,mp2float,dca,truehd,mlp,pcm_f32le,pcm_f32be,pcm_s16le,pcm_s16be,pcm_s24le,"
+        "mp3float,mp2float,dca,truehd,mlp,wavpack,ape,pcm_f32le,pcm_f32be,pcm_s16le,pcm_s16be,pcm_s24le,"
         "pcm_s24be,pcm_s32le,pcm_s32be,pcm_f64le,pcm_f64be,pcm_u8,movtext,subrip,ass,webvtt",
         "--enable-parsers", "--enable-bsfs", "--enable-demuxer=mov,matroska",
         "--enable-muxer=mp4,mov,ipod,matroska,webm", "--enable-protocol=file",

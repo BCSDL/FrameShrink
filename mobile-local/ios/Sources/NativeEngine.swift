@@ -24,10 +24,10 @@ enum NativeEngine {
     #endif
 
     static func renderAudio(input: URL, track: Int, mkv: Bool, output: URL, encoder: MKVAudioEncoder,
-                            sampleRate: Int, channels: Int, bitrate: Int) throws -> (samples: Int64, skip: Int) {
+                            sampleRate: Int, channels: Int, bitrate: Int, movie: MovieAudioEncoder? = nil) throws -> (samples: Int64, skip: Int) {
         try Task.checkCancellation()
         #if FSR_NATIVE_ENGINE
-        guard input.isFileURL, output.isFileURL, input != output, output.pathExtension == "m4a",
+        guard !mkv || movie == nil, input.isFileURL, output.isFileURL, input != output, output.pathExtension == "m4a",
               let index = Int32(exactly: track), let rate = Int32(exactly: sampleRate),
               let count = Int32(exactly: channels), let bps = Int32(exactly: bitrate),
               !FileManager.default.fileExists(atPath: output.path) else {
@@ -38,11 +38,11 @@ enum NativeEngine {
         var samples: Int64 = 0, skip: Int32 = 0
         var message = [CChar](repeating: 0, count: 768)
         let result = message.withUnsafeMutableBufferPointer { buffer in
-            fs_native_audio(input.path, mkv ? 1 : 0, index, output.path, encoder.name, rate, count, bps,
+            fs_native_audio(input.path, mkv ? 1 : 0, index, output.path, movie?.name ?? encoder.name, rate, count, bps,
                             &samples, &skip, { Task.isCancelled ? 1 : 0 }, buffer.baseAddress!, Int32(buffer.count))
         }
         try Task.checkCancellation()
-        guard result == 0, samples > 0, skip > 0, skip <= 8192 else {
+        guard result == 0, samples > 0, (movie?.lossless == true ? skip == 0 : skip > 0), skip <= 8192 else {
             let detail = String(cString: message)
             throw ExportError.message(detail.isEmpty ? "原生 CPU 音频编码失败" : detail)
         }
