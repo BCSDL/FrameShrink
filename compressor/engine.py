@@ -859,6 +859,17 @@ def _run_job(plan, output_path: str, progress: Callable, cancel=None, device=Non
     if plan.passthrough:
         from .delivery import deliver_copy
         return deliver_copy(plan, output, cancel, progress)
+    # Packet side data alone can miss mid-stream HEVC SEI on FFprobe-only hosts.
+    # The full validation path checks decoded frames unless the output is retimed.
+    if (plan.settings.strict and plan.info.video.get("codec_name") == "hevc"
+            and plan.info.packet_index.get("scanner") != "native"):
+        from .validation import validation_mode
+        if validation_mode(plan) == "fast" or plan.settings.frame_rate:
+            progress(0, "未启用原生扫描器，逐帧检查 HEVC 原片的动态 HDR 信息…")
+            count = sum(1 for _ in _timestamps(plan.info.path, plan.info.video["index"], cancel,
+                                                plan.settings.resource_percent))
+            if not count:
+                raise RuntimeError("未读取到有效的 HEVC 画面，无法验证动态 HDR 信息。")
     encoder, pixel, chosen_device = choose_encoder(plan, device)
     chosen_device = select_pipeline(plan, encoder, chosen_device)
     records = []

@@ -186,3 +186,16 @@ def test_retime_under_cap_keeps_video_and_report(tmp_path):
     assert report["checks"]["retimed_copy_identical"]
     assert "compression_input_probe_seconds" in report["timings"]
     assert destination.is_file() and destination.stat().st_size < 5000000
+
+
+def test_streamhash_formats():
+    from compressor.audio_fit import _sample_hashes
+    digest = "da" * 32
+    header = ["#format: stream checksums", "#version: 2", "#hash: SHA256", "#stream#, size, hash"]
+    table = [f"0,       98304, {digest}", f"1,       98304, {digest}, S=1,       32, {digest}"]
+    classic = [f"{i},a,SHA256={digest}" for i in range(2)]
+    assert _sample_hashes(classic, 2) == _sample_hashes(header + table, 2) == {0: digest, 1: digest}
+    for bad in (table, header + table[:1], header + [table[0]] * 2, header + ["#hash: MD5"] + table,
+                header + [table[0], table[1].replace("98304", "0")], classic + table):
+        with pytest.raises(RuntimeError):
+            _sample_hashes(bad, 2)

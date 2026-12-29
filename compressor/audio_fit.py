@@ -59,18 +59,38 @@ def attach(cmd, plan, streams, inputs):
 def decoded_hashes(path, tracks, cancel, percent):
     """One demux pass per file even for six or more high-rate PCM tracks."""
     from . import engine as e
-    import re
     cmd = [e._tool("ffmpeg"), "-v", "error", "-xerror", "-nostdin", "-i", str(path)]
     for slot, (idx, pcm) in enumerate(tracks):
         cmd.extend(["-map", f"0:{idx}", f"-c:a:{slot}", pcm])
     cmd += ["-f", "streamhash", "-hash", "sha256", "-"]
+    return _sample_hashes(e._lines(cmd, cancel, percent), len(tracks))
+
+
+def _sample_hashes(lines, count):
+    """Accept classic streamhash or its v2 table for audio-only PCM outputs."""
+    import re
     hashes = {}
-    for row in e._lines(cmd, cancel, percent):
-        match = re.fullmatch(r"(\d+),a,SHA256=([a-fA-F0-9]{64})", row.strip())
+    table = version = sha256 = False
+    for row in lines:
+        row = row.strip()
+        if row.startswith("#") and not hashes:
+            key, _, value = row.partition(":")
+            if key == "#format":
+                table = value.strip() == "stream checksums"
+            elif key == "#version":
+                version = value.strip() == "2"
+            elif key == "#hash":
+                sha256 = value.strip() == "SHA256"
+            continue
+        if table and version and sha256:
+            match = re.fullmatch(r"(\d+),\s*[1-9]\d*,\s*([a-fA-F0-9]{64})"
+                                 r"(?:, S=\d+(?:,\s*\d+,\s*[a-fA-F0-9]{64})+)?", row)
+        else:
+            match = re.fullmatch(r"(\d+),a,SHA256=([a-fA-F0-9]{64})", row)
         if not match or int(match[1]) in hashes:
             raise RuntimeError("无法取得无损音轨采样摘要。")
-        hashes[int(match[1])] = match[2]
-    if set(hashes) != set(range(len(tracks))):
+        hashes[int(match[1])] = match[2].lower()
+    if set(hashes) != set(range(count)):
         raise RuntimeError("无损音轨采样摘要不完整。")
     return hashes
 

@@ -176,3 +176,10 @@ def test_dynamic_mkv_extracts_complete_registered_payloads(scanner, tmp_path, mo
         metadata.read_source(dest)
         with pytest.raises(RuntimeError):
             metadata.verify(clean)
+    monkeypatch.setenv("FRAMESHRINK_NATIVE_SCAN", "0")
+    fallback = build_plan(media.probe(dest), Settings(mode="quality", quality=18, acceleration="cpu",
+                                                     preset="fast", validation_mode="fast"))
+    if not fallback.errors:
+        with pytest.raises(RuntimeError, match="动态 HDR"):
+            engine.run_job(fallback, str(tmp_path / "blocked.mkv"))
+    assert not (tmp_path / "blocked.mkv").exists()

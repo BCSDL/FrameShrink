@@ -13,7 +13,7 @@ from PySide6.QtCore import QThread, Signal
 
 from . import engine
 from .activity import ActivityMonitor, evaluate_activity, priority_process
-from .shared_watch import shared_lease
+from .shared_watch import shared_lease, _sha
 from .control import TaskControl
 from .media import probe
 from .planner import Settings, build_plan
@@ -38,7 +38,7 @@ def output_candidate(source, folder, template, suffix):
     return folder / (name + suffix)
 
 
-def completed_output(item):
+def completed_output(item, cancel=None):
     """Recover the narrow interval after successful publication and before queue acknowledgement."""
     output = item.destination
     if not output:
@@ -52,6 +52,8 @@ def completed_output(item):
         if data.get("watch_item") != item.key or Path(data["source"]) != item.path or Path(data["output"]) != product:
             continue
         if product == output and product.is_file() and product.stat().st_size == data["bytes"]:
+            if data.get("sha256") and _sha(product, cancel) != data["sha256"]:
+                raise RuntimeError("交付记录与文件摘要不一致，已保留原文件，请核对后重试。")
             return product
         if product == split_dir and data.get("parts") and all(
             Path(p["path"]).parent == product and Path(p["path"]).is_file()
@@ -291,9 +293,9 @@ class WatchRunner(QThread):
                         control.check_source()
                         scanner.acknowledge(item)
                         return "其他电脑已完成 → " + str(peer)
-                    existing = completed_output(item)
-                    if existing is not None and receipt:
-                        receipt.publish(existing)
+                    # A shared worker must never re-sign a stale product after its
+                    # receipt fails verification, including same-size replacements.
+                    existing = None if receipt else completed_output(item, control)
                     if existing is not None:
                         scanner.acknowledge(item)
                         return "已恢复交付记录 → " + str(existing)
