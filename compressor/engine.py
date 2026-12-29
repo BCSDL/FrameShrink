@@ -28,7 +28,6 @@ from typing import Callable
 from .hardware import ResourceGovernor, compatible_pixel, detect_capabilities, device_options, encoder_pixels
 from .media import probe, finite_number
 from .isobmff import chapter_stream_indices
-from .planner import _rate_choice
 from .progress import ProgressEstimator
 from .journal import JobJournal
 from .control import TaskControl, FitControl
@@ -66,12 +65,14 @@ def _check_cancel(cancel):
 def _lines(command, cancel=None, percent=100, cwd=None, *, timeout_seconds=None):
     """Cancelable streaming stdout with bounded stderr retained for diagnostics."""
     _check_cancel(cancel)
+    from .native_scan import spawn_options
+    options = spawn_options(command) if "--dynamic" in command else {}
     proc = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                             stdin=subprocess.DEVNULL, text=True, encoding="utf-8",
-                            errors="replace", creationflags=CREATE_FLAGS, cwd=cwd)
+                            errors="replace", creationflags=CREATE_FLAGS, cwd=options.pop("cwd", cwd), **options)
     # Progress records must be delivered immediately, even when an encode is
     # slow. Bulk ffprobe/framehash output can use bounded batches instead.
-    bulk_output = "-show_packets" in command or "-show_frames" in command or "framemd5" in command or "framehash" in command
+    bulk_output = "--dynamic" in command or "-show_packets" in command or "-show_frames" in command or "framemd5" in command or "framehash" in command
     lines = queue.Queue(maxsize=8 if bulk_output else 256)
     errors = collections.deque(maxlen=80)
     done = threading.Event()
@@ -197,7 +198,7 @@ def choose_encoder(plan, device=None):
     lossless = plan.settings.mode == "quality" and plan.settings.quality == 0
     # AOM offers real AV1 lossless; QSV/AMF quality=0 is not a lossless guarantee.
     lossy_only = ("qsv", "amf", "videotoolbox")
-    if lossless and explicit == "auto" and (codec == "av1" or (device and device.get("kind") in lossy_only)):
+    if lossless and explicit == "auto" and (codec in ("av1", "vp9") or (device and device.get("kind") in lossy_only)):
         explicit = cpu
     if explicit != "auto":
         if explicit not in [cpu, f"{codec}_nvenc", *(f"{codec}_{kind}" for kind in lossy_only)]:
@@ -270,6 +271,15 @@ def _video_options(plan, encoder, pixel, bitrate, pass_number=0, slot=0, stats="
             if not size_mode and quality == 0:
                 params += ["lossless=1"]
             opts += [f"-x265-params:{spec}", ":".join(params)]
+    elif encoder == "libvpx-vp9":
+        opts += [f"-deadline:{spec}", "good", f"-cpu-used:{spec}",
+                 {"fast": "4", "balanced": "2"}.get(preset, "0"), f"-row-mt:{spec}", "1"]
+        if not size_mode:
+            opts += [f"-crf:{spec}", str(quality), f"-b:{spec}", "0"]
+            if quality == 0:
+                opts += [f"-lossless:{spec}", "1"]
+        if pass_number:
+            opts += [f"-pass:{spec}", str(pass_number), f"-passlogfile:{spec}", stats]
     elif encoder == "libaom-av1":
         opts += [f"-cpu-used:{spec}", str({"best": 0, "balanced": 4, "fast": 6}.get(preset, 0)),
                  f"-row-mt:{spec}", "1"]
@@ -379,12 +389,14 @@ def build_command(plan, destination, encoder, pixel, device, bitrate, pass_numbe
             cmd += [f"-map_metadata:s:{index}", f"0:s:{stream['index']}"]
             if stream.get("codec_type") == "audio":
                 action = actions.get(stream["index"], {"codec": "copy"})
-                if action["codec"] != "copy":
+                if action["codec"] != "copy" and "prepared_slot" not in action:
                     cmd += [f"-c:{index}", action["codec"], f"-b:{index}", str(action["bitrate"])]
                     if stream.get("sample_rate"):
                         cmd += [f"-ar:{index}", str(stream["sample_rate"])]
                     if stream.get("channels"):
                         cmd += [f"-ac:{index}", str(stream["channels"])]
+        from .audio_fit import attach
+        attach(cmd, plan, streams, 1)
         if plan.output_suffix in (".mp4", ".mov"):
             cmd += ["-movflags", "+faststart+use_metadata_tags"]
     if preflight:
@@ -587,13 +599,14 @@ def verify_properties(plan, output_info, *, check_encode_origin=False):
     return failures
 
 
-def _timestamps(path, stream_index, cancel, percent):
+def _timestamps(path, stream_index, cancel, percent, verified_dynamic=False):
+    from .media import unsupported_side_data
     # ffprobe defaults to a single decoder thread, even when ffmpeg's
     # decoder uses automatic threading for the same stream.
     cmd = [_tool("ffprobe"), "-v", "error", "-threads", "auto", "-select_streams", str(stream_index),
            "-show_frames", "-show_entries", "frame=best_effort_timestamp_time:frame_side_data=side_data_type", "-of", "compact=p=0:nk=0", str(path)]
     for line in _lines(cmd, cancel, percent):
-        if any(token in line.lower() for token in ("dolby vision", "dovi", "dynamic hdr", "hdr10+", "smpte2094", "smpte 2094", "spherical", "stereo 3d")):
+        if unsupported_side_data(line.lower(), verified_dynamic):
             raise RuntimeError("完整帧扫描发现当前不支持保留的动态 HDR／立体元数据，未发布输出。")
         match = re.search(r"(?:^|\|)best_effort_timestamp_time=([+-]?[\d.]+)", line)
         if match:
@@ -611,8 +624,9 @@ def _verify_frames(plan, output_info, cancel, progress, telemetry=None):
         if count < 1 or abs(count / max(.001, plan.info.duration) - expected) > max(1, expected * .08):
             raise RuntimeError("高级帧率转换的实际帧数校验失败。")
         return count
-    source = _timestamps(plan.info.path, plan.info.video["index"], cancel, plan.settings.resource_percent)
-    output = _timestamps(output_info.path, output_info.video["index"], cancel, plan.settings.resource_percent)
+    extra = (True,) if getattr(plan, "dynamic_hdr", False) else ()
+    source = _timestamps(plan.info.path, plan.info.video["index"], cancel, plan.settings.resource_percent, *extra)
+    output = _timestamps(output_info.path, output_info.video["index"], cancel, plan.settings.resource_percent, *extra)
     first_a = first_b = None
     tolerance = max(.0021, float(_fraction(plan.info.video.get("time_base")) or 0), float(_fraction(output_info.video.get("time_base")) or 0))
     count = 0
@@ -675,7 +689,19 @@ def _verify_lossless(plan, output_info, cancel, telemetry=None):
     return True
 
 
-def _packet_hashes(info, indices, cancel, percent):
+def verify_copied(plan, output_info, indices, mapping, cancel):
+    from .trackclock import TrackClock
+    with TrackClock(plan.info, output_info, mapping, indices) as clocks:
+        pct = plan.settings.resource_percent
+        source = _packet_hashes(plan.info, indices, cancel, pct, clocks, False)
+        dest = _packet_hashes(output_info, [mapping[i] for i in indices], cancel, pct, clocks, True)
+        for index in indices:
+            if source.get(index) != dest.get(mapping[index]):
+                raise RuntimeError(f"校验失败：要求原样保留的流 {index} 数据发生变化，未发布输出。")
+        clocks.verify(cancel)
+
+
+def _packet_hashes(info, indices, cancel, percent, clocks=None, out=False):
     if not indices:
         return {}
     hashes = {}
@@ -687,12 +713,14 @@ def _packet_hashes(info, indices, cancel, percent):
         if kinds == {"audio"} or kinds == {"subtitle"}:
             selected = ["-select_streams", "a" if kinds == {"audio"} else "s"]
     cmd = [_tool("ffprobe"), "-v", "error", *selected, "-show_packets", "-show_data_hash", "sha256",
-           "-show_entries", "packet=stream_index,data_hash:packet_side_data=", "-of", "compact=p=0:nk=0", info.path]
+           "-show_entries", "packet=stream_index,pts_time,duration_time,data_hash:packet_side_data=", "-of", "compact=p=0:nk=0", info.path]
     for line in _lines(cmd, cancel, percent):
         fields = dict(x.split("=", 1) for x in line.split("|") if "=" in x)
         if "stream_index" in fields:
             index = int(fields["stream_index"])
             if index in indices:
+                if clocks:
+                    clocks.add(out, index, fields.get("pts_time"), fields.get("duration_time"))
                 digest = fields.get("data_hash", "")
                 if not re.fullmatch(r"SHA256:[0-9a-fA-F]{64}", digest):
                     raise RuntimeError("保留轨道的数据包缺少有效内容哈希，未发布输出。")
@@ -734,7 +762,9 @@ def run_job(plan, output_path: str, progress: Callable = lambda fraction, messag
     journal = JobJournal(output)
     try:
         journal.write("开始", f"源文件：{plan.info.path}\n输出：{output}\n目标：{plan.target_bytes} 字节；模式：{plan.settings.mode}")
-        if plan.settings.mode.startswith('split_'):
+        if plan.passthrough:
+            journal.write("说明", "已低于上限，直接复制并回读校验。")
+        elif plan.settings.mode.startswith('split_'):
             journal.write("说明", "拆分仅复制全部原码流，全部分段校验后交付。")
         elif plan.settings.mode == "orient":
             journal.write("说明", "独立旋转与镜像，按源文件当前显示方向处理。")
@@ -826,6 +856,9 @@ def _run_job(plan, output_path: str, progress: Callable, cancel=None, device=Non
     target = plan.target_bytes if plan.settings.mode == "size" else None
     if target is not None and target < 1:
         raise ValueError("目标大小必须大于零。")
+    if plan.passthrough:
+        from .delivery import deliver_copy
+        return deliver_copy(plan, output, cancel, progress)
     encoder, pixel, chosen_device = choose_encoder(plan, device)
     chosen_device = select_pipeline(plan, encoder, chosen_device)
     records = []
@@ -877,6 +910,11 @@ def _run_job(plan, output_path: str, progress: Callable, cancel=None, device=Non
             effective = chosen_device.get('nvenc_split', plan.settings.nvenc_split)
             lossless = plan.settings.mode == 'quality' and plan.settings.quality == 0
             progress(0, f'NVIDIA 编码引擎策略：{"无损模式不分帧" if lossless else effective}；预设 {plan.settings.preset}；运行时间预算 {getattr(cancel, "percent", plan.settings.resource_percent)}%。')
+        from . import audio_fit
+        if plan.audio_policy == "lossless":
+            if work is None:
+                work = resources.enter_context(tempfile.TemporaryDirectory(prefix=".fs-audio-", dir=output.parent))
+            audio_fit.prepare(plan, work, progress, cancel)
         if plan.settings.resume_segments:
             from .checkpoint import Checkpoint
             from .parallel import prepare_single
@@ -887,7 +925,15 @@ def _run_job(plan, output_path: str, progress: Callable, cancel=None, device=Non
             work = str(checkpoint.workdir)
             progress(0, f"断点目录：{checkpoint.directory}")
         workdir = Path(work)
+        dynamic = None
+        if plan.dynamic_hdr:
+            from .dynamic_hdr import Metadata
+            progress(0., "按显示时间索引动态 HDR 消息…")
+            dynamic = resources.enter_context(Metadata(workdir, cancel, plan.settings.resource_percent))
+            dynamic.read_source(plan.info.path)
         calibration = checkpoint.calibration if checkpoint else None
+        if calibration is None and plan.audio_policy == "lossless":
+            calibration = dict(status="measured_audio", bitrate=plan.video_bitrate)
         if calibration is None:
             calibration = calibrate(plan, encoder, pixel, chosen_device, bool(configuration and configuration["segments"]),
                                     work, cancel, progress)
@@ -901,6 +947,7 @@ def _run_job(plan, output_path: str, progress: Callable, cancel=None, device=Non
             bitrate = checkpoint.initial_bitrate(bitrate)
         best = None
         best_size = 0
+        best_actions = None
         low_bitrate = None
         high_bitrate = None
         attempts = max(1, min(12, plan.settings.max_attempts)) if target else 1
@@ -964,7 +1011,10 @@ def _run_job(plan, output_path: str, progress: Callable, cancel=None, device=Non
                 if isinstance(cancel, TaskControl):
                     cancel.fitting = False
             from .matroska import preserve_container_hdr
-            if plan.video_codec == "hevc" and _hdr_params(plan.info) and (encoder not in SOFTWARE.values() or
+            if dynamic:
+                progress(.90, "按画面显示时间回填动态 HDR 消息…")
+                dynamic.restore(plan.info, attempt_path)
+            elif plan.video_codec == "hevc" and _hdr_params(plan.info) and (encoder not in SOFTWARE.values() or
                     configuration and any(d[0] not in SOFTWARE.values() for d in configuration["devices"])):
                 from .hdr import restore_bitstream_hdr
                 progress(.90, "保留 HEVC 码流 HDR 元数据与 Matroska 索引…")
@@ -988,38 +1038,22 @@ def _run_job(plan, output_path: str, progress: Callable, cancel=None, device=Non
                 video_payload = measured.packet_sizes.get(measured.video["index"], 0)
                 overhead_and_other = size - video_payload
             if check_audio_share:
-                source_audio = sum(plan.info.stream_bytes(s) or 0 for s in plan.info.audios)
-                allowed_audio = math.floor(size * source_audio / plan.info.size)
-                actual_audio = sum(measured.packet_sizes.get(s["index"], 0) for s in measured.audios)
-                if actual_audio > allowed_audio:
-                    total_source = max(1, source_audio)
-                    changed = False
-                    for action in plan.audio_actions:
-                        if action["codec"] == "drop":
-                            continue
-                        stream = next(s for s in plan.info.audios if s["index"] == action["index"])
-                        budget = math.floor(allowed_audio * .97 * (plan.info.stream_bytes(stream) or 0) / total_source)
-                        choice = _rate_choice(stream, budget, plan.info, plan.output_suffix)
-                        if not choice:
-                            raise RuntimeError("实测音频占比超出原比例，且在保留声道、采样率时无法继续降低音频码率。")
-                        action.update(codec=choice[0], bitrate=choice[1], reason="按最终文件实测音频占比再次调整。")
-                        changed = True
-                    if changed:
-                        warnings.append("按实际成品大小进一步降低音频码率，确保最终音频体积占比不超过源文件。")
-                        if best is not None:
-                            best.unlink(missing_ok=True)
-                            best, best_size = None, 0
-                            if isinstance(cancel, TaskControl):
-                                cancel.candidate = False
-                        attempt_path.unlink(missing_ok=True)
-                        low_bitrate = high_bitrate = None
-                        continue
+                measured, adjustments = audio_fit.refit(plan, attempt_path, measured, progress, cancel, telemetry)
+                if adjustments:
+                    records[-1]["before_audio_bytes"] = size
+                    size = attempt_path.stat().st_size
+                    records[-1].update(audio_adjustments=adjustments, bytes=size, within_target=size < target)
+                    video_payload = measured.packet_sizes.get(measured.video["index"], 0)
+                    overhead_and_other = size - video_payload
+                    accept_size = size < target and (plan.settings.fit_strategy == "first_below" or size >= target * fit_fraction)
+                    progress(.91, f"音频占比已达标 · 实测 {size:,} 字节，视频未重新编码")
             if size < target:
                 low_bitrate = bitrate
                 if size > best_size:
                     if best is not None:
                         best.unlink(missing_ok=True)
                     best, best_size = attempt_path, size
+                    best_actions = copy.deepcopy(plan.audio_actions)
                     if isinstance(cancel, TaskControl):
                         cancel.candidate = True
                     progress(.90, f"候选可用：{size / target:.2%} · 低于目标")
@@ -1064,10 +1098,15 @@ def _run_job(plan, output_path: str, progress: Callable, cancel=None, device=Non
             raise RuntimeError(f"在 {attempts} 次拟合内未得到小于目标的有效文件，未发布超限结果。请增大目标或调整音频策略。")
         if isinstance(cancel, TaskControl):
             cancel.candidate = False
+        if best_actions is not None:
+            plan.audio_actions = best_actions
         from .validation import validation_mode, verify_packets, verify_samples
         check_mode = validation_mode(plan)
         progress(.92, "正在校验媒体属性…" + ("长视频采用省时校验：完整数据包时间轴、保留轨道与解码抽检。" if check_mode == "fast" else "采用完整逐帧校验。"))
         output_info = probe(str(best), exact=False, cancel=cancel)
+        if dynamic:
+            progress(.92, "逐包回读核对动态 HDR 消息…")
+            dynamic.verify(best)
         failures = verify_properties(plan, output_info, check_encode_origin=True)
         if failures and plan.settings.strict:
             raise RuntimeError("默认保留规则校验未通过，未发布输出：\n" + "\n".join(failures))
@@ -1078,6 +1117,7 @@ def _run_job(plan, output_path: str, progress: Callable, cancel=None, device=Non
         copy_indexes += [a["index"] for a in plan.audio_actions if a["codec"] == "copy"]
         if any(i not in mapping for i in copy_indexes):
             raise RuntimeError("成品缺失应保留的轨道，无法校验。")
+        lossless_audio = audio_fit.verify_samples(plan, best, mapping, cancel, progress)
         frames, packets, windows = None, None, []
         lossless_verified = None
         finish_stage("media_properties")
@@ -1106,11 +1146,7 @@ def _run_job(plan, output_path: str, progress: Callable, cancel=None, device=Non
             # Attachments are verified by extradata below.
             packet_indexes = [s['index'] for s in plan.info.streams
                               if s['index'] in copy_indexes and s.get('codec_type') != 'attachment']
-            original_hashes = _packet_hashes(plan.info, packet_indexes, cancel, plan.settings.resource_percent)
-            output_hashes = _packet_hashes(output_info, [mapping[i] for i in packet_indexes], cancel, plan.settings.resource_percent)
-            for index in packet_indexes:
-                if original_hashes.get(index) != output_hashes.get(mapping[index]):
-                    raise RuntimeError(f"校验失败：要求原样保留的流 {index} 数据发生变化，未发布输出。")
+            verify_copied(plan, output_info, packet_indexes, mapping, cancel)
         attachments = [s["index"] for s in plan.info.streams if s.get("codec_type") == "attachment"]
         if attachments:
             source_extras = _attachment_hashes(plan.info, cancel, plan.settings.resource_percent)
@@ -1137,7 +1173,7 @@ def _run_job(plan, output_path: str, progress: Callable, cancel=None, device=Non
                                       "encode": "none" if a["codec"] in ("copy", "drop") else "cpu"}
                                      for a in plan.audio_actions],
                   "checks": {"size": True, "decode": True, "full_decode": check_mode == "full", "timestamps": True, "properties": not failures,
-                             "copied_audio_packets": True, "lossless_pixels": lossless_verified}, "attempts": records, "notes": warnings,
+                             "copied_audio_packets": True, "lossless_audio_tracks": lossless_audio, "dynamic_hdr_packets": dynamic.count if dynamic else 0, "lossless_pixels": lossless_verified}, "attempts": records, "notes": warnings,
                   "settings": dataclasses.asdict(plan.settings)}
         report["first_pass_calibration"] = calibration
         if checkpoint:

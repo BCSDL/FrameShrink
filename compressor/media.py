@@ -23,7 +23,14 @@ class CancelledError(RuntimeError):
 
 
 COMPLEX_VIDEO_METADATA = ('dolby vision', 'dovi', 'hdr10+', 'smpte2094', 'smpte 2094',
-                          'dynamic hdr', 'spherical', 'stereo 3d')
+                          'dynamic hdr', 'hdr vivid', 'hdrvivid', 'cuva', 'spherical', 'stereo 3d')
+
+
+def unsupported_side_data(text, verified_dynamic=False):
+    other = ("dolby vision", "dovi", "spherical", "stereo 3d")
+    if verified_dynamic and any(t in text for t in ("hdr10+", "hdr vivid", "smpte2094-40", "smpte 2094-40")):
+        return any(token in text for token in other)
+    return any(token in text for token in COMPLEX_VIDEO_METADATA)
 
 
 def cancelled(cancel) -> bool:
@@ -132,14 +139,30 @@ def _json_command(args: list[str], cancel=None) -> dict:
 
 def _count_packets(path: str, ffprobe: str, duration: float,
                    progress: Callable | None, cancel, video_index=None, index_result=None, subtitle_indexes=()) -> tuple[dict[int, int], dict[int, int]]:
+    from .native_scan import command
+    args = (path, ffprobe, duration, progress, cancel, video_index, index_result, subtitle_indexes)
+    scanner = command(path, ffprobe)
+    if scanner:
+        try:
+            return _scan_packets(*args, scanner=scanner)
+        except (OSError, ProbeError):
+            if cancelled(cancel):
+                raise CancelledError("已取消媒体分析。")
+            if progress:
+                progress("原生扫描未成功，改用 FFprobe 重新统计。")
+    return _scan_packets(*args)
+
+
+def _scan_packets(path, ffprobe, duration, progress, cancel, video_index, index_result, subtitle_indexes, scanner=None):
     # Keep packet output bounded in memory even for feature-length movies.
-    args = [ffprobe, "-v", "error", "-show_packets", "-show_entries",
+    args = scanner or [ffprobe, "-v", "error", "-show_packets", "-show_entries",
             "packet=stream_index,size,pts_time,duration_time,flags:packet_side_data=side_data_type",
             "-of", "compact=p=0:nk=1", path]
+    from .native_scan import spawn_options
     from .timeline import PacketIndex
     timeline = PacketIndex()
     process = _popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                     encoding="utf-8", errors="replace", bufsize=1)
+                     encoding="utf-8", errors="replace", bufsize=1, **spawn_options(args))
     governor = ResourceGovernor(process, getattr(cancel, "percent", 100), cancel).start()
     # ffprobe can produce millions of short records. Transfer bounded batches
     # across threads instead of taking two queue locks for every media packet.
@@ -194,6 +217,8 @@ def _count_packets(path: str, ffprobe: str, duration: float,
     packet_end = None
     subtitle_spans, subtitle_error = [], False
     video_gop_bytes = max_video_gop_bytes = 0
+    per_second = {}
+    unsupported_metadata = set()
     next_progress_time = 0.
     try:
         for line in packet_lines():
@@ -226,11 +251,13 @@ def _count_packets(path: str, ffprobe: str, duration: float,
                     max_video_gop_bytes = max(max_video_gop_bytes, video_gop_bytes)
                     video_gop_bytes = 0
                 video_gop_bytes += size
+                if math.isfinite(stamp) and len(per_second) < 604800:
+                    second = math.floor(stamp)
+                    per_second[second] = per_second.get(second, 0) + size
                 timeline.add_packet(stamp, packet_duration, keyframe)
                 if len(fields) > 5:
                     metadata = fields[5].lower()
-                    if any(token in metadata for token in COMPLEX_VIDEO_METADATA):
-                        timeline.error = '发现未支持的视频附加元数据'
+                    unsupported_metadata.update(token for token in COMPLEX_VIDEO_METADATA if token in metadata)
             if progress and duration > 0 and stamp >= next_progress_time:
                 percent = min(99, max(0, int(stamp * 100 / duration)))
                 if percent > last_progress:
@@ -243,9 +270,15 @@ def _count_packets(path: str, ffprobe: str, duration: float,
             raise ProbeError("FFprobe 无法完成精确体积扫描：" + "".join(error_tail)[-3000:])
         if index_result is not None:
             index_result.update(timeline.finish())
+            if unsupported_metadata:
+                index_result["metadata_types"] = sorted(unsupported_metadata)
+                index_result["error"] = "发现未支持的视频附加元数据"
+            index_result["scanner"] = "native" if scanner else "ffprobe"
             index_result.update(subtitle_spans=subtitle_spans, subtitle_index_error=subtitle_error)
             index_result['max_video_gop_bytes'] = max(max_video_gop_bytes, video_gop_bytes)
             index_result['packet_end'] = packet_end
+            if len(per_second) < 604800:
+                index_result['video_bytes_per_second'] = per_second
         return sizes, counts
     finally:
         closing.set()

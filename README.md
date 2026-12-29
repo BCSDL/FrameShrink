@@ -1,5 +1,7 @@
 # 帧度 FrameShrink
 
+[开发版功能、验证范围与使用说明](docs/development.md) · [可选原生扫描器](docs/native-scan.md)
+
 中文视频压缩、变速、旋转镜像与原码流拆分工具。桌面版在本机使用 FFmpeg，可按严格的大小上限交付视频，或保留原画质。FrameShrink 原创源码采用 [MIT 许可证](LICENSE)，各依赖见 [第三方组件](THIRD_PARTY.md)。
 
 ## 下载与平台状态

@@ -12,7 +12,8 @@ import threading
 from PySide6.QtCore import QThread, Signal
 
 from . import engine
-from .activity import ActivityMonitor, evaluate_activity
+from .activity import ActivityMonitor, evaluate_activity, priority_process
+from .shared_watch import shared_lease
 from .control import TaskControl
 from .media import probe
 from .planner import Settings, build_plan
@@ -80,7 +81,7 @@ class Devices:
     @contextmanager
     def acquire(self, plan, selection, control):
         mode = plan.settings.acceleration
-        if plan.settings.mode not in ("size", "quality") or mode not in ("gpu", "mixed"):
+        if getattr(plan, "passthrough", False) or plan.settings.mode not in ("size", "quality") or mode not in ("gpu", "mixed"):
             yield None
             return
         available = [d for d in engine.capabilities().get("devices", []) if d.get("usable")]
@@ -143,6 +144,7 @@ class WatchRunner(QThread):
         self.devices = Devices()
         self.lock = threading.Lock()
         self.active = {}
+        self.remote_jobs = set()
         self.recent = deque(maxlen=12)
 
     def stop(self):
@@ -206,6 +208,10 @@ class WatchRunner(QThread):
                 job = self.active.pop(key)
                 try:
                     summary = job.future.result()
+                    if summary == "peer_busy":
+                        self.remote_jobs.add(key)
+                        continue
+                    self.remote_jobs.discard(key)
                 except Exception as exc:
                     summary = "失败 · " + str(exc)
                 if summary:
@@ -219,8 +225,10 @@ class WatchRunner(QThread):
         busy_policy = rule.get("busy_policy", "wait")
         sample = monitor.sample(encoding=bool(self.active) or self.manual.is_set())
 
+        priority = priority_process(rule.get("priority_apps", "")) if busy_policy != "always" else None
+
         def policy(use_gpu):
-            return evaluate_activity(sample, policy=busy_policy, threshold=rule.get("busy_percent", 70),
+            return evaluate_activity(sample, priority_app=priority, policy=busy_policy, threshold=rule.get("busy_percent", 70),
                 idle_minutes=rule.get("idle_minutes", 5) if busy_policy == "idle" else 0,
                 start_minute=rule.get("start_minute") if rule.get("window_enabled") else None,
                 end_minute=rule.get("end_minute") if rule.get("window_enabled") else None, use_gpu=use_gpu)
@@ -239,6 +247,8 @@ class WatchRunner(QThread):
                 job.control.set_percent(MIN_BUDGET if now.action == "minimum" else job.budget)
                 job.control.pause(hold or now.action == "wait" or low_slot_wait)
             waiting = [item for item in items if item.key not in self.active]
+            self.remote_jobs.intersection_update(item.key for item in items)
+            waiting.sort(key=lambda item: item.key in self.remote_jobs)
             capacity = 1 if settings.acceleration == "parallel" or settings.mode.startswith("split_") else settings.workers
             # Under contention admit only one new job, even for a mixed-device preset.
             if decision.action == "minimum":
@@ -273,23 +283,41 @@ class WatchRunner(QThread):
             if not acquired:
                 return None
             try:
-                existing = completed_output(item)
-                if existing is not None:
+                with shared_lease(item.path, scanner.output, rule.get("shared_queue"), rule, control) as (claimed, receipt):
+                    if not claimed:
+                        return "peer_busy"
+                    peer = receipt.completed() if receipt else None
+                    if peer:
+                        control.check_source()
+                        scanner.acknowledge(item)
+                        return "其他电脑已完成 → " + str(peer)
+                    existing = completed_output(item)
+                    if existing is not None and receipt:
+                        receipt.publish(existing)
+                    if existing is not None:
+                        scanner.acknowledge(item)
+                        return "已恢复交付记录 → " + str(existing)
+                    control.wait_if_paused()
+                    info = probe(str(item.path), exact=True, progress=lambda m: progress(0, m), cancel=control)
+                    control.check_source()
+                    plan = build_plan(info, Settings(**rule["preset"]))
+                    if plan.errors:
+                        raise ValueError("；".join(plan.errors))
+                    if plan.passthrough and plan.settings.below_limit == "skip_watch":
+                        control.check_source()
+                        scanner.acknowledge(item)
+                        return "原片已达标 · 已跳过 → " + str(item.path)
+                    candidate = output_candidate(item.path, scanner.output, rule["output_name"], plan.output_suffix)
+                    destination = scanner.reserve_output(item, candidate)
+                    with self.devices.acquire(plan, rule.get("selected_device"), control) as device:
+                        job.has_device = device is not None
+                        result = engine.run_job(plan, str(destination), progress, control, device)
+                    if receipt:
+                        control.check_source()
+                        receipt.publish(result["path"])
+                        control.check_source()
                     scanner.acknowledge(item)
-                    return "已恢复交付记录 → " + str(existing)
-                control.wait_if_paused()
-                info = probe(str(item.path), exact=True, progress=lambda m: progress(0, m), cancel=control)
-                control.check_source()
-                plan = build_plan(info, Settings(**rule["preset"]))
-                if plan.errors:
-                    raise ValueError("；".join(plan.errors))
-                candidate = output_candidate(item.path, scanner.output, rule["output_name"], plan.output_suffix)
-                destination = scanner.reserve_output(item, candidate)
-                with self.devices.acquire(plan, rule.get("selected_device"), control) as device:
-                    job.has_device = device is not None
-                    result = engine.run_job(plan, str(destination), progress, control, device)
-                scanner.acknowledge(item)
-                return "已校验 → " + result["path"]
+                    return "已校验 → " + result["path"]
             except Exception as exc:
                 if self.stopping.is_set() or control.is_set():
                     return None

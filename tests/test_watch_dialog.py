@@ -45,6 +45,7 @@ def test_capture_preset_output_choices_and_overnight_schedule(tmp_path, monkeypa
     assert dialog.result() == QDialog.DialogCode.Accepted
     assert dialog.value() == {
         "enabled": True, "source": str(source), "custom_output": str(tmp_path / "finished"),
+        "priority_apps": "", "shared_queue": False,
         "output_mode": "custom", "busy_policy": "idle", "busy_percent": 70,
         "idle_minutes": 12, "window_enabled": True, "start_minute": 1350, "end_minute": 345,
     }

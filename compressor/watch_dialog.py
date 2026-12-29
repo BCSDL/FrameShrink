@@ -142,6 +142,13 @@ class WatchDialog(QDialog):
         self.idle_minutes.setValue(config.get("idle_minutes", 5))
         self.idle_minutes.setSuffix(" 分钟")
         form.addRow("连续无用户输入", self.idle_minutes)
+        self.priority_apps = QLineEdit(str(config.get("priority_apps", "")))
+        self.priority_apps.setPlaceholderText("进程名，用逗号分隔，如 game.exe, obs64.exe")
+        form.addRow("优先运行的程序", self.priority_apps)
+        self.shared = QCheckBox("多台电脑从共享目录分领不同视频")
+        self.shared.setChecked(bool(config.get("shared_queue")))
+        self.shared.setToolTip("仅限可信且支持跨主机文件锁的共享盘。所有参与电脑请设置相同的输入、输出和处理预设。")
+        form.addRow(self.shared)
         self.policy_hint = _label(style="muted")
         form.addRow(self.policy_hint)
 
@@ -242,6 +249,7 @@ class WatchDialog(QDialog):
         self._form.setRowVisible(self.output_preview, bool(path) and not custom)
         self.preset_preview.setText(self._current_summary if self.use_current_preset() else self._saved_summary)
         policy = self.busy_policy.currentData()
+        self._form.setRowVisible(self.priority_apps, policy != "always")
         self._form.setRowVisible(self.idle_minutes, policy == "idle")
         hints = {
             "wait": "当其他程序占用的相关硬件达到阈值时，自动任务等待。",
@@ -257,6 +265,7 @@ class WatchDialog(QDialog):
         return {
             **self._config, "enabled": self.enabled.isChecked(), "source": self.source.text().strip(),
             "output_mode": self.output_mode.currentData(), "custom_output": self.custom_output.text().strip(),
+            "shared_queue": self.shared.isChecked(), "priority_apps": self.priority_apps.text().strip(),
             "busy_policy": self.busy_policy.currentData(), "busy_percent": self.busy_percent.value(),
             "idle_minutes": self.idle_minutes.value(), "window_enabled": self.window_enabled.isChecked(),
             "start_minute": _minute(self.start_time), "end_minute": _minute(self.end_time),

@@ -244,6 +244,8 @@ def recover_publication(plan, output, cancel=None, progress=None):
             recorded.pop(key, None)
         for key, default in (("speed_enabled", False), ("speed_factor", "1"), ("speed_max_fps", ""), ("speed_change_pitch", False)):
             recorded.setdefault(key, default)
+        recorded.setdefault("below_limit", "copy")
+        recorded.setdefault("scene_budget", False)
         settings.pop("resource_percent", None)
         recorded.pop("resource_percent", None)
         if settings != recorded or plan.target_bytes != report.get("target_bytes"):
@@ -353,6 +355,9 @@ class Checkpoint:
             })
         tools = {name: _hash(Path(engine._tool(name)).resolve(strict=True), self.cancel) for name in ("ffmpeg", "ffprobe")}
         settings = dataclasses.asdict(self.plan.settings)
+        settings.pop("below_limit", None)
+        if not settings["scene_budget"]:
+            settings.pop("scene_budget")
         # Scheduling and validation controls may change between invocations
         # without changing a video's encoded packets.
         # The speed pipeline has its own staging and never creates these checkpoints.

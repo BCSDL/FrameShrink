@@ -9,11 +9,13 @@ import plistlib
 import shutil
 import subprocess
 import sys
-import tempfile
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 ROOT = Path(__file__).resolve().parents[1]
 ASSETS = ROOT / "packaging" / "desktop"
+sys.path.insert(0, str(ROOT))
+from tools.artifact_cleanup import publish_files, scratch
+from tools.build_native_scan import DIRECTORY, portable
 
 
 def archive(tree, output, executables=()):
@@ -27,7 +29,10 @@ def archive(tree, output, executables=()):
                 bundle.writestr(info, path.read_bytes(), compress_type=ZIP_DEFLATED)
 
 
-def windows(wheel, tree, out, version):
+def windows(wheel, tree, out, version, scanner=None):
+    if scanner:
+        shutil.copytree(scanner, tree / DIRECTORY)
+        shutil.copy2(ROOT / "docs/native-scan.md", tree)
     shutil.copy2(wheel, tree)
     for name in ("install.cmd", "install.ps1"):
         shutil.copy2(ASSETS / name, tree)
@@ -36,13 +41,18 @@ def windows(wheel, tree, out, version):
     archive(tree, out / f"FrameShrink-{version}-Windows-Setup.zip")
 
 
-def macos(wheel, tree, out, version):
+def macos(wheel, tree, out, version, scanner=None):
     app = tree / "FrameShrink.app" / "Contents"
     exe = app / "MacOS" / "FrameShrink"
     exe.parent.mkdir(parents=True)
     shutil.copyfile(ASSETS / "macos-launch", exe)
     exe.chmod(0o755)
     (app / "Resources").mkdir()
+    executables = ["FrameShrink.app/Contents/MacOS/FrameShrink"]
+    if scanner:
+        shutil.copytree(scanner, app / "Resources" / DIRECTORY)
+        shutil.copy2(ROOT / "docs/native-scan.md", tree)
+        executables.append("FrameShrink.app/Contents/Resources/frameshrink-scan/frameshrink-scan")
     shutil.copy2(wheel, app / "Resources")
     shutil.copy2(ROOT / "LICENSE", app / "Resources")
     (app / "Info.plist").write_bytes(plistlib.dumps({
@@ -52,14 +62,14 @@ def macos(wheel, tree, out, version):
         "NSHighResolutionCapable": True,
     }))
     shutil.copy2(ROOT / "docs" / "DESKTOP.md", tree)
-    archive(tree, out / f"FrameShrink-{version}-macOS.zip", ["FrameShrink.app/Contents/MacOS/FrameShrink"])
+    archive(tree, out / f"FrameShrink-{version}-macOS.zip", executables)
     if sys.platform == "darwin":
         (tree / "Applications").symlink_to("/Applications")
         subprocess.run(["hdiutil", "create", "-ov", "-format", "UDZO", "-volname", "FrameShrink",
                         "-srcfolder", str(tree), str(out / f"FrameShrink-{version}-macOS.dmg")], check=True)
 
 
-def debian(wheel, tree, out, version):
+def debian(wheel, tree, out, version, scanner=None):
     # Debian manages all libraries and interpreter upgrades on this path.
     (tree / "DEBIAN").mkdir()
     (tree / "DEBIAN/control").write_text(
@@ -96,21 +106,51 @@ def main():
     formats = {"windows": windows, "macos": macos, "debian": debian}
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("formats", choices=formats, nargs="+")
-    parser.add_argument("--output", type=Path, default=ROOT / "dist" / "installers")
+    default = ROOT / "dist" / "installers"
+    parser.add_argument("--output", type=Path, default=default)
+    parser.add_argument("--native-scan", action="store_true",
+                        help="Build a private packet reader for the current Windows or macOS target")
     args = parser.parse_args()
+    if args.native_scan and (len(args.formats) != 1 or
+                             args.formats[0] != {"win32": "windows", "darwin": "macos"}.get(sys.platform)):
+        parser.error("--native-scan requires a single Windows or macOS target on that host")
     out = args.output.resolve()
-    out.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory() as temp:
-        workspace = Path(temp)
-        subprocess.run([sys.executable, "-m", "pip", "wheel", "--no-deps", "--wheel-dir", str(workspace),
-                        str(ROOT)], check=True)
+    with scratch("desktop-installers") as workspace:
+        # Build only from the package inputs. Pip may leave caches or metadata
+        # beside its input even when its output directory is temporary.
+        project = workspace / "project"
+        project.mkdir()
+        for entry in ["pyproject.toml", "LICENSE", "requirements.txt"]:
+            shutil.copy2(ROOT / entry, project)
+        for pattern in ["compressor/*.py", "compressor/assets/*.svg", "compressor/native/*.cpp",
+                        "mobile/*.py", "mobile/requirements.txt", "mobile/web/*.html",
+                        "mobile/web/*.js", "mobile/web/*.css"]:
+            for src in ROOT.glob(pattern):
+                if not src.is_file() or src.resolve() != src:
+                    raise ValueError(f"Unexpected redirected package file: {src}")
+                target = project / src.relative_to(ROOT)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src, target)
+        subprocess.run([sys.executable, "-m", "pip", "wheel", "--no-deps", "--no-cache-dir",
+                        "--wheel-dir", str(workspace), str(project)], check=True)
         wheel, = workspace.glob("*.whl")
-        shutil.copy2(wheel, out)
         version = wheel.name.split("-")[1]
+        scanner = portable(workspace) if args.native_scan else None
+        packages = {}
         for name in dict.fromkeys(args.formats):
             tree = workspace / name
             tree.mkdir()
-            formats[name](wheel, tree, out, version)
+            staged = workspace / (name + "-out")
+            staged.mkdir()
+            formats[name](wheel, tree, staged, version, scanner)
+            packages[name] = sorted(staged.iterdir())
+        for name, files in {"wheel": [wheel], **packages}.items():
+            for path in files:
+                if path.suffix in {".zip", ".whl"}:
+                    with ZipFile(path) as check:
+                        if check.testzip() or not check.namelist():
+                            raise ValueError(f"Invalid package: {path}")
+            publish_files(files, out, family="desktop-" + name, version=version, managed=out == default)
 
 
 if __name__ == "__main__":

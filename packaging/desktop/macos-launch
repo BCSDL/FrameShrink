@@ -36,4 +36,8 @@ if [ ! -x "$envdir/bin/frameshrink" ] || [ ! -f "$envdir/.ffmpeg-ready" ]; then
     rmdir "$envdir.lock"
     trap - EXIT
 fi
+# Keep the helper separate from Homebrew and the FFmpeg tools on PATH.
+if [ -z "${FRAMESHRINK_NATIVE_SCAN:-}" ] && [ -x "$resources/frameshrink-scan/frameshrink-scan" ]; then
+    export FRAMESHRINK_NATIVE_SCAN="$resources/frameshrink-scan/frameshrink-scan"
+fi
 exec "$envdir/bin/frameshrink" "$@"

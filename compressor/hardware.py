@@ -72,7 +72,7 @@ def _codec_metadata(executable, report):
     pixels = {}
     for device in report["devices"]:
         for encoder in device["encoders"]:
-            if encoder in pixels or device["kind"] == "cpu" and encoder not in ("libx264", "libx265", "libaom-av1"):
+            if encoder in pixels or device["kind"] == "cpu" and encoder not in ("libx264", "libx265", "libaom-av1", "libvpx-vp9"):
                 continue
             try:
                 formats = encoder_pixels(executable, encoder)

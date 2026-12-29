@@ -27,6 +27,17 @@ if ($PrivateFFmpeg) { $options += '--private' }
 if ($FFmpegArchive) { $options += @('--archive', $FFmpegArchive) }
 & $taskPy -I -X utf8 -m compressor.ffmpeg_setup @options
 if ($LASTEXITCODE) { throw 'FFmpeg setup failed. Check your network or install FFmpeg 6.1+ and ffprobe, then try again.' }
+# Only optional, source-built packages include this private sidecar. Its DLLs
+# must never be inserted into PATH or the application's Python/Qt directory.
+$scannerDir = Join-Path $PSScriptRoot 'frameshrink-scan'
+if (Test-Path -LiteralPath (Join-Path $scannerDir 'frameshrink-scan.exe') -PathType Leaf) {
+    $targetScanner = Join-Path $taskEnv 'frameshrink-scan'
+    $null = New-Item -ItemType Directory -Force -Path $targetScanner
+    foreach ($file in @('frameshrink-scan.exe', 'avformat-62.dll', 'avcodec-62.dll', 'avutil-60.dll',
+        'libwinpthread-1.dll', 'LICENSE', 'NOTICE.txt', 'mingw-notices.txt', 'COPYING.LGPLv2.1', 'ffmpeg-8.1.3.tar.xz', 'packet_scan.cpp', 'build_native_scan.py')) {
+        Copy-Item -LiteralPath (Join-Path $scannerDir $file) -Destination $targetScanner -Force
+    }
+}
 $null = New-Item -ItemType Directory -Force -Path $ShortcutDirectory
 $shortcutPath = Join-Path $ShortcutDirectory 'FrameShrink.lnk'
 $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcutPath)

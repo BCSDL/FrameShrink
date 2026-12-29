@@ -47,6 +47,8 @@ class Settings:
     orientation_rotation: int = 90
     orientation_mirror: str = "none"
     orientation_method: str = "pixels"
+    below_limit: str = "copy"
+    scene_budget: bool = False
 
     @property
     def retiming(self) -> bool:
@@ -76,12 +78,15 @@ class Plan:
     output_suffix: str
     audio_policy: str = "copy"
 
+    passthrough: bool = False
+    dynamic_hdr: bool = False
+
     @property
     def valid(self) -> bool:
         return not self.errors
 
 
-VIDEO_CODECS = {"h264", "hevc", "av1"}
+VIDEO_CODECS = {"h264", "hevc", "av1", "vp9"}
 SOURCE_SUFFIXES = {".mp4", ".m4v", ".mov", ".mkv", ".webm"}
 # Rates are deliberately fine-grained, but are chosen only after a codec/rate/
 # channel compatibility check. Units are bits per second, never bytes per second.
@@ -140,7 +145,9 @@ def _container_checks(plan: Plan) -> None:
     suffix = plan.output_suffix
     if suffix not in SOURCE_SUFFIXES:
         plan.errors.append("当前封装格式暂不支持可靠保留；请在高级设置中明确选择 MKV、MP4 或 MOV。")
-    if suffix == ".webm" and plan.video_codec != "av1":
+    if plan.video_codec == "vp9" and suffix not in (".mkv", ".webm"):
+        plan.errors.append("VP9 压缩支持 MKV 和 WebM，请选择兼容封装。")
+    if suffix == ".webm" and plan.video_codec not in {"av1", "vp9"}:
         plan.errors.append("WebM 与当前视频编码不兼容；请在高级设置中选择兼容封装。")
     if suffix in {".mp4", ".m4v", ".mov"}:
         for stream in plan.info.streams:
@@ -167,7 +174,7 @@ def _structure_checks(plan: Plan) -> None:
         plan.errors.append("文件中没有可压缩的视频轨。")
         return
     if plan.video_codec not in VIDEO_CODECS:
-        plan.errors.append(f"暂不支持在保留 {plan.video_codec or '未知'} 编码的情况下压缩；可在高级菜单明确选择 H.264、HEVC 或 AV1。")
+        plan.errors.append(f"暂不支持在保留 {plan.video_codec or '未知'} 编码的情况下压缩；可在高级菜单明确选择 H.264、HEVC、VP9 或 AV1。")
     if finite_number(video.get("width")) <= 0 or finite_number(video.get("height")) <= 0:
         plan.errors.append("视频分辨率未知，无法保证保留原始规格。")
     if not video.get("pix_fmt"):
@@ -181,8 +188,10 @@ def _structure_checks(plan: Plan) -> None:
         plan.errors.append("读取视频帧元数据失败，严格模式无法判断 HDR 等特殊信息。")
     for entry in plan.info.side_data:
         name = str(entry.get("side_data_type", "")).lower()
-        if any(token in name for token in ("dovi", "dolby vision", "dynamic hdr", "hdr10+", "smpte2094", "smpte 2094")):
-            plan.errors.append("检测到 Dolby Vision/HDR10+ 动态元数据；当前严格模式拒绝可能丢失这些信息的重新编码。")
+        if any(token in name for token in ("dovi", "dolby vision", "dynamic hdr", "hdr vivid", "hdrvivid", "cuva", "hdr10+", "smpte2094", "smpte 2094")):
+            if plan.dynamic_hdr and not ("dovi" in name or "dolby" in name):
+                continue
+            plan.errors.append("检测到 Dolby Vision/HDR10+/HDR Vivid 动态元数据；当前严格模式拒绝可能丢失这些信息的重新编码。")
         elif "mastering display" in name or "content light" in name:
             if plan.video_codec != "hevc":
                 plan.errors.append("当前已验证的 HDR10 静态元数据保留路径为 HEVC。")
@@ -278,8 +287,6 @@ def build_plan(info: MediaInfo, settings: Settings) -> Plan:
         plan.errors.append('未知的 NVIDIA 多编码引擎策略。')
     if not 1 <= finite_number(settings.parallel_chunk_seconds) <= 600:
         plan.errors.append('并行分段时长须在 1–600 秒之间。')
-    if info.packet_index.get('error') == '发现未支持的视频附加元数据':
-        plan.errors.append('数据包扫描发现未支持的视频附加元数据，不能可靠保留。')
     if settings.validation_mode not in {"auto", "full", "fast"}:
         plan.errors.append("未知校验模式。")
     if settings.validation_mode == "fast" and settings.frame_rate:
@@ -292,7 +299,9 @@ def build_plan(info: MediaInfo, settings: Settings) -> Plan:
             plan.notes.append("成品省时校验：检查全片数据包时间轴与保留轨道哈希，最多 6 处解码抽检；不逐帧验证全片解码或无损像素。")
         else:
             plan.notes.append("成品完整校验：逐帧时间轴与完整解码；未改规格的无损编码另做逐帧像素比较。")
-    if settings.audio_policy not in {"auto", "copy", "emergency", "proportional"}:
+    if settings.below_limit not in {"copy", "skip_watch", "encode"}:
+        plan.errors.append("未知的小文件处理方式。")
+    if settings.audio_policy not in {"auto", "copy", "emergency", "proportional", "lossless"}:
         plan.errors.append("未知的音频策略。")
     if not 1 <= finite_number(settings.resource_percent) <= 100:
         plan.errors.append("资源占用目标必须为 1–100%。")
@@ -316,10 +325,53 @@ def build_plan(info: MediaInfo, settings: Settings) -> Plan:
     primary_index = int(info.video.get("index", -1))
     plan.copy_indexes = [int(s["index"]) for s in info.streams
                          if int(s["index"]) != primary_index and s.get("codec_type") != "audio"]
+    # Byte copies preserve even unsupported codecs and dynamic metadata.
+    cap = settings.target_bytes
+    if (not plan.errors and info.video and settings.mode == "size" and settings.below_limit != "encode"
+            and isinstance(cap, int) and info.size < cap <= 2**63 - 1
+            and settings.video_codec == settings.output_container == settings.pixel_format == "source"
+            and not (settings.width or settings.height or settings.frame_rate)
+            and settings.audio_policy in {"copy", "auto", "proportional"} and info.exact_sizes):
+        plan.target_bytes = cap
+        plan.audio_actions = [_copy_action(s) for s in info.audios]
+        plan.audio_policy = "copy"
+        plan.passthrough = True
+        plan.estimated_bytes = info.size
+        plan.notes = ["原片已严格低于上限，直接复制并回读校验整个文件的 SHA-256，不重新编码。"]
+        return plan
+    if info.packet_index.get('error') == '发现未支持的视频附加元数据':
+        kinds = set(info.packet_index.get("metadata_types", ()))
+        if (info.packet_index.get("scanner") == "native" and info.suffix == suffix == ".mkv"
+                and kinds & {"hdr10+", "hdr vivid"} and kinds <= {"hdr10+", "hdr vivid", "hdrvivid", "cuva",
+                                                               "smpte 2094", "smpte2094", "dynamic hdr"}
+                and source_codec == codec == "hevc" and settings.pixel_format == "source"
+                and not (settings.frame_rate or settings.width or settings.height)
+                and sum(s.get("codec_type") == "video" for s in info.streams) == 1):
+            plan.dynamic_hdr = True
+            plan.notes.append("保留 HEVC/MKV 中的 HDR10+ 或 HDR Vivid 逐帧消息，输出时按显示时间回读检查。")
+        else:
+            plan.errors.append('数据包扫描发现未支持的视频附加元数据，不能可靠保留。')
     _structure_checks(plan)
     if codec != source_codec:
         plan.notes.append(f"高级设置已明确更改视频编码：{source_codec} → {codec}。")
     plan.notes.append("默认保留分辨率、帧时间戳、像素格式、色彩标记、音轨属性、字幕、章节和附件；输出后验证。")
+    if settings.audio_policy == "lossless" and (settings.mode == "size" or settings.process_audio):
+        if suffix != ".mkv":
+            plan.errors.append("无损音频压缩需要 MKV，请明确选择 MKV 或原声复制。")
+        plan.audio_policy = "lossless"
+        for stream in info.audios:
+            name = stream.get("codec_name", "")
+            codec = ("wavpack" if name in ("pcm_f32le", "pcm_f32be") else
+                     "flac" if name in ("pcm_s16le", "pcm_s16be", "pcm_s24le", "pcm_s24be") else None)
+            if codec and 1 <= int(finite_number(stream.get("channels"))) <= 8:
+                plan.audio_actions.append(dict(index=stream["index"], codec=codec,
+                    reason="无损压缩并核对解码后的逐轨采样，未通过则不交付。"))
+            else:
+                plan.audio_actions.append(_copy_action(stream, "此轨已压缩或不适合无损转换，原样保留。"))
+        plan.notes.append("音频先独立无损压缩，按实测体积分配视频空间。不会转为有损编码或删除音轨。")
+        if settings.mode == "quality":
+            _container_checks(plan)
+            return plan
     if settings.mode == "quality":
         for stream in info.audios:
             if settings.process_audio:
@@ -367,6 +419,13 @@ def build_plan(info: MediaInfo, settings: Settings) -> Plan:
     available = max(0, plan.target_bytes - plan.reserve_bytes - copy_bytes)
     total_audio = sum(audio_sizes.values())
     policy = settings.audio_policy
+    if policy == "lossless":
+        plan.video_bitrate = max(1000, int(max(0, available - total_audio) * 8 / duration))
+        plan.estimated_bytes = plan.target_bytes
+        if available <= 4096:
+            plan.errors.append("封装和其他保留流已占满预算。")
+        _container_checks(plan)
+        return plan
     if policy == "auto":
         ratio = total_audio / max(available, 1)
         policy = "copy" if ratio <= 0.35 else "emergency" if ratio >= 0.60 else "proportional"

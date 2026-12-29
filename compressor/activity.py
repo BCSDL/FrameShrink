@@ -38,10 +38,20 @@ class ActivityDecision:
     reason: str
 
 
+def priority_process(names):
+    wanted = {s.strip().casefold() for s in re.split(r"[,，;；\n]", names) if s.strip()}
+    if wanted:
+        for process in psutil.process_iter(["name"]):
+            name = process.info.get("name") or ""
+            if name.casefold() in wanted:
+                return name
+    return None
+
+
 def evaluate_activity(sample: ActivitySample, *, policy: str = "wait", threshold: int = 70,
                       idle_minutes: int = 0, start_minute: int | None = None,
                       end_minute: int | None = None, use_gpu: bool = True,
-                      use_npu: bool = False, now: datetime | None = None) -> ActivityDecision:
+                      use_npu: bool = False, priority_app: str | None = None, now: datetime | None = None) -> ActivityDecision:
     """Bounds are local wall-clock minutes, inclusive start and exclusive end."""
     if start_minute is not None or end_minute is not None:
         if (start_minute is None or end_minute is None or not 0 <= start_minute < 1440
@@ -60,6 +70,8 @@ def evaluate_activity(sample: ActivitySample, *, policy: str = "wait", threshold
             return ActivityDecision("wait", f"等待用户空闲满 {idle_minutes} 分钟")
     if policy == "always":
         return ActivityDecision("preset", "按预设处理")
+    if priority_app:
+        return ActivityDecision("minimum" if policy == "minimum" else "wait", f"为 {priority_app} 让出资源")
     if policy not in ("idle", "wait", "minimum") or not 1 <= threshold <= 100:
         return ActivityDecision("wait", "负载策略或阈值无效")
     sensors = {"CPU": sample.cpu_percent}

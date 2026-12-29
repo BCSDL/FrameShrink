@@ -55,7 +55,11 @@ def run_speed_job(plan, output_path, progress, cancel, device, telemetry):
             result = _run_job(next_plan, str(candidate), _part_progress(progress, weight, .98 - weight),
                               cancel, device, telemetry)
             report = json.loads(Path(result["report_path"]).read_text(encoding="utf-8"))
-            report["timings"]["compression_input_probe_seconds"] = measured.raw.get("probe_wall_seconds")
+            if next_plan.passthrough:
+                report["notes"] = ["变速后的临时文件已低于上限，未再次编码。摘要只比较变速后的文件与交付副本。"]
+                report["checks"]["retimed_copy_identical"] = report["checks"].pop("byte_identical")
+                result["checks"] = report["checks"]
+            report.setdefault("timings", {})["compression_input_probe_seconds"] = measured.raw.get("probe_wall_seconds")
         else:
             report = {"version": 1, "target_bytes": None, "encoder": "copy" if details["video_copy"] else plan.video_codec,
                       "validation_mode": "retime", "checks": details["checks"], "attempts": [],

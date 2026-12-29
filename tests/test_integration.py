@@ -44,7 +44,7 @@ def basic(fixture_dir):
 def test_actual_size_cap_and_audio_packets(basic, fixture_dir, encoder, require_encoder):
     if encoder.endswith("_nvenc"):
         require_encoder(encoder)
-    plan = build_plan(basic, Settings(encoder=encoder, target_bytes=50000, preset="fast", audio_policy="copy"))
+    plan = build_plan(basic, Settings(encoder=encoder, below_limit="encode", target_bytes=50000, preset="fast", audio_policy="copy"))
     result = run_job(plan, str(fixture_dir / f"size-{encoder}.mkv"))
     assert result["size"] < 50000
     report = json.loads(Path(result["report_path"]).read_text(encoding="utf-8"))
@@ -248,7 +248,7 @@ def test_first_below_does_not_reencode_to_fill_space(basic, fixture_dir, monkeyp
         assert kwargs['exact'] is False, "An accepted candidate does not need another size-fitting scan"
         return real_probe(*args, **kwargs)
     monkeypatch.setattr(engine, 'probe', final_header_probe)
-    plan = build_plan(basic, Settings(encoder="libx264", target_bytes=50000, preset="fast", audio_policy="copy"))
+    plan = build_plan(basic, Settings(encoder="libx264", below_limit="encode", target_bytes=50000, preset="fast", audio_policy="copy"))
     plan.video_bitrate = 15000
     result = run_job(plan, str(fixture_dir / "first-below.mkv"), cancel=TaskControl())
     report = json.loads(Path(result["report_path"]).read_text(encoding="utf-8"))
@@ -258,7 +258,7 @@ def test_first_below_does_not_reencode_to_fill_space(basic, fixture_dir, monkeyp
 
 
 def test_early_finish_interrupts_next_pass_and_validates_prior_candidate(basic, fixture_dir):
-    plan = build_plan(basic, Settings(encoder="libx264", target_bytes=50000, preset="fast", audio_policy="copy", fit_strategy="close"))
+    plan = build_plan(basic, Settings(encoder="libx264", below_limit="encode", target_bytes=50000, preset="fast", audio_policy="copy", fit_strategy="close"))
     plan.video_bitrate = 15000
     control = TaskControl()
     phases = []
@@ -283,7 +283,7 @@ def test_low_disk_space_is_reported_before_full_encode(basic, fixture_dir, monke
     monkeypatch.setattr("compressor.engine.shutil.disk_usage", lambda p: real_usage._replace(free=1024))
     output = fixture_dir / "low-space.mkv"
     with pytest.raises(RuntimeError, match="空间不足"):
-        run_job(build_plan(basic, Settings(encoder="libx264", target_bytes=50000, preset="fast")), str(output))
+        run_job(build_plan(basic, Settings(encoder="libx264", below_limit="encode", target_bytes=50000, preset="fast")), str(output))
     assert not output.exists()
 
 
@@ -296,7 +296,7 @@ def test_10bit_hevc_nvenc(fixture_dir, require_encoder):
             "-color_primaries", "bt2020", "-color_trc", "smpte2084", str(source)])
     info = probe(source)
     assert info.video.get("color_transfer") == "smpte2084", "HDR fixture must contain the intended source tag"
-    result = run_job(build_plan(info, Settings(encoder="hevc_nvenc", target_bytes=50000, preset="fast")),
+    result = run_job(build_plan(info, Settings(encoder="hevc_nvenc", below_limit="encode", target_bytes=50000, preset="fast")),
                      str(fixture_dir / "10bit-nvenc.mkv"))
     actual = probe(result["path"], exact=False)
     assert actual.video["pix_fmt"] == "yuv420p10le"
@@ -339,7 +339,7 @@ def test_static_hdr10_transfer(fixture_dir, encoder, mode, quality, container, a
     info = probe(source)
     assert any("Mastering" in s.get("side_data_type", "") for s in info.side_data)
     plan = build_plan(info, Settings(encoder=encoder, mode=mode, quality=quality,
-                                  output_container=container, target_bytes=50000, preset="fast",
+                                  output_container=container, below_limit="encode", target_bytes=50000, preset="fast",
                                   acceleration=acceleration, workers=2, selected_devices=devices))
     assert not plan.errors, plan.errors
     result = run_job(plan, str(fixture_dir / f"hdr10-out-{encoder}-{mode}-{quality}-{acceleration}{plan.output_suffix}"))
@@ -412,7 +412,7 @@ def test_cancel_during_encoding_cleanup(basic, fixture_dir):
             event.set()
     output = fixture_dir / "cancelled.mkv"
     with pytest.raises(RuntimeError):
-        run_job(build_plan(basic, Settings(encoder="libx264", target_bytes=50000, preset="fast")), str(output), progress, event)
+        run_job(build_plan(basic, Settings(encoder="libx264", below_limit="encode", target_bytes=50000, preset="fast")), str(output), progress, event)
     assert not output.exists()
     assert not list(fixture_dir.glob(".frameshrink-*"))
     from compressor.journal import log_directory
@@ -483,7 +483,7 @@ def test_variable_frame_rate_time_axis(fixture_dir):
 
 def test_intel_quick_sync_path(basic, fixture_dir, require_encoder):
     device = require_encoder("h264_qsv")
-    result = run_job(build_plan(basic, Settings(target_bytes=50000, preset="fast", audio_policy="copy")),
+    result = run_job(build_plan(basic, Settings(below_limit="encode", target_bytes=50000, preset="fast", audio_policy="copy")),
                      str(fixture_dir / "qsv-out.mkv"),
                      device=device)
     assert result["size"] < 50000
@@ -495,7 +495,7 @@ def test_av1_hardware_preserves_source_codec(fixture_dir, require_encoder):
     ffmpeg(["-f", "lavfi", "-i", "testsrc2=size=160x96:rate=24:duration=1", "-c:v", "av1_nvenc",
             "-b:v", "200k", "-preset", "p4", *device_options(device)["encoder_args"], str(source)])
     info = probe(source)
-    result = run_job(build_plan(info, Settings(encoder="av1_nvenc", target_bytes=50000, preset="best")),
+    result = run_job(build_plan(info, Settings(encoder="av1_nvenc", below_limit="encode", target_bytes=50000, preset="best")),
                      str(fixture_dir / "av1-out.mkv"))
     assert probe(result["path"], exact=False).video["codec_name"] == "av1"
 

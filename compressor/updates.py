@@ -1,0 +1,261 @@
+"""Optional update checks. Verify downloads in isolation; never execute or install them."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import re
+import sys
+from tempfile import TemporaryDirectory
+from threading import Event
+from urllib.parse import urlsplit
+from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+from PySide6.QtCore import QObject, QRunnable, QStandardPaths, QThreadPool, Qt, Signal, Slot
+from PySide6.QtWidgets import QFileDialog, QMessageBox, QProgressDialog
+
+from . import __version__
+from .checkpoint import publish_exclusive_file
+
+
+_REPO = "BCSDL/FrameShrink"
+_API = f"https://api.github.com/repos/{_REPO}/releases?per_page=100"
+_DOWNLOAD = f"https://github.com/{_REPO}/releases/download"
+_MAX_LIST = 8 * 1024**2
+_MAX_PACKAGE = 512 * 1024**2
+_VERSION = re.compile(r"[0-9]{1,8}\.[0-9]{1,8}\.[0-9]{1,8}")
+
+
+@dataclass(frozen=True)
+class Update:
+    version: str
+    name: str
+    size: int
+    digest: str
+    preview: bool
+
+    @property
+    def url(self):
+        return f"{_DOWNLOAD}/v{self.version}/{self.name}"
+
+
+def _names(platform, version):
+    if platform == "win32":
+        return [f"FrameShrink-{version}-Windows-Setup.zip"]
+    if platform == "darwin":
+        return [f"FrameShrink-{version}-macOS.{ext}" for ext in ("dmg", "zip")]
+    wheel = f"frameshrink-{version}-py3-none-any.whl"
+    if platform == "linux":
+        return [f"frameshrink_{version}_all.deb", wheel]
+    if platform == "wheel":
+        return [wheel]
+    return []
+
+
+def _version(value):
+    if not _VERSION.fullmatch(value):
+        raise ValueError("无法识别桌面版版本号")
+    return tuple(map(int, value.split(".")))
+
+
+def select_update(releases, platform, current, *, previews=False):
+    """Mobile releases share the tag namespace. Only compare eligible desktop assets."""
+    if not isinstance(releases, list):
+        raise ValueError("未收到有效的版本列表")
+    installed = _version(current)
+    choices = []
+    for release in releases:
+        tag = release.get("tag_name")
+        if (release.get("draft") is not False or not isinstance(tag, str)
+                or not tag.startswith("v") or not _VERSION.fullmatch(tag[1:])):
+            continue
+        number = _version(tag[1:])
+        if number <= installed or (release.get("prerelease", True) and not previews):
+            continue
+        assets = {a.get("name"): a for a in release.get("assets", []) if a.get("state") == "uploaded"}
+        for name in _names(platform, tag[1:]):
+            if name in assets:
+                choices.append((number, name, release, assets[name]))
+                break
+    if not choices:
+        return None
+    _, name, release, asset = max(choices, key=lambda item: item[0])
+    digest = asset.get("digest") or ""
+    size = asset.get("size")
+    if (not re.fullmatch(r"sha256:[0-9a-f]{64}", digest)
+            or type(size) is not int or not 0 < size <= _MAX_PACKAGE):
+        raise ValueError("发布文件缺少有效的 SHA-256 或大小，已停止下载")
+    result = Update(release["tag_name"][1:], name, size, digest[7:], bool(release.get("prerelease", True)))
+    if asset.get("browser_download_url") != result.url:
+        raise ValueError("发布文件地址与官方仓库不一致")
+    return result
+
+
+class _GitHubRedirects(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        target = urlsplit(newurl)
+        if target.scheme != "https" or target.netloc not in {
+            "github.com", "api.github.com", "release-assets.githubusercontent.com",
+            "objects.githubusercontent.com", "github-releases.githubusercontent.com",
+        }:
+            raise ValueError("发布文件跳转到未知地址，已停止下载")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _open(url):
+    request = Request(url, headers={"User-Agent": "FrameShrink-Desktop", "Cache-Control": "no-cache"})
+    return build_opener(_GitHubRedirects()).open(request, timeout=15)
+
+
+def _check(previews):
+    platform = sys.platform
+    if platform == "linux" and not Path("/etc/debian_version").is_file():
+        platform = "wheel"
+    with _open(_API) as response:
+        payload = response.read(_MAX_LIST + 1)
+    if len(payload) > _MAX_LIST:
+        raise ValueError("版本列表过大")
+    return select_update(json.loads(payload), platform, __version__, previews=previews)
+
+
+def download(update: Update, folder: Path, cancelled: Event, progress=lambda percent: None):
+    if (not _VERSION.fullmatch(update.version)
+            or not any(update.name in _names(key, update.version) for key in ("win32", "darwin", "linux"))
+            or not 0 < update.size <= _MAX_PACKAGE):
+        raise ValueError("安装包名称或大小无效")
+    destination = folder / update.name
+    if os.path.lexists(destination):
+        raise FileExistsError("同名文件已存在，请选择其他目录。原有文件未修改。")
+    digest = sha256()
+    total = 0
+    # Keep versioned, user-selected packages. No replacement, extraction, or changes
+    # to the current installation or any previous installer.
+    with TemporaryDirectory(dir=folder, prefix=".frameshrink-") as workspace:
+        staged = Path(workspace) / "download.part"
+        with staged.open("xb+") as file:
+            with _open(update.url) as response:
+                while True:
+                    if cancelled.is_set():
+                        raise InterruptedError()
+                    block = response.read(min(256 * 1024, update.size - total + 1))
+                    if not block:
+                        break
+                    total += len(block)
+                    if total > update.size:
+                        raise ValueError("安装包大小超出发布记录")
+                    file.write(block)
+                    progress(total * 95 // update.size)
+            if total != update.size:
+                raise ValueError("安装包下载不完整")
+            file.flush()
+            os.fsync(file.fileno())
+            file.seek(0)
+            while block := file.read(256 * 1024):
+                if cancelled.is_set():
+                    raise InterruptedError()
+                digest.update(block)
+            if digest.hexdigest() != update.digest:
+                raise ValueError("安装包 SHA-256 校验失败，未保留下载")
+        if cancelled.is_set():
+            raise InterruptedError()
+        publish_exclusive_file(staged, destination)
+    return destination
+
+
+class _Events(QObject):
+    complete = Signal(object)
+    percent = Signal(int)
+
+
+class _Request(QRunnable):
+    def __init__(self, task):
+        super().__init__()
+        self.task = task
+        self.events = _Events()
+
+    def run(self):
+        try:
+            result = self.task(self.events.percent.emit)
+        except Exception as error:
+            result = error
+        self.events.complete.emit(result)
+
+
+class _Controller(QObject):
+    def __init__(self, parent, automatic):
+        super().__init__(parent)
+        self.automatic = automatic
+        self.cancelled = Event()
+        self.dialog = None
+        self.destroyed.connect(self.cancelled.set)
+
+    def start(self):
+        previews = not self.automatic
+        self._run(lambda _: _check(previews), "正在检查 GitHub 桌面版发布记录…", 0)
+
+    def _run(self, task, label, limit):
+        request = _Request(task)
+        if not self.automatic or limit:
+            self.dialog = QProgressDialog(label, "取消", 0, limit, self.parent())
+            self.dialog.setWindowTitle("帧度 · 检查更新")
+            self.dialog.setMinimumDuration(0)
+            self.dialog.canceled.connect(self.cancelled.set)
+            request.events.percent.connect(self.dialog.setValue, Qt.ConnectionType.QueuedConnection)
+            self.dialog.show()
+        request.events.complete.connect(self.finished, Qt.ConnectionType.QueuedConnection)
+        QThreadPool.globalInstance().start(request)
+
+    @Slot(object)
+    def finished(self, result):
+        if self.dialog:
+            self.dialog.hide()
+            self.dialog.deleteLater()
+            self.dialog = None
+        parent = self.parent()
+        if isinstance(result, Path):
+            QMessageBox.information(parent, "SHA-256 校验通过", f"已保存到\n{result}\n\n请手动安装。当前安装和旧安装包均已保留。")
+        elif self.cancelled.is_set():
+            pass
+        elif isinstance(result, Exception):
+            if not self.automatic:
+                QMessageBox.warning(parent, "更新未完成", str(result))
+        elif result is None:
+            if not self.automatic:
+                QMessageBox.information(parent, "检查更新", f"当前桌面版 {__version__}\n未找到适用于本机的更新。")
+        else:
+            label = "预发布版" if result.preview else "正式版"
+            answer = QMessageBox.question(
+                parent, "发现桌面更新",
+                f"当前版本 {__version__}，可用{label} {result.version}\n{result.name}（{result.size / 1048576:.2f} MiB）"
+                "\n\n是否选择目录下载并校验？不会自动安装。",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
+            if answer == QMessageBox.StandardButton.Yes:
+                start = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DownloadLocation)
+                folder = QFileDialog.getExistingDirectory(parent, "保存更新包", start)
+                if folder:
+                    self.automatic = False
+                    stop = self.cancelled
+                    self._run(lambda emit: download(result, Path(folder), stop, emit), "下载并核验 SHA-256…", 100)
+                    return
+        if parent._frameshrink_update is self:
+            parent._frameshrink_update = None
+        self.deleteLater()
+
+
+def check_for_updates(parent, *, automatic=False):
+    """Call on the Qt main thread. The caller owns the opt-in startup preference."""
+    active = getattr(parent, "_frameshrink_update", None)
+    if active is not None:
+        if active.dialog:
+            active.dialog.raise_()
+        elif not automatic and active.automatic:
+            # A manual request must include previews even if a background
+            # stable-only check is still pending. Discard the old result.
+            active.cancelled.set()
+            parent._frameshrink_update = None
+            check_for_updates(parent)
+        return
+    parent._frameshrink_update = _Controller(parent, automatic)
+    parent._frameshrink_update.start()

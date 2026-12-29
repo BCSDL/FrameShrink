@@ -21,10 +21,11 @@ def validation_mode(plan):
     return "fast" if plan.info.duration >= 600 and not lossless and not plan.settings.frame_rate else "full"
 
 
-def _packets(info, retained, hashes, cancel, percent, hash_payload=True):
+def _packets(info, retained, hashes, cancel, percent, hash_payload=True, clock_data=None, out=False, verified_dynamic=False):
+    from .media import unsupported_side_data
     from . import engine as e
     command = [e._tool("ffprobe"), "-v", "error", "-show_packets",
-               "-show_entries", "packet=stream_index,pts_time,data_hash:packet_side_data=side_data_type",
+               "-show_entries", "packet=stream_index,pts_time,duration_time,data_hash:packet_side_data=side_data_type",
                "-of", "compact=p=0:nk=0", info.path]
     if hash_payload:
         command[1:1] = ['-show_data_hash', 'sha256']
@@ -39,13 +40,15 @@ def _packets(info, retained, hashes, cancel, percent, hash_payload=True):
     video_index = info.video["index"]
     for line in e._lines(command, cancel, percent):
         metadata = line.lower()
-        if any(t in metadata for t in ("dolby vision", "dovi", "hdr10+", "smpte2094", "smpte 2094", "dynamic hdr", "spherical", "stereo 3d")):
+        if unsupported_side_data(metadata, verified_dynamic):
             raise RuntimeError("发现未支持的动态 HDR／立体元数据，未发布输出。")
         fields = dict(p.split("=", 1) for p in line.split("|") if "=" in p)
         if "stream_index" not in fields:
             continue
         index = int(fields["stream_index"])
         if index in retained:
+            if clock_data:
+                clock_data.add(out,index,fields.get("pts_time"),fields.get("duration_time"))
             if "data_hash" not in fields:
                 raise RuntimeError("保留轨道缺少数据包哈希，未发布输出。")
             if index not in hashes:
@@ -65,19 +68,23 @@ def _packets(info, retained, hashes, cancel, percent, hash_payload=True):
         yield ordered()
 
 
-def _copied_hashes(info, indices, cancel, percent):
+def _copied_hashes(info, indices, cancel, percent, clock_data, out):
     """Hash only retained packet payloads; never hash the re-encoded video."""
     from . import engine as e
     attachments = {s['index'] for s in info.streams if s.get('codec_type') == 'attachment'}
     indices = [i for i in indices if i not in attachments]
     if not indices:
         return {}
-    command = [e._tool('ffmpeg'), '-hide_banner', '-nostdin', '-v', 'error', '-noautorotate', '-i', info.path]
+    command = [e._tool('ffmpeg'), '-hide_banner', '-nostdin', '-v', 'error', '-noautorotate', '-copyts', '-i', info.path]
     for index in indices:
         command += ['-map', f'0:{index}']
     command += ['-c', 'copy', '-f', 'framehash', '-hash', 'sha256', '-']
-    result = {}
+    result, bases = {}, {}
+    from fractions import Fraction
     for line in e._lines(command, cancel, percent):
+        if line.startswith('#tb '):
+            key, tb = line[4:].split(':', 1)
+            bases[int(key)] = float(Fraction(tb.strip()))
         if line.startswith('#') or not line.strip():
             continue
         fields = line.split(',')
@@ -88,6 +95,8 @@ def _copied_hashes(info, indices, cancel, percent):
         if not 0 <= stream < len(indices) or len(digest) != 64 or any(c not in '0123456789abcdef' for c in digest):
             raise RuntimeError('保留轨道数据包缺少有效哈希。')
         index = indices[stream]
+        scale = bases.get(stream, 1.)
+        clock_data.add(out, index, int(fields[2])*scale, int(fields[3])*scale)
         if index not in result:
             result[index] = hashlib.sha256()
         result[index].update(('SHA256:' + digest).encode())
@@ -96,14 +105,23 @@ def _copied_hashes(info, indices, cancel, percent):
 
 def verify_packets(plan, output_info, copy_indexes, mapping, cancel, progress, telemetry=None):
     from . import engine as e
+    from .trackclock import TrackClock
+    with TrackClock(plan.info, output_info, mapping, copy_indexes) as clocks:
+        count = _verify_packets(plan, output_info, copy_indexes, mapping, cancel, progress, telemetry, clocks)
+        clocks.verify(cancel)
+        return count
+
+
+def _verify_packets(plan, output_info, copy_indexes, mapping, cancel, progress, telemetry, clocks):
+    from . import engine as e
     original_hashes, output_hashes = {}, {}
     percent = plan.settings.resource_percent
     index = plan.info.packet_index
     cached = index.get('timestamps') if not index.get('error') else None
     reuse = cached is not None and len(cached) == plan.info.packet_counts.get(plan.info.video['index'])
-    source = iter(cached) if reuse else _packets(plan.info, set(copy_indexes), original_hashes, cancel, percent)
+    source = iter(cached) if reuse else _packets(plan.info, set(copy_indexes), original_hashes, cancel, percent, clock_data=clocks, verified_dynamic=getattr(plan, "dynamic_hdr", False))
     output = _packets(output_info, set() if reuse else {mapping[i] for i in copy_indexes}, output_hashes,
-                      cancel, percent, hash_payload=not reuse)
+                      cancel, percent, hash_payload=not reuse, clock_data=clocks, out=True, verified_dynamic=getattr(plan, "dynamic_hdr", False))
     if reuse:
         progress(.93, '省时校验：复用源数据包时间轴，仅对原样保留轨道计算哈希。')
     tolerance = max(.0021, float(e._fraction(plan.info.video.get("time_base")) or 0),
@@ -141,8 +159,8 @@ def verify_packets(plan, output_info, copy_indexes, mapping, cancel, progress, t
         raise RuntimeError("校验失败：没有视频数据包，未发布输出。")
     if reuse and copy_indexes:
         progress(.963, '校验原样保留轨道：只计算音轨、字幕和其他保留流的包哈希，不计算主视频哈希。')
-        original_hashes = _copied_hashes(plan.info, copy_indexes, cancel, percent)
-        output_hashes = _copied_hashes(output_info, [mapping[i] for i in copy_indexes], cancel, percent)
+        original_hashes = _copied_hashes(plan.info, copy_indexes, cancel, percent, clocks, False)
+        output_hashes = _copied_hashes(output_info, [mapping[i] for i in copy_indexes], cancel, percent, clocks, True)
     for index in copy_indexes:
         a, b = original_hashes.get(index), output_hashes.get(mapping[index])
         if (a.hexdigest() if a else None) != (b.hexdigest() if b else None):

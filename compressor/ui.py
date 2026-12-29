@@ -127,7 +127,7 @@ class EncodeWorker(QThread):
         key, device = plan.info.path, None
         try:
             self.cancel.wait_if_paused()
-            if self.devices and plan.settings.mode in ("size", "quality"):
+            if self.devices and not plan.passthrough and plan.settings.mode in ("size", "quality"):
                 def supported(d):
                     encoder = engine.SOFTWARE[plan.video_codec] if d["kind"] == "cpu" else f"{plan.video_codec}_{d['kind']}"
                     assigned = self.assigned_devices.get(key)
@@ -175,8 +175,8 @@ class AdvancedDialog(QDialog):
         page = QWidget()
         form = QFormLayout(page)
         form.setSpacing(14)
-        self.codec = combo([("跟随原视频", "source"), ("H.264 / AVC", "h264"), ("HEVC / H.265", "hevc"), ("AV1", "av1")])
-        self.container = combo([("保留原封装", "source"), ("Matroska · MKV", "mkv"), ("MP4", "mp4"), ("QuickTime · MOV", "mov")])
+        self.codec = combo([("跟随原视频", "source"), ("H.264 / AVC", "h264"), ("HEVC / H.265", "hevc"), ("AV1", "av1"), ("VP9", "vp9")])
+        self.container = combo([("保留原封装", "source"), ("Matroska · MKV", "mkv"), ("MP4", "mp4"), ("QuickTime · MOV", "mov"), ("WebM", "webm")])
         self.preset = combo([("最佳压缩效率（最慢预设）", "best"), ("平衡", "balanced"), ("更快", "fast")])
         self.decode = combo([("自动 · 兼容 GPU 自行解码并编码", "auto"), ("CPU 解码（兼容／对照测试）", "cpu")])
         self.decode.setCurrentIndex(max(0, self.decode.findData(settings.decode_mode)))
@@ -215,6 +215,12 @@ class AdvancedDialog(QDialog):
         self.tolerance.setRange(.2, 25)
         self.tolerance.setSuffix("%")
         self.tolerance.setValue(settings.size_tolerance * 100)
+        self.below = combo([("原样复制并校验", "copy"), ("自动队列跳过，手动时复制", "skip_watch"), ("仍然编码", "encode")])
+        self.below.setCurrentIndex(max(0, self.below.findData(settings.below_limit)))
+        form.addRow("原片已低于目标且无需编辑", self.below)
+        self.scenes = QCheckBox("按各段源码率估算复杂度并分配预算（单片并行或断点分段）")
+        self.scenes.setChecked(settings.scene_budget)
+        form.addRow(self.scenes)
         form.addRow("大小拟合", self.fit)
         form.addRow("最多完整编码轮数", self.attempts)
         form.addRow("逼近模式允许低于目标", self.tolerance)
@@ -226,10 +232,10 @@ class AdvancedDialog(QDialog):
         tabs.addTab(encoding_scroll, "编码与质量")
         page = QWidget()
         form = QFormLayout(page)
-        self.audio = combo([("所有音轨原样复制（默认）", "copy"), ("自动判断（可能只留一轨）", "auto"), ("单轨应急 · 逐级降低", "emergency"), ("保持原音频体积占比", "proportional")])
+        self.audio = combo([("所有音轨原样复制（默认）", "copy"), ("自动判断（可能只留一轨）", "auto"), ("单轨应急 · 逐级降低", "emergency"), ("保持原音频体积占比", "proportional"), ("无损压缩 · MKV 浮点用 WavPack，整数用 FLAC", "lossless")])
         self.audio.setCurrentIndex(max(0, self.audio.findData(settings.audio_policy)))
-        form.addRow("指定大小时的音频策略", self.audio)
-        form.addRow(label("自动规则：音频占可用目标空间 ≤35% 时复制；≥60% 时保留默认音轨并逐级降低码率；其余按源文件占比分配。\n\n应急处理会删除其余音轨。有损重编码不能保留原 PCM 位深和音频样本；默认保持声道、布局与采样率。\n\n最高画质模式默认复制音频。勾选处理后只压缩明显冗余音频，保留全部音轨。", "muted"))
+        form.addRow("音频策略", self.audio)
+        form.addRow(label("自动规则：音频占可用目标空间 ≤35% 时复制；≥60% 时保留默认音轨并逐级降低码率；其余按源文件占比分配。\n\n应急处理会删除其余音轨。有损重编码不能保留原 PCM 位深和音频样本；默认保持声道、布局与采样率。\n\n最高画质只有勾选处理音频时才会转换。无损策略适用于 32 位浮点、16/24 位整数 PCM，保留全部音轨，需播放器支持。", "muted"))
         tabs.addTab(page, "音频规则")
         page = QWidget()
         form = QFormLayout(page)
@@ -291,7 +297,7 @@ class AdvancedDialog(QDialog):
     def value(self):
         return replace(self.settings, video_codec=self.codec.currentData(), output_container=self.container.currentData(),
                        preset=self.preset.currentData(), quality=self.quality.value(), strict=self.strict.isChecked(),
-                       decode_mode=self.decode.currentData(),
+                       decode_mode=self.decode.currentData(), below_limit=self.below.currentData(), scene_budget=self.scenes.isChecked(),
                        nvenc_split=self.split.currentData(),
                        parallel_chunk_seconds=self.chunk.value(),
                        validation_mode=self.validation.currentData(),
@@ -323,6 +329,16 @@ class MainWindow(QMainWindow):
         self.busy = False
         self.previous_device_mode = "auto"
         self._construct()
+        tools = self.menuBar().addMenu("工具")
+        tools.addAction("画质试编与逐帧对比…", self._quality_preview)
+        tools.addSeparator()
+        tools.addAction("检查桌面更新…", lambda: self._check_updates(False))
+        auto = tools.addAction("启动时检查正式版更新")
+        auto.setCheckable(True)
+        auto.setChecked(self.preferences.value("check_updates", False, type=bool))
+        auto.toggled.connect(lambda value: self.preferences.setValue("check_updates", value))
+        if auto.isChecked():
+            QTimer.singleShot(2000, self, lambda: self._check_updates(True))
         self.watch_panel = WatchPanel(self)
         self.watch_button.clicked.connect(self.watch_panel.open)
         self._detect()
@@ -855,7 +871,8 @@ class MainWindow(QMainWindow):
             return
         settings = self._current_settings()
         plan = build_plan(info, settings)
-        summary = codec_summary(plan, self.capabilities, self.device_select.currentData())
+        summary = (["原样复制 · 无需编解码"] if plan.passthrough else
+                   codec_summary(plan, self.capabilities, self.device_select.currentData()))
         self.codec_status.setText("\n".join(summary))
         self.codec_status.setVisible(True)
         v = info.video
@@ -880,17 +897,21 @@ class MainWindow(QMainWindow):
             self.preview.setPlainText("\n".join(lines))
             self.media_detail.setPlainText(json.dumps(info.raw, ensure_ascii=False, indent=2))
             return
-        if settings.acceleration != 'cpu' and plan.video_codec in ('hevc', 'av1'):
+        if not plan.passthrough and settings.acceleration != 'cpu' and plan.video_codec in ('hevc', 'av1'):
             policy = ('无损模式不分帧' if settings.mode == 'quality' and settings.quality == 0 else
                       {'forced': '强制多引擎分帧（优先吞吐量，有画质代价）', 'auto': '驱动自动', 'disabled': '禁用分帧'}[settings.nvenc_split])
             lines.append('NVIDIA 编码引擎：' + policy)
-        if plan.target_bytes:
+        if plan.passthrough:
+            lines.append(f"原片已达标 · 原样复制 {info.size:,} 字节")
+        elif plan.audio_policy == "lossless" and plan.target_bytes:
+            lines.append("先测量无损音频，再计算可用视频码率。")
+        elif plan.target_bytes:
             lines += [f"目标上限：{plan.target_bytes:,} 字节", f"预算视频码率：{plan.video_bitrate / 1000:,.1f} kb/s"]
             if info.duration >= engine.MIN_SECONDS and not settings.resume_segments and settings.acceleration not in ("cpu", "parallel"):
                 lines.append("使用单个硬件编码器且有可用索引时，先试编三个短窗口以确定首轮码率。")
         else:
             lines += [f"恒定质量：{settings.quality}（0 = 无损）"]
-        if settings.resume_segments:
+        if not plan.passthrough and settings.resume_segments:
             lines.append(f"断点续作：按关键帧分段，目标段长 {settings.parallel_chunk_seconds:g} 秒；重启后核对原片与已完成段，再继续编码。")
         for action in plan.audio_actions:
             lines.append(f"音轨 {action['index']}：{action['codec']}" + (f" / {action['bitrate'] / 1000:g} kb/s" if action.get("bitrate") else "") + "\n  " + action["reason"])
@@ -899,6 +920,31 @@ class MainWindow(QMainWindow):
             lines += ["", "当前方案不能执行：", *["✕ " + text for text in plan.errors]]
         self.preview.setPlainText("\n".join(lines))
         self.media_detail.setPlainText(json.dumps(info.raw, ensure_ascii=False, indent=2))
+
+    def _check_updates(self, automatic):
+        from .updates import check_for_updates
+        check_for_updates(self, automatic=automatic)
+
+    def _quality_preview(self):
+        row = self.table.currentRow()
+        info = self.infos.get(self.paths[row]) if 0 <= row < len(self.paths) else None
+        if not info or self.busy:
+            QMessageBox.information(self, "画质试编", "请先选择已分析的视频，并等待当前手动任务完成。")
+            return
+        settings = self._current_settings()
+        plan = build_plan(info, settings)
+        if plan.passthrough:
+            QMessageBox.information(self, "画质试编", "原片低于上限，将原样复制。可在高级设置中选择仍然编码后再试编。")
+            return
+        if settings.acceleration in ("mixed", "parallel"):
+            QMessageBox.information(self, "画质试编", "预览一次只使用一台设备，请选择要对比的显卡或 CPU。")
+            return
+        device = self.device_select.currentData() if settings.acceleration == "gpu" else None
+        if settings.acceleration == "gpu" and not device:
+            QMessageBox.information(self, "画质试编", "请先选择通过检测的显卡。")
+            return
+        from .quality_preview import show
+        show(self, plan, device)
 
     def _advanced(self):
         effective = self._current_settings()
@@ -944,9 +990,6 @@ class MainWindow(QMainWindow):
         settings = self._current_settings()
         splitting = settings.mode.startswith('split_')
         compression = settings.mode in ("size", "quality")
-        if compression and settings.acceleration != "cpu" and not self.capabilities:
-            QMessageBox.information(self, "硬件检测进行中", "请等待硬件能力实测完成。")
-            return
         folder, jobs, reserved = Path(self.output.text()).expanduser(), [], set()
         for path in self.paths:
             plan = build_plan(self.infos[path], copy.deepcopy(settings))
@@ -979,6 +1022,10 @@ class MainWindow(QMainWindow):
                                                      base=base, path=str(candidate.resolve()))
             jobs.append((plan, str(candidate)))
         devices = []
+        compression = compression and any(not plan.passthrough for plan, _ in jobs)
+        if compression and settings.acceleration != "cpu" and not self.capabilities:
+            QMessageBox.information(self, "硬件检测进行中", "请等待硬件能力实测完成。")
+            return
         if compression and settings.acceleration == "gpu":
             chosen = self.device_select.currentData()
             if not chosen:
@@ -994,6 +1041,8 @@ class MainWindow(QMainWindow):
         assigned_devices = {}
         if settings.resume_segments and settings.acceleration == "mixed":
             for index, (plan, _) in enumerate(jobs):
+                if plan.passthrough:
+                    continue
                 entry = self.resume_destinations[plan.info.path]
                 compatible = [d for d in devices if (engine.SOFTWARE.get(plan.video_codec) if d["kind"] == "cpu"
                               else f"{plan.video_codec}_{d['kind']}") in d.get("encoders", [])]
@@ -1204,6 +1253,8 @@ class MainWindow(QMainWindow):
         self.results[path] = result
         self.resume_destinations.pop(path, None)
         self._table_update(path, 1, "完成 · 属性有变化" if result.get("warnings") else "完成 · 已校验")
+        if result.get("validation_mode") == "copy":
+            self._table_update(path, 1, "已达标 · 原样复制")
         if result.get("validation_mode") == "fast" and not result.get("warnings"):
             self._table_update(path, 1, "完成 · 省时校验")
         if result.get('validation_mode') == 'split_copy':

@@ -97,14 +97,15 @@ class PlannerTests(unittest.TestCase):
     def test_dynamic_hdr_rejected(self):
         info = media()
         info.raw["video_frame_side_data"] = [{"side_data_type": "HDR Dynamic Metadata SMPTE2094-40 (HDR10+)"}]
-        self.assertTrue(any("动态" in e for e in build_plan(info, Settings()).errors))
+        self.assertTrue(build_plan(info, Settings()).passthrough)
+        self.assertTrue(any("动态" in e for e in build_plan(info, Settings(below_limit="encode")).errors))
 
     def test_static_hdr_requires_hevc(self):
         info = media()
         info.raw["video_frame_side_data"] = [{"side_data_type": "Mastering display metadata"}]
-        self.assertTrue(build_plan(info, Settings()).errors)
+        self.assertTrue(build_plan(info, Settings(below_limit="encode")).errors)
         info.video["codec_name"] = "hevc"
-        plan = build_plan(info, Settings())
+        plan = build_plan(info, Settings(below_limit="encode"))
         self.assertFalse(plan.errors)
         self.assertTrue(any("x265" in n for n in plan.notes))
 

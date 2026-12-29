@@ -94,7 +94,7 @@ def _settings(body):
         settings.acceleration = settings.encoder = settings.decode_mode = "cpu"
     if "audio_policy" in body:
         policy = body["audio_policy"]
-        if mode != "size" or policy not in ("copy", "auto", "emergency", "proportional"):
+        if mode != "size" or policy not in ("copy", "auto", "emergency", "proportional", "lossless"):
             raise web.HTTPBadRequest(text="请选择有效的指定大小音频策略。")
         settings.audio_policy = policy
     if mode == "orient":

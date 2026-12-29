@@ -23,7 +23,7 @@ def prepare_single(plan, selected, progress):
     if (not index or index.get("error") or not index.get("frames")
             or plan.info.video.get("codec_name") not in ("h264", "hevc", "av1")):
         raise RuntimeError("当前素材缺少可靠的可续作帧索引，请关闭断点续作以连续编码。")
-    segments = partition(index, 1, plan.settings.parallel_chunk_seconds)
+    segments = partition(index, 1, plan.settings.parallel_chunk_seconds, plan.settings.scene_budget and bool(plan.target_bytes))
     if not segments:
         raise RuntimeError("找不到可独立编码的时间范围，请关闭断点续作以连续编码。")
     note = f"断点续作使用 {selected[0]} · {len(segments)} 段，完成各段后写入恢复记录。"
@@ -65,8 +65,9 @@ def prepare(plan, cancel, progress):
     if not devices:
         raise RuntimeError("选择的设备无法共同保留当前视频格式。请使用自动或 CPU。")
     workers = min(max(1, plan.settings.workers), len(devices))
-    devices = devices[:workers]
-    speeds = speeds[:workers]
+    if len(devices) > workers:
+        priority = sorted(range(len(devices)), key=speeds.__getitem__, reverse=True)[:workers]
+        devices, speeds = [devices[i] for i in priority], [speeds[i] for i in priority]
     if len(devices) < 2:
         return {"devices": devices, "segments": [], "note": "只有一个兼容执行设备或并行数为 1，使用完整视频编码。"}
     index = plan.info.packet_index
@@ -76,7 +77,7 @@ def prepare(plan, cancel, progress):
         progress(0, note)
         fastest = max(range(len(devices)), key=lambda i: speeds[i])
         return {'devices': [devices[fastest]], 'segments': [], 'note': note}
-    segments = partition(index, len(devices), plan.settings.parallel_chunk_seconds)
+    segments = partition(index, len(devices), plan.settings.parallel_chunk_seconds, plan.settings.scene_budget and bool(plan.target_bytes))
     if len(segments) < 2:
         note = '没有合适的分段边界，使用单设备编码；避免长 GOP 重复解码。'
         progress(0, note)
@@ -88,7 +89,7 @@ def prepare(plan, cancel, progress):
             "note": "复用数据包索引，按关键帧分段；设备完成后动态领取下一段，快卡处理更多。按所选模式校验。" + "；".join(pipeline_notes)}
 
 
-def partition(index, workers, chunk_seconds):
+def partition(index, workers, chunk_seconds, scenes=False):
     """Prefer random-access boundaries; short clips may trim a shared GOP."""
     first, end, count = index['first_time'], index['end_time'], index['frames']
     span = end - first
@@ -98,10 +99,25 @@ def partition(index, workers, chunk_seconds):
     key_times = [k[1] for k in keys]
     stamps = index.get('timestamps')
     quantum = max(span / 10_000, min(chunk_seconds, span / (workers * 2)))
+    histogram = index.get("video_bytes_per_second") if scenes else None
+    def change(i):
+        t = round(key_times[i])
+        before = histogram.get(t - 1, 0) + histogram.get(t - 2, 0)
+        after = histogram.get(t, 0) + histogram.get(t + 1, 0)
+        return abs(after - before) / max(before + after, 1)
+
     boundaries = [(0, first)]
     target = first + quantum
     while target < end:
         k = bisect_left(key_times, target)
+        if histogram:
+            window = min(6., quantum * .2)
+            lo = bisect_left(key_times, target - window)
+            hi = bisect_right(key_times, min(target + window, end - quantum * .25))
+            if lo < hi:
+                strongest = max(range(lo, hi), key=change)
+                if change(strongest) > .25:
+                    k = strongest
         if k < len(keys):
             cut = keys[k]
         elif stamps is not None and span <= 120:
@@ -144,6 +160,38 @@ def small_overshoot_repair(command, measured, target, previous_bitrate):
     return {"previous_bitrate": previous_bitrate, "rates": rates, "origins": command.get("segment_origins", {})}
 
 
+def scene_weights(segments, histogram):
+    """Use coded density as a proxy. Integrate fractional boundaries and conserve the budget."""
+    import math
+    if not histogram or len(segments) < 2:
+        return [1.] * len(segments)
+    rates = []
+    for seg in segments:
+        start, end = seg["time"], seg["time"] + seg["duration"]
+        if end <= start or end - start > 604800:
+            return [1.] * len(segments)
+        size = sum(histogram.get(i, 0) * (min(i + 1., end) - max(float(i), start))
+                   for i in range(math.floor(start), math.ceil(end)))
+        rates.append((size / (end - start)) ** .35)
+    if not all(rates):
+        return [1.] * len(segments)
+    low, high = 0., 2. / min(rates)
+    for _ in range(48):
+        scale = (low + high) / 2
+        weights = [max(.72, min(1.35, scale * r)) for r in rates]
+        if sum((w - 1.) * s["duration"] for w, s in zip(weights, segments)) > 0:
+            high = scale
+        else:
+            low = scale
+    return weights
+
+
+def yield_tail(frames, speed, running):
+    """Only leave the last chunk for a faster device if it is still working."""
+    return speed > 0 and any(other > 0 and (remaining + frames) / other < .85 * frames / speed
+                             for remaining, other in running)
+
+
 def encode_attempt(plan, destination, bitrate, work, configuration, cancel, progress, attempt, telemetry=None):
     from . import engine as e
     directory = Path(work)
@@ -156,6 +204,10 @@ def encode_attempt(plan, destination, bitrate, work, configuration, cancel, prog
     assignments = {}
     observed = {}
     allocated_rates, active, completed_bytes = {}, {}, {}
+    weights = (scene_weights(segments, plan.info.packet_index.get("video_bytes_per_second"))
+               if plan.target_bytes and plan.settings.scene_budget else [1.] * len(segments))
+    if len(set(weights)) > 1:
+        progress(0., f"按源视频各段码率估计复杂度，分配系数 {min(weights):.2f}–{max(weights):.2f}")
     video_budget = bitrate * sum(s['duration'] for s in segments) / 8
     local_cancel = threading.Event()
     paths = [None] * len(segments)
@@ -310,21 +362,28 @@ def encode_attempt(plan, destination, bitrate, work, configuration, cancel, prog
             with lock:
                 if not pending:
                     return
+                if len(pending) == 1 and active:
+                    final = segments[pending[0]]
+                    active_speeds = ((max(0, segments[i]["end"] - segments[i]["start"] - counts.get(i, {}).get("frame", 0)),
+                                      counts.get(i, {}).get("fps") or observed.get(assignments[i], 0)) for i in active)
+                    name = selected[2]["kind"] + ":" + str(selected[2].get("index", 0))
+                    if yield_tail(final["end"] - final["start"], observed.get(name, 0), active_speeds):
+                        return
                 index = pending.popleft() if rank % 2 == 0 else pending.pop()
                 assignments[index] = selected[2]['kind'] + ':' + str(selected[2].get('index', 0))
-                rate = bitrate
+                rate = max(1000, int(bitrate * weights[index])) if bitrate else bitrate
                 if repair and index in repair["rates"]:
                     rate = repair["rates"][index]
                 elif plan.target_bytes and completed_bytes:
                     expected = sum(allocated_rates[i] * segments[i]['duration'] / 8 for i in completed_bytes)
                     ratio = max(1., sum(completed_bytes.values()) / max(1., expected))
                     committed = sum(allocated_rates[i] * segments[i]['duration'] / 8 for i in active) * ratio
-                    remaining = sum(segments[i]['duration'] for i in pending) + segments[index]['duration']
+                    remaining = sum(segments[i]['duration'] * weights[i] for i in pending) + segments[index]['duration'] * weights[index]
                     available = video_budget - sum(completed_bytes.values()) - committed
                     # Only reduce later chunks if measured output threatens the
                     # budget; never chase unused space by re-encoding good chunks.
                     if ratio > 1.005 or available < bitrate * remaining / 8:
-                        rate = max(1000, min(bitrate, int(available * 8 / max(.001, remaining) / ratio * .99)))
+                        rate = max(1000, min(rate, int(available * 8 * weights[index] / max(.001, remaining) / ratio * .99)))
                 allocated_rates[index] = rate
                 active[index] = True
             try:
@@ -373,9 +432,11 @@ def encode_attempt(plan, destination, bitrate, work, configuration, cancel, prog
         command += [f"-map_metadata:s:{i}", f"0:s:{stream['index']}",
                     f"-disposition:{i}", "+".join(k for k, v in stream.get("disposition", {}).items() if v) or "0"]
         action = actions.get(stream["index"], {"codec": "copy"})
-        if stream.get("codec_type") == "audio" and action["codec"] != "copy":
+        if stream.get("codec_type") == "audio" and action["codec"] != "copy" and "prepared_slot" not in action:
             command += [f"-c:{i}", action["codec"], f"-b:{i}", str(action["bitrate"]),
                         f"-ar:{i}", str(stream["sample_rate"]), f"-ac:{i}", str(stream["channels"])]
+    from .audio_fit import attach
+    attach(command, plan, streams, 2)
     if plan.output_suffix in (".mp4", ".m4v", ".mov"):
         command += ["-movflags", "+faststart+use_metadata_tags"]
     command += [str(destination)]

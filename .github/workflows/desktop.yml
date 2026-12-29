@@ -1,12 +1,19 @@
 name: Desktop installers
 on:
   workflow_dispatch:
+    inputs:
+      native_scan:
+        description: Build and smoke-test the optional Windows and macOS native packet reader
+        type: boolean
+        required: false
+        default: false
   pull_request:
     paths:
       - 'compressor/**'
       - 'mobile/**'
       - 'packaging/desktop/**'
       - 'tools/*desktop*'
+      - 'tools/build_native_scan.py'
       - 'pyproject.toml'
       - 'requirements*.txt'
       - 'LICENSE'
@@ -44,8 +51,18 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y ffmpeg libgl1 libegl1 libxkbcommon0 libxcb-cursor0 libopengl0
-      - name: Build native installation media
-        run: python tools/build_desktop.py ${{ matrix.format }}
+      - name: Prepare the MSYS2 UCRT64 compiler on the disposable Windows runner
+        if: inputs.native_scan && runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          & 'C:\msys64\usr\bin\bash.exe' -lc 'pacman -Sy --needed --noconfirm mingw-w64-ucrt-x86_64-gcc make diffutils'
+          if ($LASTEXITCODE -ne 0) { throw 'MSYS2 UCRT64 setup failed' }
+      - name: Build installation media with optional reader
+        if: inputs.native_scan && runner.os != 'Linux'
+        run: python -B -X utf8 tools/build_desktop.py ${{ matrix.format }} --native-scan
+      - name: Build standard installation media
+        if: ${{ !inputs.native_scan || runner.os == 'Linux' }}
+        run: python -B -X utf8 tools/build_desktop.py ${{ matrix.format }}
       - name: Exercise the watch folder and scheduler on macOS and Linux
         if: runner.os != 'Windows'
         env:

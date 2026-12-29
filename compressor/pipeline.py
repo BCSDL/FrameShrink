@@ -3,7 +3,7 @@ import copy
 from .hardware import compatible_pixel
 
 
-SOFTWARE = {"h264": "libx264", "hevc": "libx265", "av1": "libaom-av1"}
+SOFTWARE = {"h264": "libx264", "hevc": "libx265", "av1": "libaom-av1", "vp9": "libvpx-vp9"}
 
 
 def _availability(names, choices):
@@ -20,7 +20,7 @@ def codec_summary(plan, inventory, selected=None):
     target = plan.video_codec or source
     cpu = settings.acceleration == "cpu" or settings.encoder in ("cpu", "software")
     orient = settings.mode == "orient"
-    copying = (settings.mode.startswith("split_") or (orient and settings.orientation_method == "metadata")
+    copying = (getattr(plan, "passthrough", False) or settings.mode.startswith("split_") or (orient and settings.orientation_method == "metadata")
                or (settings.mode == "speed" and not settings.speed_max_fps))
     lines = []
     if copying:

@@ -108,7 +108,7 @@ def _keep_sei_messages(nal, replace_types):
     return bytes(nal[:2]) + _escape_rbsp(keep + b"\x80") if keep else b""
 
 
-def _patched_nals(body, video_track, length_size, prefix, replace_types):
+def _patched_nals(body, video_track, length_size, prefix, replace_types, dynamic=None):
     track, n = _vint(body, 0)
     if track != video_track:
         return None
@@ -131,11 +131,20 @@ def _patched_nals(body, video_track, length_size, prefix, replace_types):
         elif kind in (39, 40) and replace_types:
             sei_ranges.append((start, cursor, cursor + length))
         cursor += length
+    extra = b""
+    if dynamic is not None:
+        if first_slice is None:
+            raise ValueError("HEVC 数据包缺少画面，无法匹配动态 HDR。")
+        extra = dynamic(length_size)
     if not random_access:
+        if not extra:
+            return None
+        prefix, sei_ranges = b"", []
+    if not prefix and not extra:
         return None
     # Keep VPS/SPS/PPS and unrelated SEI in order. Emit source static metadata
     # exactly once, immediately before the first random-access slice.
-    edits = [(first_slice, first_slice, prefix)]
+    edits = [(first_slice, first_slice, prefix + extra)]
     for start, begin, end in sei_ranges:
         nal = body[begin:end]
         kept = _keep_sei_messages(nal, replace_types)
@@ -149,7 +158,7 @@ def _patched_nals(body, video_track, length_size, prefix, replace_types):
     return chunks
 
 
-def _patch_blocks(data, video_track, length_size, prefix, group=False, replace_types=()):
+def _patch_blocks(data, video_track, length_size, prefix, group=False, replace_types=(), dynamic=None):
     """Rebuild only modified Clusters/BlockGroups, keeping sparse cue shifts."""
     view = memoryview(data)
     result = bytearray()
@@ -166,12 +175,12 @@ def _patch_blocks(data, video_track, length_size, prefix, group=False, replace_t
             continue
         if ident in (0xA3, 0xA1):
             body = view[a:b]
-            chunks = _patched_nals(body, video_track, length_size, prefix, replace_types)
+            chunks = _patched_nals(body, video_track, length_size, prefix, replace_types, dynamic)
             if chunks is None:
                 continue
             new_size = sum(map(len, chunks))
         elif ident == 0xA0 and not group:
-            body, nested = _patch_blocks(view[a:b], video_track, length_size, prefix, group=True, replace_types=replace_types)
+            body, nested = _patch_blocks(view[a:b], video_track, length_size, prefix, group=True, replace_types=replace_types, dynamic=dynamic)
             if not nested:
                 continue
             chunks = (body,)
@@ -199,9 +208,9 @@ def _patch_blocks(data, video_track, length_size, prefix, group=False, replace_t
     return result, changes
 
 
-def restore_bitstream_hdr(info, path, check_cancel):
+def restore_bitstream_hdr(info, path, check_cancel, dynamic=None):
     sei, replace_types = _sei(info)
-    if not sei or Path(path).suffix.lower() != ".mkv":
+    if (not sei and dynamic is None) or Path(path).suffix.lower() != ".mkv":
         return False
     path = Path(path)
     rewritten = path.with_name(path.name + ".hdr-stage")
@@ -265,8 +274,8 @@ def restore_bitstream_hdr(info, path, check_cancel):
                 elif ident == 0x1F43B675:
                     if video_track is None:
                         raise ValueError("HDR 恢复未找到目标 HEVC 轨道")
-                    prefix = len(sei).to_bytes(length_size, "big") + sei
-                    data, changes = _patch_blocks(data, video_track, length_size, prefix, replace_types=replace_types)
+                    prefix = len(sei).to_bytes(length_size, "big") + sei if sei else b""
+                    data, changes = _patch_blocks(data, video_track, length_size, prefix, replace_types=replace_types, dynamic=dynamic)
                     if changes:
                         cluster_shifts[old_position] = changes
                 elif ident == 0x1C53BB6B:

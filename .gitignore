@@ -21,3 +21,6 @@ output/playwright/
 *.p8
 *.p7b
 .env
+/frameshrink-scan/
+/bin/frameshrink-scan
+/bin/frameshrink-scan.exe
