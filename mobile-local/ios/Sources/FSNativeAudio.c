@@ -236,7 +236,23 @@ static int runAudio(Audio *a, const char *input, int index, const char *dest) {
     CHECK(tail >= 0 && tail < a->encoder->frame_size && !av_audio_fifo_size(a->fifo));
     if (a->lossless) CHECK(!tail && a->submitted == a->samples);
     TRY(av_write_trailer(a->out));
-    return avio_closep(&a->out->pb);
+    TRY(avio_closep(&a->out->pb));
+    if (a->lossless) {
+        // Some MOV/MP4 combinations imply side rather than rear surround.
+        // Check the actual demuxed layout, not just the encoder's input.
+        a->step = "无损音轨封装后的声道位置或采样率校验";
+        AVFormatContext *verify = NULL;
+        TRY(avformat_open_input(&verify, dest, av_find_input_format("mov"), NULL));
+        int valid = 0;
+        if (avformat_find_stream_info(verify, NULL) >= 0 && verify->nb_streams == 1) {
+            AVCodecParameters *audio = verify->streams[0]->codecpar;
+            valid = audio->codec_id == a->encoder->codec_id && audio->sample_rate == a->rate &&
+                    !av_channel_layout_compare(&audio->ch_layout, &a->encoder->ch_layout);
+        }
+        avformat_close_input(&verify);
+        CHECK(valid);
+    }
+    return 0;
 }
 
 int fs_native_audio(const char *input, int mkv, int index, const char *output, const char *encoder,

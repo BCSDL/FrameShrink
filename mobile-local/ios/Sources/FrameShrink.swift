@@ -441,7 +441,7 @@ private struct ExportView: View {
         return Group {
             if !items.isEmpty {
                 Section("已校验，等待保存") {
-                    Text("选择成品可另存为。自动队列也可在监视设置中重试保存，成功前请勿删除。").font(.footnote)
+                    Text("点文件名另存为，或分享、继续编辑。分享不会删除副本。队列成品可在监视设置中重试保存。").font(.footnote)
                     ForEach(items) { item in
                         HStack {
                             Button(item.name) {
@@ -451,6 +451,21 @@ private struct ExportView: View {
                                 } catch { model.status = error.localizedDescription }
                             }
                             Spacer()
+                            if let url = try? watch.store.resolve(item.id).1,
+                               ["mp4","mov","m4v","mkv","webm"].contains(url.pathExtension.lowercased()) {
+                                ShareLink(item:url) {
+                                    Image(systemName:"square.and.arrow.up")
+                                }.accessibilityLabel("分享成品")
+                                if !item.automatic {
+                                    Button {
+                                        source = url
+                                        if url.pathExtension.lowercased() == "webm" { operation = .split }
+                                        model.status = "已选为下一步的原片，处理完成前请保留副本"
+                                    } label: {
+                                        Image(systemName:"pencil")
+                                    }.accessibilityLabel("继续编辑成品")
+                                }
+                            }
                             Button(role: .destructive) { deleteReceipt = item } label: {
                                 Image(systemName: "trash")
                             }.accessibilityLabel("删除待保存副本")
@@ -596,7 +611,7 @@ private struct ExportView: View {
                             }
                             Task { await model.process(source, cap: bytes, allowConversion: allowConversion, edit: edit,
                                                        audio: audio, cpu: cpu, mkvAudio: mkvAudio, movieAudio:movieAudio, resume:resume, store: watch.store) }
-                        }.disabled(source == nil || trial.running)
+                        }.disabled(source == nil || trial.running || watch.working)
                     }
                     Text(model.status)
                 }
@@ -636,7 +651,11 @@ private struct ExportView: View {
         .alert(item:$deleteReceipt) { item in
             Alert(title:Text("删除待保存副本？"), message:Text(item.name + " 将被移除，原片不受影响。"),
                   primaryButton:.destructive(Text("删除副本")) {
-                      do { try watch.finishManualSave(item.id, discarded:true) }
+                      do {
+                          let file = try watch.store.resolve(item.id).1
+                          try watch.finishManualSave(item.id, discarded:true)
+                          if source == file { source = nil }
+                      }
                       catch { model.status = error.localizedDescription }
                   }, secondaryButton:.cancel(Text("保留")))
         }
@@ -645,6 +664,7 @@ private struct ExportView: View {
                 if saved {
                     do {
                         if let id = product.delivery { try watch.finishManualSave(id) }
+                        if source == product.url { source = nil }
                         model.discard()
                         model.status = "已保存到所选位置"
                     } catch { model.status = "已导出，待保存副本仍保留 · " + error.localizedDescription }

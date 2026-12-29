@@ -170,6 +170,9 @@ def make_fixture(project):
     subprocess.run([*base, "-c:v", "libx265", "-tag:v", "hvc1", "-pix_fmt", "yuv420p",
                     "-preset", "ultrafast", "-x265-params", "pools=2:log-level=error",
                     "-c:a", "pcm_s16le", "Fixtures/main8.mov"], cwd=project, check=True)
+    subprocess.run(["ffmpeg", "-n", "-v", "error", "-f", "lavfi", "-i",
+                    "anullsrc=channel_layout=stereo:sample_rate=48000:duration=2",
+                    "-c:a", "pcm_s24le", "Fixtures/stereo24.mov"], cwd=project, check=True)
     subprocess.run(["ffmpeg", "-n", "-v", "error", "-i", "Fixtures/main8.mov", "-map", "0:v",
                     "-map", "0:a", "-map", "0:a", "-map", "0:a", "-c:v", "copy",
                     "-c:a:0", "flac", "-c:a:1", "ac3", "-c:a:2", "aac", "Fixtures/audio6.mkv"],

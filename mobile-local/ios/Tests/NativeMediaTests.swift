@@ -97,11 +97,13 @@ final class NativeMediaTests: XCTestCase {
         let folder = try temporary()
         defer { try? FileManager.default.removeItem(at:folder) }
         let input = try fixture("main8","mov")
-        let id = try XCTUnwrap(MovieTimeline.audioIndex(input).first?.id)
         for encoder in [MovieAudioEncoder.alac, .flac] {
+            let source = encoder == .alac ? input : try fixture("stereo24","mov")
+            let track = try XCTUnwrap(MovieTimeline.audioIndex(source).first?.id)
             let destination = folder.appendingPathComponent(encoder.name + ".m4a")
-            let rendered = try NativeEngine.renderAudio(input:input, track:Int(id), mkv:false,
-                output:destination,encoder:.aac,sampleRate:48000,channels:6,bitrate:1,movie:encoder)
+            let rendered = try NativeEngine.renderAudio(input:source, track:Int(track), mkv:false,
+                output:destination,encoder:.aac,sampleRate:48000,channels:encoder == .alac ? 6 : 2,
+                bitrate:1,movie:encoder)
             XCTAssertEqual(rendered.samples,96000)
             XCTAssertEqual(rendered.skip,0)
             XCTAssertEqual(try MovieTimeline.audioIndex(destination).count,1)

@@ -60,6 +60,22 @@ enum CodecSupport {
             }
             lines.append(name + "  " + (VTIsHardwareDecodeSupported(code) ? "支持" : "不支持") + " / " + enc)
         }
+        if #available(iOS 17.4, *) {
+            let spec = [kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder as String:true]
+            let pixels = [kCVPixelBufferPixelFormatTypeKey as String:kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange]
+            var session: VTCompressionSession?
+            var supported = false
+            if VTCompressionSessionCreate(allocator:nil,width:1920,height:1080,codecType:kCMVideoCodecType_HEVC,
+                    encoderSpecification:spec as CFDictionary,imageBufferAttributes:pixels as CFDictionary,
+                    compressedDataAllocator:nil,outputCallback:nil,refcon:nil,compressionSessionOut:&session) == noErr,
+               let encoder = session {
+                supported = VTSessionSetProperty(encoder,key:kVTCompressionPropertyKey_ProfileLevel,
+                                                value:kVTProfileLevel_HEVC_Main10_AutoLevel) == noErr &&
+                            VTCompressionSessionPrepareToEncodeFrames(encoder) == noErr
+            }
+            if let session { VTCompressionSessionInvalidate(session) }
+            lines.append("HEVC Main 10 硬编初始化 · " + (supported ? "通过" : "不可用或正忙"))
+        }
         lines.append("\n视频 · 强制 CPU\n" + cpuHint)
         if NativeEngine.available {
             lines.append("\n音频 · 强制 CPU\nFFmpeg 支持 AAC、AC-3、E-AC-3、FLAC、ALAC、MP3、PCM 等解码。可转为 AAC、AC-3 或 E-AC-3。整数音频还可选择 ALAC 或 MP4 内的 FLAC，取决于系统容器支持。仅转换符合声道、采样率和连续时间要求的音轨。")
