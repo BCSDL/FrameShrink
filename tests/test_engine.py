@@ -10,6 +10,27 @@ from compressor.planner import Settings, build_plan
 from test_planner import media
 
 
+@pytest.mark.parametrize("frames,expected", [(0, 32), (1, 0), (24, 23), (32, 31), (33, 32), (18000, 32)])
+def test_short_hevc_hdr_lookahead_only_limits_known_short_mp4(frames, expected):
+    from compressor.engine import _video_options
+    info = media(())
+    info.video["codec_name"] = "hevc"
+    info.packet_counts[0] = frames
+    info.raw["video_frame_side_data"] = [
+        {"side_data_type": "Content light level metadata", "max_content": 1000, "max_average": 400}]
+    plan = build_plan(info, Settings(output_container="mp4"))
+    def lookahead():
+        args = _video_options(plan, "hevc_nvenc", "p010le", 100000, 0)
+        assert args[args.index("-preset:0") + 1] == "p7"
+        return int(args[args.index("-rc-lookahead:0") + 1])
+    assert lookahead() == expected
+    plan.output_suffix = ".mkv"
+    assert lookahead() == 32
+    plan.output_suffix = ".mp4"
+    info.raw["video_frame_side_data"] = []
+    assert lookahead() == 32
+
+
 def test_existing_output_is_never_overwritten(tmp_path):
     source = tmp_path / "source.mkv"
     source.write_bytes(b"source data")

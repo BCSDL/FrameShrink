@@ -78,3 +78,38 @@ def test_hevc_open_gop_b_frames_and_hdr_survive_many_joins(tmp_path, parallel_de
     assert result['frames_verified'] == 192 and result['checks']['timestamps'] and result['checks']['properties']
     assert len(report['attempts'][0]['command']['segments']) >= 6
     assert set(report['attempts'][0]['command']['assignments'].values()) == set(devices)
+
+
+@pytest.mark.integration
+def test_mkv_size_nvenc_qsv_prefix_decodes_every_picture(tmp_path, require_encoder):
+    nv, intel = require_encoder("hevc_nvenc"), require_encoder("hevc_qsv")
+    source = tmp_path / "hybrid.mkv"
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    params = ("log-level=error:keyint=48:min-keyint=48:scenecut=0:open-gop=1:bframes=4:"
+              "colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc:"
+              "master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,50):max-cll=1000,400")
+    subprocess.run(["ffmpeg", "-v", "error", "-nostdin", "-f", "lavfi", "-i",
+                    "testsrc2=size=640x360:rate=24:duration=12", "-f", "lavfi", "-i",
+                    "sine=sample_rate=48000:duration=12", "-c:a", "pcm_f32le", "-c:v", "libx265",
+                    "-preset", "ultrafast", "-pix_fmt", "yuv420p10le", "-x265-params", params,
+                    "-color_range", "tv", "-colorspace", "bt2020nc", "-color_primaries", "bt2020",
+                    "-color_trc", "smpte2084", source], check=True, creationflags=flags)
+    ids = [f"qsv:{intel['index']}", f"nvenc:{nv['index']}"]
+    settings = Settings(acceleration="parallel", workers=2, selected_devices=ids, preset="best",
+                        below_limit="encode", target_bytes=6 * 1024**2, parallel_chunk_seconds=2,
+                        validation_mode="fast")
+    out = tmp_path / "hybrid-out.mkv"
+    result = run_job(build_plan(probe(source), settings), str(out))
+    report = json.loads(Path(result["report_path"]).read_text(encoding="utf8"))
+    cmd = report["attempts"][0]["command"]
+    assert cmd["nvenc_prefix"] and report["packets_verified"] == 288
+    order = [cmd["assignments"][str(i)] for i in range(len(cmd["commands"]))]
+    assert set(order) == set(ids) and order == sorted(order)
+    for device, args in zip(order, cmd["commands"]):
+        assert ("-bf:0" in args) == device.startswith("qsv:")
+    assert report["decode_samples"][-1]["encoder_join_seconds"] > 0
+    assert result["size"] < settings.target_bytes
+    decoded = subprocess.run(["ffmpeg", "-v", "error", "-xerror", "-err_detect", "explode", "-i", out,
+                              "-map", "0:v:0", "-fps_mode", "passthrough", "-progress", "pipe:1",
+                              "-f", "null", "-"], check=True, capture_output=True, creationflags=flags)
+    assert b"frame=288" in decoded.stdout.splitlines()

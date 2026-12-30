@@ -36,8 +36,8 @@ def prepare(plan, cancel, progress):
     from . import engine as e
     devices = []
     speeds = []
-    pipeline_notes = []
     requested = set(plan.settings.selected_devices)
+    candidates = []
     for device in e.capabilities().get("devices", []):
         if not requested and device.get("kind") == "cpu":
             continue
@@ -48,20 +48,34 @@ def prepare(plan, cancel, progress):
             continue
         if plan.settings.mode == "quality" and plan.settings.quality == 0 and (device["kind"] in ("qsv", "amf", "videotoolbox") or (plan.video_codec == "av1" and device["kind"] != "cpu")):
             continue
+        candidates.append((device, encoder))
+
+    def check(candidate):
+        device, encoder = candidate
+        e._check_cancel(cancel)
         try:
             resolved, pixel, chosen = e.choose_encoder(plan, device)
             chosen = select_pipeline(plan, resolved, chosen)
             progress(0, f"并行设备预检：{resolved} · {chosen['decode_reason']}")
             metrics = e.preflight_pipeline(plan, resolved, pixel, chosen, cancel, progress, sample_frames=128)
-            pipeline_notes.append(chosen["decode_reason"])
-            devices.append((resolved, pixel, chosen))
             last_metric = metrics[-1] if metrics else {}
-            speeds.append(max(1., last_metric.get("frame", 1) / max(.01, last_metric.get("elapsed_seconds", 1))))
+            speed = max(1., last_metric.get("frame", 1) / max(.01, last_metric.get("elapsed_seconds", 1)))
+            return (resolved, pixel, chosen), speed
         except e.Cancelled:
             raise
         except RuntimeError as exc:
             progress(0, f'并行排除设备 {device.get("name", encoder)}：{str(exc)[-1500:]}')
-            continue
+            return None
+
+    # Probe independent pipelines under the same concurrency cap as encoding.
+    # map preserves device order even when a slower probe finishes last.
+    concurrency = max(1, min(plan.settings.workers, len(candidates)))
+    with ThreadPoolExecutor(max_workers=concurrency, thread_name_prefix="video-probe") as pool:
+        for result in pool.map(check, candidates):
+            if result is not None:
+                selected, speed = result
+                devices.append(selected)
+                speeds.append(speed)
     if not devices:
         raise RuntimeError("选择的设备无法共同保留当前视频格式。请使用自动或 CPU。")
     workers = min(max(1, plan.settings.workers), len(devices))
@@ -83,6 +97,7 @@ def prepare(plan, cancel, progress):
         progress(0, note)
         fastest = max(range(len(devices)), key=lambda i: speeds[i])
         return {'devices': [devices[fastest]], 'segments': [], 'note': note}
+    pipeline_notes = [device["decode_reason"] for _, _, device in devices]
     progress(0, f'并行索引已就绪：复用初次分析，{len(segments)} 段；显卡从两端领取，完成后继续领取。')
     return {"devices": devices, "segments": segments, "first_time": index['first_time'], "frames": index['frames'],
             "speed_estimates": speeds,
@@ -192,10 +207,29 @@ def yield_tail(frames, speed, running):
                              for remaining, other in running)
 
 
+def _nvenc_prefix(plan, configuration):
+    """Only use reordered pictures in one uninterrupted NVENC prefix.
+
+    Matroska uses the first segment's codec parameters. Reversing this
+    order can cause the muxer to rewrite PTS at a QSV -> NVENC transition.
+    Checkpoints and local repairs may preassign noncontiguous segments.
+    """
+    devices = configuration["devices"]
+    return (plan.video_codec == "hevc" and plan.output_suffix == ".mkv"
+            and plan.settings.mode == "size" and plan.settings.strict
+            and not plan.dynamic_hdr and not plan.settings.resume_segments
+            and not configuration.get("checkpoint") and not configuration.get("repair")
+            and len(devices) == 2 and {d[0] for d in devices} == {"hevc_nvenc", "hevc_qsv"}
+            and all(d[2].get("decode_pipeline") == ("cuda" if d[0] == "hevc_nvenc" else "qsv")
+                    for d in devices)
+            and all(s["start"] == s["seek_frame"] for s in configuration["segments"]))
+
+
 def encode_attempt(plan, destination, bitrate, work, configuration, cancel, progress, attempt, telemetry=None):
     from . import engine as e
     directory = Path(work)
     segments = configuration["segments"]
+    nvenc_prefix = _nvenc_prefix(plan, configuration)
     checkpoint = configuration.get("checkpoint")
     bucket = checkpoint.rate_directory(bitrate) if checkpoint else None
     done = {}
@@ -313,11 +347,13 @@ def encode_attempt(plan, destination, bitrate, work, configuration, cancel, prog
         if encoder == "libx265":
             slot = command.index("-x265-params:0") + 1
             command[slot] += ":repeat-headers=1:open-gop=0"
-        if plan.video_codec in ('h264', 'hevc') or encoder.endswith("_qsv"):
+        allow_reorder = nvenc_prefix and encoder == "hevc_nvenc"
+        if not allow_reorder and (plan.video_codec in ('h264', 'hevc') or encoder.endswith("_qsv")):
             # Independent backends emit different parameters and reorder depths.
             # Drain each independent segment before the next sequence headers
             # arrive; otherwise delayed B pictures can be lost at a join.
-            command += ["-bf:0", "0"]
+            if "-bf:0" not in command:
+                command += ["-bf:0", "0"]
         if plan.video_codec == "hevc":
             # The concat demuxer keeps only the first stream's extradata.
             # Keep each backend's VPS/SPS/PPS in its own keyframe packets too.
@@ -400,11 +436,25 @@ def encode_attempt(plan, destination, bitrate, work, configuration, cancel, prog
                 metric = counts.get(index, {})
                 observed[assignments[index]] = metric.get('fps', 0)
 
-    ranked = sorted(enumerate(configuration['devices']), key=lambda p: configuration['speed_estimates'][p[0]], reverse=True)
+    ranked = list(enumerate(configuration['devices']))
+    if nvenc_prefix:
+        ranked.sort(key=lambda item: item[1][0] != "hevc_nvenc")
+        progress(0., "HEVC 双卡分段：NVENC 从片头保留预设帧重排，QSV 从片尾领取。")
+    else:
+        ranked.sort(key=lambda item: configuration['speed_estimates'][item[0]], reverse=True)
     with ThreadPoolExecutor(max_workers=len(ranked), thread_name_prefix="video-segment") as pool:
         futures = [pool.submit(work_device, rank, selected) for rank, (_, selected) in enumerate(ranked)]
         for future in as_completed(futures):
             future.result()
+    join = None
+    if nvenc_prefix:
+        # Both devices consume opposite ends of the same deque, so there
+        # can only be one transition. Check the actual order before muxing.
+        for i in range(1, len(segments)):
+            if assignments[i] != assignments[i - 1]:
+                if join is not None or not assignments[i].startswith("qsv:"):
+                    raise RuntimeError("双卡分段顺序异常，无法安全拼接。")
+                join = segments[i]["time"] - configuration["first_time"]
     manifest = directory / f"segments-{attempt}.ffconcat"
     source_start = float(plan.info.raw.get("format", {}).get("start_time", 0) or 0)
     # Checkpoint parts are siblings of the private run directory. Quote paths
@@ -450,4 +500,4 @@ def encode_attempt(plan, destination, bitrate, work, configuration, cancel, prog
             "mux_command": command, 'assignments': assignments, 'segments': segments,
             'observed_fps': observed, 'segment_bitrates': allocated_rates, 'index_reused': True,
             'segment_bytes': completed_bytes, 'segment_origins': origins,
-            'reused_segments': reused}
+            'reused_segments': reused, 'nvenc_prefix': nvenc_prefix, 'encoder_join_seconds': join}

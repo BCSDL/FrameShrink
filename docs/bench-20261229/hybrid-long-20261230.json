@@ -1,0 +1,403 @@
+{
+  "date": "2026-12-30",
+  "build": "FrameShrink 0.2.16 local Windows working tree, bundled FFmpeg n9.1-7-gb19b76de55 and native scanner",
+  "hardware": [
+    "RTX 4090 Laptop GPU (NVDEC/NVENC 0)",
+    "Intel UHD Graphics (QSV 1)"
+  ],
+  "fixture": {
+    "description": "60.01 s OBS recording stream-copied 5 times, MKV 2560x1600 HEVC Main10 60 fps PQ BT.2020 full; 6x stereo PCM f32le 48kHz. Repeated material, not five minutes of different scenes.",
+    "duration_s": 300.05,
+    "bytes": 11135343549,
+    "frames": 18000,
+    "static_hdr": [
+      {
+        "side_data_type": "Mastering display metadata",
+        "red_x": "13250/50000",
+        "red_y": "34500/50000",
+        "green_x": "7500/50000",
+        "green_y": "3000/50000",
+        "blue_x": "34000/50000",
+        "blue_y": "16000/50000",
+        "white_point_x": "15635/50000",
+        "white_point_y": "16450/50000",
+        "min_luminance": "0/10000",
+        "max_luminance": "5000000/10000"
+      },
+      {
+        "side_data_type": "Content light level metadata",
+        "max_content": 500,
+        "max_average": 500
+      }
+    ],
+    "source_video_sha256": "2fe340efcb370da0590fac95964a779177d4827935abe578b21866335db5d21a"
+  },
+  "settings": {
+    "limit_bytes": 1677721600,
+    "video_bps": 26031191,
+    "preset": "best (NVENC p7 HQ fullres forced split, QSV veryslow)",
+    "resource_percent": 100,
+    "mode": "first_below, strict, fast verification; no checkpoint",
+    "audio": "copy",
+    "parallel_segment_seconds": 60
+  },
+  "notes": [
+    "Timed via compressor.engine, from source probe through publication including mux and checks. One run per condition, hardware discovery pre-cached. Model unloaded while timing. NVENC meter is sampled periodically, not a whole-system power measurement.",
+    "base = unchanged code; optDual = early parallel probes and NVENC prefix reordering; final = also includes concurrent retained-track checks, dedicated join check. Short MP4 fix added later does not apply to MKV.",
+    "All 5 outputs have six unchanged audio payload hashes, timestamps and properties passed. Independent decoding on baseNV, baseDual, optDual used FFmpeg with error escalation, counted output frames and compared all display timestamps to source. finalNV and finalDual have matching video elementary stream SHA-256 with baseNV and optDual respectively.",
+    "Two 750-frame seam tests: NVENC/NVENC/QSV decoded exactly on CPU and NVDEC. QSV/NVENC/NVENC rewrote PTS and was rejected as a design."
+  ],
+  "b_frame_abba_4090_only": [
+    {
+      "bf0": true,
+      "frames": 900,
+      "seconds": 10.832,
+      "fps": 83.09
+    },
+    {
+      "bf0": false,
+      "frames": 900,
+      "seconds": 8.596,
+      "fps": 104.7
+    },
+    {
+      "bf0": false,
+      "frames": 900,
+      "seconds": 8.578,
+      "fps": 104.92
+    },
+    {
+      "bf0": true,
+      "frames": 900,
+      "seconds": 10.867,
+      "fps": 82.82
+    }
+  ],
+  "runs": {
+    "baseNV": {
+      "total_s": 183.943,
+      "source_probe_s": 4.501,
+      "stage_s": {
+        "prepare_and_preflight": 1.118,
+        "encode_and_mux": 150.638,
+        "hdr_metadata": 2.413,
+        "media_properties": 8.52,
+        "timeline_and_copied_streams": 13.144,
+        "decode_samples": 3.588
+      },
+      "fps_including_mux": 119.49,
+      "bytes": 1668754171,
+      "rounds": 1,
+      "fill_pct": 99.465,
+      "video_sha256": "d2f8409f01394d9d9aee011eddacb9fb0a2387c53e870353bb8b71a704ef7e3e",
+      "audio_payload_matches": 6,
+      "median_nvenc_util_pct": 94,
+      "nvenc_samples": 37,
+      "tasks": [
+        {
+          "start_s": 5.635,
+          "duration_s": 150.636,
+          "encoder": "hevc_nvenc",
+          "decoder": "cuda",
+          "frames": 18000,
+          "segment": "attempt-0.mkv"
+        }
+      ],
+      "independent_decode": {
+        "cuda": {
+          "frames": 18000,
+          "max_pts_delta_ms": 0
+        }
+      }
+    },
+    "baseDual": {
+      "total_s": 208.002,
+      "source_probe_s": 5.168,
+      "stage_s": {
+        "prepare_and_preflight": 9.563,
+        "encode_and_mux": 163.541,
+        "hdr_metadata": 2.117,
+        "media_properties": 0.541,
+        "timeline_and_copied_streams": 22.576,
+        "decode_samples": 4.486
+      },
+      "fps_including_mux": 110.06,
+      "bytes": 1668487382,
+      "rounds": 1,
+      "fill_pct": 99.45,
+      "video_sha256": "c319a9473c551afda4591575954a4b0d32239de7068b264d1540d42e0e5be275",
+      "audio_payload_matches": 6,
+      "median_nvenc_util_pct": 94,
+      "nvenc_samples": 51,
+      "tasks": [
+        {
+          "start_s": 14.74,
+          "duration_s": 39.607,
+          "encoder": "hevc_nvenc",
+          "decoder": "cuda",
+          "frames": 3600,
+          "segment": "segment-0-0.mkv"
+        },
+        {
+          "start_s": 14.742,
+          "duration_s": 131.248,
+          "encoder": "hevc_qsv",
+          "decoder": "qsv",
+          "frames": 3600,
+          "segment": "segment-0-4.mkv"
+        },
+        {
+          "start_s": 54.348,
+          "duration_s": 39.388,
+          "encoder": "hevc_nvenc",
+          "decoder": "cuda",
+          "frames": 3600,
+          "segment": "segment-0-1.mkv"
+        },
+        {
+          "start_s": 93.737,
+          "duration_s": 39.316,
+          "encoder": "hevc_nvenc",
+          "decoder": "cuda",
+          "frames": 3600,
+          "segment": "segment-0-2.mkv"
+        },
+        {
+          "start_s": 133.054,
+          "duration_s": 39.483,
+          "encoder": "hevc_nvenc",
+          "decoder": "cuda",
+          "frames": 3600,
+          "segment": "segment-0-3.mkv"
+        },
+        {
+          "start_s": 172.539,
+          "duration_s": 5.629,
+          "encoder": "remux",
+          "decoder": null,
+          "frames": 18000,
+          "segment": "attempt-0.mkv"
+        }
+      ],
+      "independent_decode": {
+        "cuda": {
+          "frames": 18000,
+          "max_pts_delta_ms": 0
+        }
+      }
+    },
+    "optDual": {
+      "total_s": 181.446,
+      "source_probe_s": 5.869,
+      "stage_s": {
+        "prepare_and_preflight": 6.65,
+        "first_pass_planning": 0.019,
+        "encode_and_mux": 137.641,
+        "hdr_metadata": 2.22,
+        "media_properties": 0.605,
+        "timeline_and_copied_streams": 24.025,
+        "decode_samples": 4.39
+      },
+      "fps_including_mux": 130.77,
+      "bytes": 1669854053,
+      "rounds": 1,
+      "fill_pct": 99.531,
+      "video_sha256": "8feca14359fa9a27275eafd2d1a3e7b30e1b424807ed4b58400b69777cfc4f96",
+      "audio_payload_matches": 6,
+      "median_nvenc_util_pct": 94.0,
+      "nvenc_samples": 44,
+      "tasks": [
+        {
+          "start_s": 12.555,
+          "duration_s": 30.87,
+          "encoder": "hevc_nvenc",
+          "decoder": "cuda",
+          "frames": 3600,
+          "segment": "segment-0-0.mkv"
+        },
+        {
+          "start_s": 12.556,
+          "duration_s": 131.217,
+          "encoder": "hevc_qsv",
+          "decoder": "qsv",
+          "frames": 3600,
+          "segment": "segment-0-4.mkv"
+        },
+        {
+          "start_s": 43.426,
+          "duration_s": 30.292,
+          "encoder": "hevc_nvenc",
+          "decoder": "cuda",
+          "frames": 3600,
+          "segment": "segment-0-1.mkv"
+        },
+        {
+          "start_s": 73.718,
+          "duration_s": 30.388,
+          "encoder": "hevc_nvenc",
+          "decoder": "cuda",
+          "frames": 3600,
+          "segment": "segment-0-2.mkv"
+        },
+        {
+          "start_s": 104.107,
+          "duration_s": 30.535,
+          "encoder": "hevc_nvenc",
+          "decoder": "cuda",
+          "frames": 3600,
+          "segment": "segment-0-3.mkv"
+        },
+        {
+          "start_s": 143.776,
+          "duration_s": 6.307,
+          "encoder": "remux",
+          "decoder": null,
+          "frames": 18000,
+          "segment": "attempt-0.mkv"
+        }
+      ],
+      "independent_decode": {
+        "cuda": {
+          "frames": 18000,
+          "max_pts_delta_ms": 0
+        },
+        "cpu": {
+          "frames": 18000,
+          "max_pts_delta_ms": 0
+        }
+      }
+    },
+    "finalDual": {
+      "total_s": 167.447,
+      "source_probe_s": 6.715,
+      "stage_s": {
+        "prepare_and_preflight": 6.779,
+        "encode_and_mux": 137.691,
+        "hdr_metadata": 2.506,
+        "media_properties": 0.786,
+        "timeline_and_copied_streams": 7.732,
+        "decode_samples": 5.209
+      },
+      "fps_including_mux": 130.73,
+      "bytes": 1669854053,
+      "rounds": 1,
+      "fill_pct": 99.531,
+      "video_sha256": "8feca14359fa9a27275eafd2d1a3e7b30e1b424807ed4b58400b69777cfc4f96",
+      "audio_payload_matches": 6,
+      "median_nvenc_util_pct": 94,
+      "nvenc_samples": 41,
+      "tasks": [
+        {
+          "start_s": 13.52,
+          "duration_s": 131.037,
+          "encoder": "hevc_qsv",
+          "decoder": "qsv",
+          "frames": 3600,
+          "segment": "segment-0-4.mkv"
+        },
+        {
+          "start_s": 13.52,
+          "duration_s": 32.078,
+          "encoder": "hevc_nvenc",
+          "decoder": "cuda",
+          "frames": 3600,
+          "segment": "segment-0-0.mkv"
+        },
+        {
+          "start_s": 45.6,
+          "duration_s": 30.468,
+          "encoder": "hevc_nvenc",
+          "decoder": "cuda",
+          "frames": 3600,
+          "segment": "segment-0-1.mkv"
+        },
+        {
+          "start_s": 76.069,
+          "duration_s": 30.352,
+          "encoder": "hevc_nvenc",
+          "decoder": "cuda",
+          "frames": 3600,
+          "segment": "segment-0-2.mkv"
+        },
+        {
+          "start_s": 106.422,
+          "duration_s": 30.324,
+          "encoder": "hevc_nvenc",
+          "decoder": "cuda",
+          "frames": 3600,
+          "segment": "segment-0-3.mkv"
+        },
+        {
+          "start_s": 144.559,
+          "duration_s": 6.518,
+          "encoder": "remux",
+          "decoder": null,
+          "frames": 18000,
+          "segment": "attempt-0.mkv"
+        }
+      ],
+      "encoder_join": {
+        "start_seconds": 239.54,
+        "duration_seconds": 1.0,
+        "decoder": "cpu",
+        "encoder_join_seconds": 240.04,
+        "frames_decoded": 59
+      }
+    },
+    "finalNV": {
+      "total_s": 177.583,
+      "source_probe_s": 5.53,
+      "stage_s": {
+        "prepare_and_preflight": 1.366,
+        "encode_and_mux": 148.628,
+        "hdr_metadata": 2.465,
+        "media_properties": 7.705,
+        "timeline_and_copied_streams": 7.841,
+        "decode_samples": 4.023
+      },
+      "fps_including_mux": 121.11,
+      "bytes": 1668754171,
+      "rounds": 1,
+      "fill_pct": 99.465,
+      "video_sha256": "d2f8409f01394d9d9aee011eddacb9fb0a2387c53e870353bb8b71a704ef7e3e",
+      "audio_payload_matches": 6,
+      "median_nvenc_util_pct": 94,
+      "nvenc_samples": 43,
+      "tasks": [
+        {
+          "start_s": 6.914,
+          "duration_s": 148.627,
+          "encoder": "hevc_nvenc",
+          "decoder": "cuda",
+          "frames": 18000,
+          "segment": "attempt-0.mkv"
+        }
+      ]
+    }
+  },
+  "local_portable": {
+    "sha256": "bc831307ec502e48ea7b55a771b3c9166ac9fced244190557dd9d49c56ad65c7",
+    "offline_gui_checks": [
+      "quality",
+      "split",
+      "speed",
+      "orient",
+      "size_dual_hdr10"
+    ],
+    "dual_32s": {
+      "encoder": "hevc_nvenc + hevc_qsv",
+      "audio_tracks": 6,
+      "frames": 1920,
+      "bytes": 177043929,
+      "join": {
+        "start_seconds": 24.5,
+        "duration_seconds": 1.0,
+        "decoder": "cpu",
+        "encoder_join_seconds": 25.0,
+        "frames_decoded": 60
+      }
+    },
+    "previous_portable": "0.2.15",
+    "short_mp4": "24-frame NVENC HDR 10-bit MP4 case failed on original source. Clamping lookahead to 23 passed. Unchanged for the long MKV benchmark."
+  }
+}

@@ -11,6 +11,66 @@ from compressor.timeline import PacketIndex
 from test_planner import media
 
 
+@pytest.mark.parametrize("outcome", ["ok", "unavailable", "cancel"])
+def test_parallel_probes_overlap_and_keep_device_order(monkeypatch, outcome):
+    from compressor.parallel import prepare
+
+    info = media(())
+    info.packet_index.update(first_time=0., end_time=100., frames=3000,
+                             keyframes=[(30 * t, float(t)) for t in range(0, 100, 5)])
+    plan = build_plan(info, Settings(acceleration="parallel", workers=2))
+    devices = [dict(kind=k, index=i, usable=True, encoders=["h264_" + k])
+               for i, k in enumerate(("nvenc", "qsv"))]
+    monkeypatch.setattr(engine, "capabilities", lambda: {"devices": devices})
+    barrier = threading.Barrier(2)
+
+    def probe(plan, encoder, pixel, device, cancel, progress, sample_frames):
+        barrier.wait(timeout=4)
+        if device["kind"] == "nvenc":
+            if outcome == "unavailable":
+                raise RuntimeError("unavailable")
+            if outcome == "cancel":
+                raise engine.Cancelled("cancel")
+            time.sleep(.01)
+        return [dict(frame=sample_frames, elapsed_seconds=device["index"] + 1)]
+
+    monkeypatch.setattr(engine, "preflight_pipeline", probe)
+    if outcome == "cancel":
+        with pytest.raises(engine.Cancelled):
+            prepare(plan, threading.Event(), lambda *a: None)
+        return
+    config = prepare(plan, threading.Event(), lambda *a: None)
+    if outcome == "unavailable":
+        assert not config["segments"] and config["devices"][0][0] == "h264_qsv"
+    else:
+        assert [d[0] for d in config["devices"]] == ["h264_nvenc", "h264_qsv"]
+        assert config["speed_estimates"] == [128., 64.]
+    assert all("decode_pipeline" not in d for d in devices)
+
+
+def test_nvenc_prefix_never_mixes_checkpoint_or_unverified_pipelines():
+    from compressor.parallel import _nvenc_prefix
+    info = media(())
+    info.video["codec_name"] = "hevc"
+    plan = build_plan(info, Settings(acceleration="parallel", workers=2))
+    nv = ("hevc_nvenc", "cuda", {"decode_pipeline": "cuda"})
+    intel = ("hevc_qsv", "qsv", {"decode_pipeline": "qsv"})
+    config = dict(devices=[intel, nv], segments=[dict(start=i, seek_frame=i) for i in (0, 60)])
+    assert _nvenc_prefix(plan, config)
+    for change in (dict(checkpoint=object()), dict(repair={"rates": {1: 2}}),
+                   dict(devices=[nv, nv]), dict(devices=[nv, intel, intel]),
+                   dict(devices=[nv, ("hevc_qsv", "qsv", {"decode_pipeline": "cpu"})]),
+                   dict(segments=[dict(start=60, seek_frame=10)])):
+        assert not _nvenc_prefix(plan, {**config, **change})
+    for obj, attr, value in ((plan, "dynamic_hdr", True), (plan, "output_suffix", ".mp4"),
+                             (plan.settings, "resume_segments", True), (plan.settings, "strict", False),
+                             (plan.settings, "mode", "quality")):
+        original = getattr(obj, attr)
+        setattr(obj, attr, value)
+        assert not _nvenc_prefix(plan, config)
+        setattr(obj, attr, original)
+
+
 def test_packet_index_orders_b_frames_and_bounds_timestamp_memory():
     index = PacketIndex(max_timestamps=3)
     for stamp, flags in [(0, 'K_'), (.12, '__'), (.04, '__'), (.08, '__')]:

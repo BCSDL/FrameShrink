@@ -1,31 +1,31 @@
 # macOS 和 Linux 桌面版
 
-从 [GitHub Releases](https://github.com/BCSDL/FrameShrink/releases) 下载与处理器、系统相符的包和同名 `.sha256` 文件。下面以 0.2.16 为例，换版本时请同时替换包名和校验文件名。安装包内有 Python、Qt、FFmpeg、ffprobe，视频处理完全在本地运行。Linux 的驱动、桌面运行库和中文字体由系统提供，Flatpak 还需要共享运行时。可选的局域网服务端请参阅 [wheel 安装说明](DESKTOP.md#使用-wheel)。
+从 [GitHub Releases](https://github.com/BCSDL/FrameShrink/releases) 下载与处理器、系统相符的包和同名 `.sha256` 文件。下面以 0.2.17 为例，换版本时请同时替换包名和校验文件名。安装包内有 Python、Qt、FFmpeg、ffprobe，视频处理完全在本地运行。Linux 的驱动、桌面运行库和中文字体由系统提供，Flatpak 还需要共享运行时。可选的局域网服务端请参阅 [wheel 安装说明](DESKTOP.md#使用-wheel)。
 
 ## 选择安装包
 
 | 环境 | 文件 | 操作 |
 | --- | --- | --- |
-| Mac，Apple 芯片 | `FrameShrink-0.2.16-macOS-arm64.dmg` | 打开映像，将 `FrameShrink.app` 拖到「应用程序」，推出映像后从「应用程序」启动。 |
-| Mac，Intel | `FrameShrink-0.2.16-macOS-x86_64.dmg` | 同上。 |
-| Linux，x86-64，直接运行 | `FrameShrink-0.2.16-Linux-x86_64.AppImage` | 在属性中允许作为程序执行，双击启动。 |
-| Linux，x86-64，软件中心管理 | `FrameShrink-0.2.16-Linux-x86_64.flatpak` | 用支持 Flatpak 的软件中心打开，安装后从应用菜单启动。 |
+| Mac，Apple 芯片 | `FrameShrink-0.2.17-macOS-arm64.dmg` | 打开映像，将 `FrameShrink.app` 拖到「应用程序」，推出映像后从「应用程序」启动。 |
+| Mac，Intel | `FrameShrink-0.2.17-macOS-x86_64.dmg` | 同上。 |
+| Linux，x86-64，直接运行 | `FrameShrink-0.2.17-Linux-x86_64.AppImage` | 在属性中允许作为程序执行，双击启动。 |
+| Linux，x86-64，软件中心管理 | `FrameShrink-0.2.17-Linux-x86_64.flatpak` | 用支持 Flatpak 的软件中心打开，安装后从应用菜单启动。 |
 
-macOS 可用 `shasum -a 256 -c FrameShrink-0.2.16-macOS-arm64.dmg.sha256` 校验。Intel Mac 请换用对应文件名。Mac 包使用本地签名，未使用 Apple Developer ID 签名和公证。下载后可能被系统安全策略拦截。遇到这种情况，保留可用的旧版本，也可使用 [源码安装方式](DESKTOP.md#使用-wheel)。
+macOS 可用 `shasum -a 256 -c FrameShrink-0.2.17-macOS-arm64.dmg.sha256` 校验。Intel Mac 请换用对应文件名。Mac 包使用本地签名，未使用 Apple Developer ID 签名和公证。下载后可能被系统安全策略拦截。遇到这种情况，保留可用的旧版本，也可使用 [源码安装方式](DESKTOP.md#使用-wheel)。
 
 Linux 示例在安装包和校验文件所在的目录执行。AppImage 在缺少可用 FUSE 的环境可加 `--appimage-extract-and-run`，每次启动需要少量解包时间。
 
 ```sh
-sha256sum -c FrameShrink-0.2.16-Linux-x86_64.AppImage.sha256
-chmod +x FrameShrink-0.2.16-Linux-x86_64.AppImage
-./FrameShrink-0.2.16-Linux-x86_64.AppImage
+sha256sum -c FrameShrink-0.2.17-Linux-x86_64.AppImage.sha256
+chmod +x FrameShrink-0.2.17-Linux-x86_64.AppImage
+./FrameShrink-0.2.17-Linux-x86_64.AppImage
 ```
 
 Flatpak 首次安装时，如系统缺少 Freedesktop Platform 25.08，请按提示联网获取运行时。安装和升级均可用 [Flatpak 安装命令](https://docs.flatpak.org/en/latest/flatpak-command-reference.html#flatpak-install)。
 
 ```sh
-sha256sum -c FrameShrink-0.2.16-Linux-x86_64.flatpak.sha256
-flatpak install --user --or-update ./FrameShrink-0.2.16-Linux-x86_64.flatpak
+sha256sum -c FrameShrink-0.2.17-Linux-x86_64.flatpak.sha256
+flatpak install --user --or-update ./FrameShrink-0.2.17-Linux-x86_64.flatpak
 flatpak run org.frameshrink.desktop
 ```
 
@@ -50,5 +50,5 @@ python -B tools/build_unix_offline.py --arch "$(uname -m)"
 
 - `--check-only` 只验收，完成后清理包。Linux 的 `--appimage-only` 可单独构建 AppImage。默认将验证通过的包和校验文件发布到 `dist/installers`，按架构和包型分别保留最近两个通过验证的版本。
 - Mac 会只读挂载映像、核对架构和应用签名。Linux 会解开 AppImage、将 Flatpak 安装到隔离目录。应用目录中的实际程序在没有系统 FFmpeg 的 PATH 下完成无损压缩、组合拆分、0.5 倍保音高变速和旋转镜像。Flatpak 这一步直接运行已安装的程序，沙箱内的驱动和文件访问需要另测。
-- 云端工作流另外运行固定提交的 0.2.15 桌面源码和新版程序，在隔离的 Qt INI 配置下实际导出，验证输入目录、输出目录和监视文件夹预设。Linux 还通过 Xvfb 测试 AppImage 的 X11 启动。该测试不覆盖所有主机偏好存储和跨版本分段恢复。
+- 云端工作流另外运行固定提交的 0.2.16 桌面源码和新版程序，在隔离的 Qt INI 配置下实际导出，验证输入目录、输出目录和监视文件夹预设。Linux 还通过 Xvfb 测试 AppImage 的 X11 启动。该测试不覆盖所有主机偏好存储和跨版本分段恢复。
 - 发布步骤按相同版本号校验附件。仓库中已经存在的同名包及校验文件会重新核对，出现不完整或不匹配就停止，保留现有附件。

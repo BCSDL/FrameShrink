@@ -2,6 +2,7 @@ import copy
 import json
 from pathlib import Path
 import subprocess
+import threading
 
 import pytest
 
@@ -91,6 +92,62 @@ def test_cached_timeline_still_rejects_dynamic_output_packet_metadata(monkeypatc
     plan = build_plan(info, Settings(validation_mode="fast"))
     with pytest.raises(RuntimeError, match="动态 HDR"):
         verify_packets(plan, out, [], {}, None, lambda *args: None)
+
+
+@pytest.mark.parametrize("fault", ["none", "payload", "timing", "limited"])
+def test_large_track_hashes_overlap_but_still_verify_every_packet(monkeypatch, fault):
+    from compressor import engine
+    src = media((70 * 1024**2,), size=200 * 1024**2)
+    src.packet_counts[0] = 2
+    src.packet_index = {"timestamps": [0., .1]}
+    out = copy.deepcopy(src)
+    src.path, out.path = "original.mkv", "output.mkv"
+    plan = build_plan(src, Settings(validation_mode="fast"))
+    barrier = threading.Barrier(2)
+    seen = []
+    def mock_lines(cmd, *args):
+        if "-show_packets" in cmd:
+            yield "stream_index=0|pts_time=0.0"
+            yield "stream_index=0|pts_time=0.1"
+            return
+        if fault != "limited":
+            barrier.wait(timeout=4)
+        else:
+            assert threading.current_thread() is threading.main_thread()
+        dest = out.path in cmd
+        seen.append(dest)
+        yield "#tb 0: 1/1000"
+        for i in range(3):
+            pts = 10 * i + (5 if dest and i == 1 and fault == "timing" else 0)
+            digest = "b" if dest and i == 1 and fault == "payload" else "a"
+            yield f"0, 0, {pts}, 10, 32, " + digest * 64
+    monkeypatch.setattr(engine, "_lines", mock_lines)
+    monkeypatch.setattr(engine, "_tool", lambda name: name)
+    cancel = threading.Event()
+    cancel.percent = 50 if fault == "limited" else 100
+    if fault in ("none", "limited"):
+        assert verify_packets(plan, out, [1], {1: 1}, cancel, lambda *args: None) == 2
+    else:
+        with pytest.raises(RuntimeError, match="数据发生变化|相对时间"):
+            verify_packets(plan, out, [1], {1: 1}, cancel, lambda *args: None)
+    assert sorted(seen) == [False, True]
+
+
+@pytest.mark.parametrize("frames", [[.9, 1., 1.1], [.9, 1.1], [.9, 1., 1.], [1., 1.1], []])
+def test_encoder_join_detects_lost_or_disordered_frames(monkeypatch, frames):
+    from compressor import engine, validation
+    def lines(cmd, *args):
+        for t in [.9, 1.1, 1.]:
+            yield f"packet|pts_time={t}"
+        for t in frames:
+            yield f"frame|pts_time={t}|other=0"
+    monkeypatch.setattr(engine, "_lines", lines)
+    monkeypatch.setattr(engine, "_tool", lambda name: name)
+    if frames == [.9, 1., 1.1]:
+        assert validation.verify_encoder_join(media(()), 1., None, 100)["frames_decoded"] == 3
+    else:
+        with pytest.raises(RuntimeError, match="交界处"):
+            validation.verify_encoder_join(media(()), 1., None, 100)
 
 
 def test_threaded_full_frame_scan_retains_vfr_pts_and_side_data_checks(monkeypatch):

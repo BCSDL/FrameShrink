@@ -159,14 +159,56 @@ def _verify_packets(plan, output_info, copy_indexes, mapping, cancel, progress, 
         raise RuntimeError("校验失败：没有视频数据包，未发布输出。")
     if reuse and copy_indexes:
         progress(.963, '校验原样保留轨道：只计算音轨、字幕和其他保留流的包哈希，不计算主视频哈希。')
-        original_hashes = _copied_hashes(plan.info, copy_indexes, cancel, percent, clocks, False)
-        output_hashes = _copied_hashes(output_info, [mapping[i] for i in copy_indexes], cancel, percent, clocks, True)
+        targets = [mapping[i] for i in copy_indexes]
+        payload = sum(plan.info.packet_sizes.get(i, 0) for i in copy_indexes)
+        if payload >= 64 * 1024**2 and getattr(cancel, "percent", percent) == 100:
+            # The two readers have independent stream IDs and clock files.
+            # Wait for both before verifying or closing the clock spool.
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(max_workers=1, thread_name_prefix="source-hash") as pool:
+                source_task = pool.submit(_copied_hashes, plan.info, copy_indexes, cancel, percent, clocks, False)
+                output_hashes = _copied_hashes(output_info, targets, cancel, percent, clocks, True)
+                original_hashes = source_task.result()
+        else:
+            original_hashes = _copied_hashes(plan.info, copy_indexes, cancel, percent, clocks, False)
+            output_hashes = _copied_hashes(output_info, targets, cancel, percent, clocks, True)
     for index in copy_indexes:
         a, b = original_hashes.get(index), output_hashes.get(mapping[index])
         if (a.hexdigest() if a else None) != (b.hexdigest() if b else None):
             raise RuntimeError(f"校验失败：要求原样保留的流 {index} 数据发生变化，未发布输出。")
     update(True)
     return count
+
+
+def verify_encoder_join(info, join, cancel, percent):
+    """Match decoded frames to packets across the single NVENC -> QSV handoff."""
+    from . import engine as e
+    origin = float(info.video.get("start_time") or 0)
+    boundary = origin + join
+    start, stop = max(origin, boundary - .5), boundary + .5
+    command = [e._tool("ffprobe"), "-v", "error", "-threads", "4", "-err_detect", "explode",
+               "-select_streams", str(info.video["index"]), "-read_intervals", f"{start:.9f}%{stop:.9f}",
+               "-show_packets", "-show_frames", "-show_entries",
+               "packet=pts_time:frame=pts_time:frame_side_data=:packet_side_data=",
+               "-of", "compact=p=1:nk=0", info.path]
+    packets, frames = [], []
+    for line in e._lines(command, cancel, percent):
+        kind, _, value = line.partition("|pts_time=")
+        if kind not in ("packet", "frame"):
+            continue
+        try:
+            stamp = float(value.split("|", 1)[0])
+            if not math.isfinite(stamp):
+                raise ValueError
+        except ValueError:
+            raise RuntimeError("双卡交界处缺少有效的显示时间戳。") from None
+        if start <= stamp < stop:
+            (packets if kind == "packet" else frames).append(stamp)
+    if (not frames or frames[0] >= boundary or frames[-1] < boundary
+            or frames != sorted(packets) or len(set(frames)) != len(frames)):
+        raise RuntimeError("双卡交界处解码帧与视频包不一致，未发布输出。请尝试单卡编码。")
+    return {"start_seconds": start, "duration_seconds": stop - start, "decoder": "cpu",
+            "encoder_join_seconds": join, "frames_decoded": len(frames)}
 
 
 def _cuda_sample_pair(path, device, starts, length, cancel, percent, phase, telemetry):

@@ -295,8 +295,15 @@ def _video_options(plan, encoder, pixel, bitrate, pass_number=0, slot=0, stats="
         if not size_mode and quality == 0:
             opts += [f"-tune:{spec}", "lossless", f"-rc:{spec}", "constqp", f"-qp:{spec}", "0"]
         else:
+            lookahead = 32
+            # With a very short HDR source NVENC can flush before its first
+            # lookahead window fills and write zero-valued mastering/CLL SEI.
+            frames = plan.info.packet_counts.get(plan.info.video["index"], 0)
+            if (encoder == "hevc_nvenc" and plan.output_suffix in (".mp4", ".m4v", ".mov")
+                    and 0 < frames <= lookahead and _hdr_params(plan.info)):
+                lookahead = frames - 1
             opts += [f"-tune:{spec}", "hq", f"-rc:{spec}", "vbr", f"-multipass:{spec}", "fullres",
-                     f"-rc-lookahead:{spec}", "32", f"-spatial-aq:{spec}", "1", f"-temporal-aq:{spec}", "1"]
+                     f"-rc-lookahead:{spec}", str(lookahead), f"-spatial-aq:{spec}", "1", f"-temporal-aq:{spec}", "1"]
             if not size_mode:
                 opts += [f"-cq:{spec}", str(quality), f"-b:{spec}", "0"]
     elif encoder.endswith("_qsv"):
@@ -904,7 +911,10 @@ def _run_job(plan, output_path: str, progress: Callable, cancel=None, device=Non
             if not plan.settings.resume_segments and target and plan.info.duration >= MIN_SECONDS and encoder.endswith("_nvenc") and not (
                     configuration and configuration["segments"]):
                 chosen_device = dict(chosen_device, bounded_vbr=True)
-            preflight_pipeline(plan, encoder, pixel, chosen_device, cancel, progress, work)
+            # Parallel preparation already tested every selected pipeline.
+            # A fallback to continuous encoding can change the VBR settings.
+            if not (configuration and configuration["segments"]):
+                preflight_pipeline(plan, encoder, pixel, chosen_device, cancel, progress, work)
         except RuntimeError as exc:
             if isinstance(exc, Cancelled):
                 raise
@@ -962,6 +972,7 @@ def _run_job(plan, output_path: str, progress: Callable, cancel=None, device=Non
         best = None
         best_size = 0
         best_actions = None
+        best_join = None
         low_bitrate = None
         high_bitrate = None
         attempts = max(1, min(12, plan.settings.max_attempts)) if target else 1
@@ -1067,6 +1078,7 @@ def _run_job(plan, output_path: str, progress: Callable, cancel=None, device=Non
                     if best is not None:
                         best.unlink(missing_ok=True)
                     best, best_size = attempt_path, size
+                    best_join = command.get("encoder_join_seconds") if use_parallel else None
                     best_actions = copy.deepcopy(plan.audio_actions)
                     if isinstance(cancel, TaskControl):
                         cancel.candidate = True
@@ -1141,6 +1153,10 @@ def _run_job(plan, output_path: str, progress: Callable, cancel=None, device=Non
             packets = verify_packets(plan, output_info, copy_indexes, mapping, cancel, progress, telemetry)
             finish_stage("timeline_and_copied_streams")
             windows = verify_samples(plan, output_info, chosen_device, cancel, progress, telemetry)
+            if best_join is not None:
+                from .validation import verify_encoder_join
+                progress(.98, "核对 NVENC 与 QSV 交界处的解码帧和时间戳…")
+                windows.append(verify_encoder_join(output_info, best_join, cancel, plan.settings.resource_percent))
             finish_stage("decode_samples")
             warnings.append("省时校验检查全片数据包时间轴与保留轨道，仅对指定位置解码抽检；未逐帧验证全片解码或无损像素。")
         else:

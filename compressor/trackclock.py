@@ -5,6 +5,7 @@ from fractions import Fraction
 import math
 import struct
 import tempfile
+import threading
 
 
 class TrackClock(ExitStack):
@@ -32,6 +33,7 @@ class TrackClock(ExitStack):
                     self.tol[i] = max(.0021, self.tol.get(i,0), tick)
         self.layout = struct.Struct("<dd")
         self.out_files = {}
+        self._registration = threading.Lock()
 
     def add(self, out, index, stamp, duration):
         if out:
@@ -40,7 +42,8 @@ class TrackClock(ExitStack):
             return
         files = self.out_files if out else self.files
         if index not in files:
-            files[index] = self.enter_context(tempfile.SpooledTemporaryFile(max_size=512*1024))
+            with self._registration:
+                files[index] = self.enter_context(tempfile.SpooledTemporaryFile(max_size=512*1024))
         try:
             t = float(stamp) - self.origins[out]
             d = float(duration) if duration not in (None, "N/A", "") else 0.

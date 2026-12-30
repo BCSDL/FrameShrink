@@ -6,7 +6,11 @@
 
 ## 下载与平台状态
 
-**[下载 0.2.16](https://github.com/BCSDL/FrameShrink/releases/tag/v0.2.16)**　[Windows 安装版](https://github.com/BCSDL/FrameShrink/releases/download/v0.2.16/FrameShrink-0.2.16-Windows-Setup.exe) · [免安装 ZIP](https://github.com/BCSDL/FrameShrink/releases/download/v0.2.16/FrameShrink-0.2.16-Windows-Portable.zip) · [macOS / Linux](docs/unix-offline.md) · [Android 正式签名 APK](https://github.com/BCSDL/FrameShrink/releases/download/v0.2.16/FrameShrink-0.2.16-android-system-signed.apk) · [iPhone / iPad 安装说明](docs/IOS.md)
+**[下载 0.2.17](https://github.com/BCSDL/FrameShrink/releases/tag/v0.2.17)**　[Windows 安装版](https://github.com/BCSDL/FrameShrink/releases/download/v0.2.17/FrameShrink-0.2.17-Windows-Setup.exe) · [免安装 ZIP](https://github.com/BCSDL/FrameShrink/releases/download/v0.2.17/FrameShrink-0.2.17-Windows-Portable.zip) · [macOS / Linux](docs/unix-offline.md)
+
+**[移动版 0.2.16](https://github.com/BCSDL/FrameShrink/releases/tag/v0.2.16)**　[Android 正式签名 APK](https://github.com/BCSDL/FrameShrink/releases/download/v0.2.16/FrameShrink-0.2.16-android-system-signed.apk) · [iPhone / iPad 安装说明](docs/IOS.md) · [鸿蒙未签名 HAP](https://github.com/BCSDL/FrameShrink/releases/download/v0.2.16/FrameShrink-HarmonyOS-unsigned.hap)
+
+桌面版 0.2.17 优化了长视频的双卡分段调度。查看 [HEVC 10 位 HDR 实测记录](docs/bench-20261229/hybrid-long-20261230.json)。
 
 应用内升级需要用户确认。任务运行或暂停期间请保留当前应用。升级前请阅读[升级、断点兼容性及实测范围](docs/upgrade-0.2.16.md)。特别是 Android 旧版自行签名用户，请保留原签名，切勿卸载应用来切换签名。
 
@@ -168,7 +172,9 @@ NVDEC/QSV 支持情况取决于编码、分辨率、色度／位深和驱动；�
 
 单视频并行复用初次分析的数据包时间轴，随后从各段之前已确认的关键帧开始解码，避免每张显卡从整片第一帧重解到自己的分段。关键帧与分段起点之间仍有少量重复解码。分段降低跨段预测效率，短片、慢存储或解码瓶颈下不一定更快。无损模式排除没有可靠无损路径的后端。不兼容设备会被排除；仅一个兼容设备时使用完整视频编码。更改帧率时暂不使用单视频分段。
 
-HEVC 分段为各设备写入独立 VPS/SPS/PPS，并禁用分段 B 帧、关闭 x265 开放 GOP，避免不同编码器的参数集和延迟帧在边界冲突。QSV 分段也禁用 B 帧，避免可变帧率的非单调 DTS。此限制仅用于单视频并行，会影响压缩效率；整段编码保持所选质量预设。
+HEVC 分段为各设备写入独立 VPS/SPS/PPS，并关闭 x265 开放 GOP。对严格按大小压缩的 HEVC MKV，如果两张卡分别走 NVIDIA 和 Intel 的硬解硬编通路，且所有分段都从关键帧开始，NVENC 从片头领取并保留预设的 B 帧设置，QSV 从片尾领取并禁用 B 帧。两卡交界至多一处，省时校验会在交界处额外核对解码帧与视频包的时间戳。动态 HDR、断点续作和其他 HEVC 并行组合继续禁用分段 B 帧，避免不同编码器的延迟帧在边界冲突。整段编码保持所选质量预设。
+
+多设备预检按并行数同时进行，实际分段时复用通过预检的通路。省时校验在已缓存源时间轴、满性能且原样保留的轨道合计至少 64 MiB 时，同时读取原片和成品，逐包核对内容、相对时间和持续时间。对不超过 32 个视频包的 HEVC HDR MP4、M4V 或 MOV，NVENC 前瞻帧数最多为包数减一，防止短片输出空的 HDR 静态参数。
 
 滑块通过暂停／恢复编码进程树控制执行占空比。100% 表示尽量全速、不额外节流；50% 表示近似一半的进程运行时间。它不是任务管理器中精确恒定的 GPU／CPU 利用率，也不控制其他应用。取消和异常退出会恢复由软件暂停的进程，再终止本次任务。
 

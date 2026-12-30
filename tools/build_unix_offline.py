@@ -126,7 +126,7 @@ def freeze(work, media, arch):
 
 
 def verify_upgrade(exe, work, env, previous):
-    """Check the released 0.2.15 desktop profile and watcher with a real export."""
+    """Check the released 0.2.16 desktop profile and watcher with a real export."""
     from PySide6.QtCore import QSettings
 
     suite = work / ("upgrade-" + exe.parent.name)

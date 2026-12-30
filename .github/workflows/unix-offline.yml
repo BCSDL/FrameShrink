@@ -31,10 +31,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: Prior desktop source for isolated upgrade test (0.2.15)
+      - name: Prior desktop source for isolated upgrade test (0.2.16)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 1ce0c5d77cbe67e5765dff3b1304731a6f8937df
+          ref: c7b9c3a22299accfc1584101bf05005ddfa7d67a
           path: previous-app
           persist-credentials: false
           sparse-checkout: compressor
