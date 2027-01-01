@@ -2,13 +2,13 @@
 
 [开发版功能、验证范围与使用说明](docs/development.md) · [可选原生扫描器](docs/native-scan.md)
 
-中文视频压缩、变速、旋转镜像与原码流拆分工具。桌面版在本机使用 FFmpeg，可按严格的大小上限交付视频，或保留原画质。FrameShrink 原创源码采用 [MIT 许可证](LICENSE)，各依赖见 [第三方组件](THIRD_PARTY.md)。
+中文视频压缩、变速、旋转镜像、原码流拆分与同规格合并工具。桌面版在本机使用 FFmpeg，可按严格的大小上限交付视频，或保留原画质。FrameShrink 原创源码采用 [MIT 许可证](LICENSE)，各依赖见 [第三方组件](THIRD_PARTY.md)。
 
 ## 下载与平台状态
 
-**[下载 0.2.17](https://github.com/BCSDL/FrameShrink/releases/tag/v0.2.17)**　[Windows 安装版](https://github.com/BCSDL/FrameShrink/releases/download/v0.2.17/FrameShrink-0.2.17-Windows-Setup.exe) · [免安装 ZIP](https://github.com/BCSDL/FrameShrink/releases/download/v0.2.17/FrameShrink-0.2.17-Windows-Portable.zip) · [macOS / Linux](docs/unix-offline.md)
+**[下载 0.2.18](https://github.com/BCSDL/FrameShrink/releases/tag/v0.2.18)**　[Windows 安装版](https://github.com/BCSDL/FrameShrink/releases/download/v0.2.18/FrameShrink-0.2.18-Windows-Setup.exe) · [免安装 ZIP](https://github.com/BCSDL/FrameShrink/releases/download/v0.2.18/FrameShrink-0.2.18-Windows-Portable.zip) · [macOS / Linux](docs/unix-offline.md)
 
-**[移动版 0.2.16](https://github.com/BCSDL/FrameShrink/releases/tag/v0.2.16)**　[Android 正式签名 APK](https://github.com/BCSDL/FrameShrink/releases/download/v0.2.16/FrameShrink-0.2.16-android-system-signed.apk) · [iPhone / iPad 安装说明](docs/IOS.md) · [鸿蒙未签名 HAP](https://github.com/BCSDL/FrameShrink/releases/download/v0.2.16/FrameShrink-HarmonyOS-unsigned.hap)
+**[移动版 0.2.18](https://github.com/BCSDL/FrameShrink/releases/tag/v0.2.18)**　[Android 正式签名 APK](https://github.com/BCSDL/FrameShrink/releases/download/v0.2.18/FrameShrink-0.2.18-android-system-signed.apk) · [iPhone / iPad 安装说明](docs/IOS.md) · [鸿蒙未签名 HAP](https://github.com/BCSDL/FrameShrink/releases/download/v0.2.18/FrameShrink-HarmonyOS-unsigned.hap)
 
 桌面版 0.2.17 优化了长视频的双卡分段调度。查看 [HEVC 10 位 HDR 实测记录](docs/bench-20261229/hybrid-long-20261230.json)。
 
@@ -78,7 +78,19 @@ Windows 安装后从开始菜单打开帧度。已在本机打包的源码工作
 
 保留时间轴的 `-copyts` 模式可能让 FFmpeg 的 `out_time_us` 为 0；因此优先按帧数与源数据包数量估计编码进度，多帧数据包等情形总帧数可能有偏差。无可用进度时明确显示“估算中”。省时校验不把数据包数量声称为已解码帧数。
 
-## 同规格无损合并（桌面开发版 0.2.18）
+## 同规格无损合并（0.2.18）
+
+按播放顺序选择两段或更多视频。单独合并不重新编码，不自动旋转或转换格式。后续处理才会按用户设置改变画面、速度或码率。源视频的规格必须一致，实际码率、时长和录制时间可以不同。每段都要通过检查，轨道无法保留或无法验证时会停止。
+
+| 平台 | 操作与范围 |
+| --- | --- |
+| Windows、macOS、Linux | 在「合并视频…」调整顺序，可先「对照规格」。勾选「合并后继续处理」应用主窗口的设置。 |
+| 64 位 Android（ARM64、x86_64）、iOS 和 iPadOS | 选择「合并视频」，添加并排序。可单独合并，或继续压缩、变速、压缩并变速、旋转镜像、拆分。组合受后续操作的格式限制。MKV 合并后可压缩或拆分，WebM 可拆分。Android 的 MOV 和 M4V 指定大小需要选择 CPU。 |
+| 手机离线网页、Android 短片编辑器、鸿蒙本地短片编辑器 | 追加视频后选择「仅合并」或目标操作。总计不超过 96 MiB、10 分钟和 12 条轨道，仍受浏览器内存限制。 |
+
+含独立封面、特殊数据轨、Opus 预滚或字幕间隔的视频可能因无法验证原样保留而被拒绝。部分播放器忽略 AAC 时间戳，接缝可能播放少量填充。某些未标记色彩范围的 H.264 视频经 CPU 重编会被编码器补写范围，严格模式会拒绝这类成品。请预留输入副本、临时合并文件和成品所需的空间。组合任务不支持断点续作。局域网遥控和监视文件夹仍按单个输入处理。
+
+### 桌面操作
 
 点击主窗口上方的「合并视频…」，可以沿用队列的文件，或直接向合并窗口拖入两段及以上视频。用「上移」「下移」调整顺序，选择新文件名。列表独立于压缩队列。「对照规格」只检查，不生成视频。「开始合并」也会重新执行全部检查。
 
