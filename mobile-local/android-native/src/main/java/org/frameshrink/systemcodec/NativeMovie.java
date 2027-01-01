@@ -205,7 +205,8 @@ final class NativeMovie {
         for(String key:new String[]{"start_time","duration"}){
             double initial=before.optDouble(key,0),actual=after.optDouble(key,0);
             if(!Double.isFinite(initial)||!Double.isFinite(actual)||Math.abs(initial-actual)>tolerance)
-                throw new IOException("成品轨道的起点或时长不符。");
+                throw new IOException("成品轨道的起点或时长不符。"+before.optString("codec_name")+" "+key+
+                        " "+initial+" → "+actual);
         }
     }
     private static String display(JSONObject item){

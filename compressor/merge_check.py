@@ -61,7 +61,8 @@ class PacketCheck:
             tolerance = span + _TICK if flags & 1 else _TICK
             if (abs(stamp - pts) > tolerance or
                     (abs(duration - span) > _TICK and not (flags and duration <= span + _TICK))):
-                raise RuntimeError(f"成品轨道 #{index} 时间轴变化。预期 {pts:.6f} 秒，实际 {stamp:.6f} 秒。")
+                raise RuntimeError(f"成品轨道 #{index} 时间轴变化。起点 {pts:.6f} → {stamp:.6f} 秒，"
+                                   f"包时长 {span:.6f} → {duration:.6f} 秒。")
 
     def frame(self, index, stamp):
         old = self._exchange(("frame", index), _FRAME, stamp)
@@ -121,6 +122,25 @@ def _frame_spec(element, base, side):
             raise ValueError(f"轨道 #{idx} 在片内改变了附加规格 {kind}。")
 
 
+def _aac_tail_span(record, stream, span):
+    # Some MOV demuxers report the final AAC packet including padding, others
+    # report the already-trimmed duration. Only trim if both the explicit sample
+    # count and the track's own edit endpoint independently agree.
+    item = record.find("./side_data_list/side_data/side_datum[@key='discard_padding']")
+    if item is None:
+        return span
+    samples = finite_number(item.get("value"))
+    rate = finite_number(stream.get("sample_rate"))
+    if not (0 < samples <= 4096 and rate > 0):
+        return span
+    playable = span - samples / rate
+    endpoint = finite_number(stream.get("start_time")) + finite_number(stream.get("duration"), math.nan)
+    pts = finite_number(record.get("pts_time"), math.nan)
+    if playable > 0 and abs(pts + playable - endpoint) <= .5 / rate + .000002:
+        return playable
+    return span
+
+
 def scan(info, progress, cancel, check=None, offset=0., *, output=False):
     if output:
         check.begin_output()
@@ -159,6 +179,8 @@ def scan(info, progress, cancel, check=None, offset=0., *, output=False):
                 span = finite_number(fields.get("duration_time"))
                 if check:
                     aac = stream["codec_name"] == "aac" and info.suffix in {".mov", ".mp4", ".m4v"}
+                    if aac:
+                        span = _aac_tail_span(record, stream, span)
                     preroll = min(.1, max(0., span))
                     check.packet(idx, stamp + offset, span, bytes.fromhex(digest[7:]),
                                  aac and -preroll - _TICK <= stamp < 0 and idx not in counts and "D" in flags,

@@ -105,3 +105,16 @@ def test_dialog_order_chain_and_no_queue_mutation(tmp_path, monkeypatch):
         dialog.close()
         window.close()
         app.processEvents()
+
+
+def test_tail_padding_requires_independent_audio_endpoint():
+    from xml.etree.ElementTree import fromstring
+    from compressor.merge_check import _aac_tail_span
+    packet = fromstring('<packet pts_time="3.243333"><side_data_list><side_data>'
+                        '<side_datum key="discard_padding" value="704"/>'
+                        '</side_data></side_data_list></packet>')
+    stream = {"duration": "3.250000", "sample_rate": "48000", "start_time": "0"}
+    assert _aac_tail_span(packet, stream, .021333) == pytest.approx(.00666633, abs=.000001)
+    assert _aac_tail_span(packet, stream, .006667) == .006667
+    assert _aac_tail_span(packet, dict(stream, duration="3.22"), .021333) == .021333
+    assert _aac_tail_span(fromstring("<packet/>"), stream, .021333) == .021333

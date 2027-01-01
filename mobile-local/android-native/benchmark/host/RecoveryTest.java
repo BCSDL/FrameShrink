@@ -152,7 +152,7 @@ public final class RecoveryTest {
         for(int i=0;i<2;i++){
             File out=new File("retime"+value+"-"+i+".m4a");
             outputs.add(out);
-            AudioTempo.append(command,out,i,i==0?48000:44100,1,rate,pitch);
+            AudioTempo.append(command,out,i,i==0?48000:44100,1,rate,pitch,i==0?4:3.75);
         }
         new Driver().run(command,n->{});
         movie.retime(rate,outputs,()->false);

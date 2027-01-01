@@ -1,5 +1,9 @@
 # Android 真机码率对照
 
+## 0.2.18 合并及组合
+
+在连接一台空闲的 64 位 Android 测试设备后执行 `python -B mobile-local/android-native/benchmark/verify_merge.py`。与 `verify_mkv.py` 使用相同的工具链、随机独立测试包名、私有文件提供商和自动清理流程。三段 H.264/AAC 片段按 1、3、2 顺序合并，覆盖原码流、压缩、倍速、慢放、旋转镜像、压缩并变速和拆分。验证程序不启动系统文件选择器。
+
 实验驱动在手机上操作 FrameShrink 的源片选择、目标大小、规划开关、开始和保存。视频由同一个已安装的系统编码版 APK 导出。驱动和应用必须使用相同签名。实验驱动只用于本地复测。
 
 0.2.6 也可将 `modes` 设为 `rotate,fast,slow,pitch,combined`，依次导出「顺时针 90° 后左右镜像」「2 倍保音高」「0.5 倍保音高」「2 倍变调」和「2 倍加大小压缩」。使用新的会话目录和同一份带音轨的 `source.mp4`。导出的 `out-1.mp4` 至 `out-5.mp4` 可用 ffprobe 比较时间戳、视频包 SHA-256 与帧数，用解码后的 PCM 核对音高。另一次会话可输入带普通内嵌字幕和章节的素材，以 `fast,slow` 验证两种倍速下的时间轴。
@@ -40,6 +44,6 @@ python -B mobile-local/android-native/benchmark/verify_long.py --sample input.mk
 adb shell am instrument -w -e session ab01 -e cap 55 -e modes off,on,cpu,cpu,on,off -e rest 25 org.frameshrink.systemcodec.bench/.ExportBench
 ```
 
-4. `collect.py --help` 给出采集命令。驱动记录电池原始量、温度和单调时钟。采集器保存各轮成品、编码日志及校验结果。对相同帧数和像素格式的恒定帧率 AVC 样片，可以用 `python compare_quality.py source.mp4 out-1.mp4 out-2.mp4` 比较每帧 SSIM。
+4. `collect.py --help` 给出采集命令。驱动记录电池原始量、温度和单调时钟。电脑默认保存编码日志、指标和校验结果，每轮校验后清理下载的临时视频。手机实验目录里的源片和成品仍可用于复核。采集时加 `--keep-media` 可在电脑保留成品。对相同帧数和像素格式的恒定帧率 AVC 样片，可以用 `python compare_quality.py source.mp4 out-1.mp4 out-2.mp4` 比较每帧 SSIM。
 
 USB 给手机供电时，电池电流可能是零。Android 的电池状态模拟适合测试应用如何响应拔线或低电量；能耗实验需要独立的供电测量，或经过验证的放电计量。报告中以空值表示缺少能耗测量。

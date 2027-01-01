@@ -123,6 +123,8 @@ final class NativeEngine {
                 "-c:v",hevc?"libx265":"libx264","-preset","veryfast","-pix_fmt","+"+pix,
                 "-bf","0","-b:v",Integer.toString(bitrate),"-fps_mode","passthrough","-enc_time_base","-1",
                 hevc?"-x265-params":"-x264-params",params));
+        if(!v.has("color_range")||"unknown".equals(v.optString("color_range")))
+            args.addAll(Arrays.asList("-color_range","unknown"));
         if (hevc) args.addAll(Arrays.asList("-profile:v",pix.equals("yuv420p10le")?"main10":"main"));
     }
 

@@ -359,6 +359,40 @@ static int clean_parts(Split *s, int rollback) {
     return failed ? problem(s, "临时分段清理失败") : 0;
 }
 
+#ifdef __ANDROID__
+/* Some Android app sandboxes deny hard links even inside private storage.
+ * The app supplies an empty, private directory. Reserve each name exclusively
+ * and only move non-resumable inputs. Keep resumable checkpoints intact. */
+static int android_publish(Split *s, const char *path, const char *dest, Part *t) {
+    int dst = fs_new(dest);
+    if (dst < 0) return -1;
+    if (!t->ready) {
+        if (!close(dst) && !rename(path, dest)) {
+            t->created = 0;
+            return 0;
+        }
+        unlink(dest);
+        return -1;
+    }
+    int src = open(path, O_RDONLY | O_NOFOLLOW);
+    unsigned char *buf = av_malloc(BUFFER * 2);
+    int ok = src >= 0 && buf != NULL;
+    int64_t offset = 0;
+    while (ok && offset < t->written) {
+        int size = (int)FFMIN(t->written - offset, BUFFER);
+        ok = !tick(s, 99) && read(src, buf, size) == size &&
+             write(dst, buf, size) == size &&
+             pread(dst, buf + BUFFER, size, offset) == size && !memcmp(buf, buf + BUFFER, size);
+        offset += size;
+    }
+    av_free(buf);
+    if (src >= 0) close(src);
+    if (close(dst)) ok = 0;
+    if (!ok) unlink(dest);
+    return ok ? 0 : -1;
+}
+#endif
+
 static int publish(Split *s) {
     for (int i = 0; i < s->count; ++i) {
         Part *t = &s->parts[i];
@@ -366,6 +400,11 @@ static int publish(Split *s) {
         // link is atomic, does not replace any existing destination, and
         // shares blocks with the private checkpoint until the caller clears it.
         int failed = !path || !dest || fs_link(path, dest);
+#ifdef __ANDROID__
+        if (failed && path && dest && (errno == EPERM || errno == EACCES || errno == EXDEV ||
+                                        errno == ENOTSUP || errno == EMLINK))
+            failed = android_publish(s, path, dest, t);
+#endif
         av_free(path);
         av_free(dest);
         if (failed) return problem(s, "无法独占交付分段，请使用同一设备中的新本地目录");

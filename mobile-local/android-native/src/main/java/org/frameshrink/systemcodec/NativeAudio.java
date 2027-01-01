@@ -42,7 +42,7 @@ final class NativeAudio {
         try {
             return NativeEngine.inspect("-v","error","-protocol_whitelist","file","-f",format,"-i",source.getPath(),
                     "-select_streams","a:"+index,"-show_entries",
-                    "stream=codec_name,channels,sample_rate,channel_layout","-of","json")
+                    "stream=codec_name,channels,sample_rate,channel_layout,duration","-of","json")
                     .getJSONArray("streams").getJSONObject(0);
         } catch(JSONException e){ throw new IOException("无法取得音频轨道信息。",e); }
     }
@@ -68,7 +68,8 @@ final class NativeAudio {
             if(!"aac".equals(stream.optString("codec_name")))throw new IOException("此变速路径需要 AAC 音轨。");
             File out=File.createTempFile("retime-",".m4a",source.getParentFile());
             outputs.add(out);Files.delete(out.toPath());
-            AudioTempo.append(args,out,i,stream.optInt("sample_rate"),stream.optInt("channels"),speed,pitch);
+            AudioTempo.append(args,out,i,stream.optInt("sample_rate"),stream.optInt("channels"),speed,pitch,
+                    stream.optDouble("duration",0));
         }
         engine.execute(source.getParentFile(),args.toArray(new String[0]),stop,n->{});
         for(int i=0;i<count;i++)verify(streams.get(i),track(outputs.get(i),"mov",0),"aac");
