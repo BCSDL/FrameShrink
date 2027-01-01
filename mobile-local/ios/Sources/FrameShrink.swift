@@ -59,12 +59,20 @@ final class Exporter: ObservableObject {
     private(set) var attempt = 0
     private(set) var processedFrames = 0
     private var continued = false
+    private var mergingNow = false
+    private var completedFraction = 0.0
+
+    private func updateBackground(_ fraction: Double, pass: Int = 1) {
+        guard continued else { return }
+        let progress = pass == 1 ? completedFraction + fraction * (1 - completedFraction) : fraction
+        ContinuedExport.shared.update(progress * backgroundProgressScale, attempt: pass)
+    }
 
     private func report(_ fraction: Double, _ pass: Int, _ frames: Int) {
         guard busy && !cancelled && pass >= attempt else { return }
         attempt = pass
         processedFrames = frames
-        if continued { ContinuedExport.shared.update(fraction * backgroundProgressScale, attempt: pass) }
+        updateBackground(fraction, pass: pass)
         let mode = backgroundMode == "continued" ? "可锁屏" : "建议保持前台"
         let label = pass > 1 ? "第 \(pass) 次 · " : ""
         status = "\(label)\(Int(fraction * 100))% · 已处理 \(frames) 帧 · \(mode)"
@@ -109,7 +117,63 @@ final class Exporter: ObservableObject {
         }
     }
 
-    func split(_ input: URL, bytes: Int64, micros: Int64, resume: Bool = false, store: DeliveryStore? = nil) async {
+    /// Keep one OS background task and one cancellation path across both phases.
+    private func prepareMerge(_ inputs: [URL], in directory: URL, standalone: Bool) async throws -> URL {
+        guard let first = inputs.first, inputs.count >= 2 else { throw ExportError.message("至少需要两段视频") }
+        let name = String(first.deletingPathExtension().lastPathComponent.prefix(40)) + "_merged"
+        let file = directory.appendingPathComponent(name).appendingPathExtension(first.pathExtension.lowercased())
+        let share = standalone ? 1.0 : 0.25
+        status = "正在核对 \(inputs.count) 段视频的规格"
+        mergingNow = true
+        defer { mergingNow = false; cancelTimeline = nil }
+        let job = Task.detached(priority: .userInitiated) { [weak self] in
+            try NativeMerge.run(inputs, into: file) { [weak self] percent in
+                Task { @MainActor [weak self] in
+                    guard let self, self.mergingNow, self.pending == directory, !self.cancelled else { return }
+                    self.updateBackground(Double(percent) / 100 * share)
+                    let mode = self.backgroundMode == "continued" ? "可锁屏" : "建议保持前台"
+                    self.status = "校验与合并 · \(percent)% · \(mode)"
+                }
+            }
+        }
+        cancelTimeline = { job.cancel() }
+        try await withTaskCancellationHandler(operation: { try await job.value }, onCancel: { job.cancel() })
+        try checkCancellation()
+        if !standalone { completedFraction = share }
+        return file
+    }
+
+    func merge(_ inputs: [URL], store: DeliveryStore? = nil) async {
+        guard !busy, !continued, !IOSUpgrade.shared.paused else { return }
+        busy = true
+        product = nil
+        cancelled = false
+        encoding = nil
+        discard()
+        defer {
+            finishBackground(success: product != nil)
+            busy = false
+        }
+        do {
+            status = "正在准备合并"
+            backgroundMode = await ContinuedExport.shared.begin { [weak self] in self?.cancel() }
+            guard backgroundMode != "busy" else { throw ExportError.message("请等待当前导出结束") }
+            continued = true
+            try checkCancellation()
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+            pending = directory
+            let output = try await prepareMerge(inputs, in: directory, standalone: true)
+            status = "已按顺序无损合并 \(inputs.count) 段 · 请选择保存位置"
+            publish(output, source:output, store:store)
+        } catch {
+            discard()
+            status = cancelled || error is CancellationError ? "合并已停止" : error.localizedDescription
+        }
+    }
+
+    func split(_ original: URL, bytes: Int64, micros: Int64, resume: Bool = false,
+               store: DeliveryStore? = nil, merging: [URL]? = nil) async {
         guard !busy, !continued, !IOSUpgrade.shared.paused else { return }
         busy = true
         cancelled = false
@@ -119,10 +183,11 @@ final class Exporter: ObservableObject {
         defer {
             finishBackground(success: product != nil)
             cancelTimeline = nil
+            completedFraction = 0
             busy = false
         }
-        let scoped = input.startAccessingSecurityScopedResource()
-        defer { if scoped { input.stopAccessingSecurityScopedResource() } }
+        let scoped = merging == nil && original.startAccessingSecurityScopedResource()
+        defer { if scoped { original.stopAccessingSecurityScopedResource() } }
         do {
             status = "正在检查关键帧"
             backgroundMode = await ContinuedExport.shared.begin { [weak self] in self?.cancel() }
@@ -132,14 +197,18 @@ final class Exporter: ObservableObject {
             let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
             pending = directory
+            let input: URL
+            if let merging { input = try await prepareMerge(merging, in: directory, standalone: false) }
+            else { input = original }
+            status = "正在检查关键帧"
             let name = String(input.deletingPathExtension().lastPathComponent.prefix(48)) + "_parts"
             let output = directory.appendingPathComponent(name, isDirectory: true)
-            let checkpoint = resume ? try ResumeStore.directory(input, settings:"split-\(bytes)-\(micros)") : nil
+            let checkpoint = resume && merging == nil ? try ResumeStore.directory(input, settings:"split-\(bytes)-\(micros)") : nil
             let job = Task.detached(priority: .userInitiated) { [weak self] in
                 try NativeSplit.run(input, into: output, bytes: bytes, micros: micros, checkpoint: checkpoint) { [weak self] percent in
                     Task { @MainActor [weak self] in
                         guard let self, self.busy, !self.cancelled, self.pending == directory else { return }
-                        ContinuedExport.shared.update(Double(percent) / 100)
+                        self.updateBackground(Double(percent) / 100)
                         let mode = self.backgroundMode == "continued" ? "可锁屏" : "建议保持前台"
                         self.status = "正在拆分 · \(percent)% · \(mode)"
                     }
@@ -158,9 +227,9 @@ final class Exporter: ObservableObject {
         }
     }
 
-    func process(_ source: URL, cap: Int64, allowConversion: Bool, edit: MovieEdit = .none,
+    func process(_ originalSource: URL, cap: Int64, allowConversion: Bool, edit: MovieEdit = .none,
                  manual: Bool = true, audio: AudioPolicy = .copy, cpu: Bool = false,
-                 mkvAudio: MKVAudioEncoder = .aac, movieAudio: MovieAudioEncoder = .aac, deferBackgroundFinish: Bool = false, resume: Bool = false, store: DeliveryStore? = nil) async {
+                 mkvAudio: MKVAudioEncoder = .aac, movieAudio: MovieAudioEncoder = .aac, deferBackgroundFinish: Bool = false, resume: Bool = false, store: DeliveryStore? = nil, merging: [URL]? = nil) async {
         guard !busy, !continued, !IOSUpgrade.shared.paused else { return }
         busy = true
         product = nil
@@ -176,24 +245,34 @@ final class Exporter: ObservableObject {
                 if !deferBackgroundFinish { finishBackground(success: product != nil) }
             }
             busy = false
+            completedFraction = 0
             session = nil
         }
-        let scoped = source.startAccessingSecurityScopedResource()
-        defer { if scoped { source.stopAccessingSecurityScopedResource() } }
+        let scoped = merging == nil && originalSource.startAccessingSecurityScopedResource()
+        defer { if scoped { originalSource.stopAccessingSecurityScopedResource() } }
         let files = FileManager.default
         do {
+            let dir = files.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+            try files.createDirectory(at: dir, withIntermediateDirectories: false)
+            pending = dir
+            let source: URL
+            if let merging {
+                status = "正在准备合并"
+                backgroundMode = await ContinuedExport.shared.begin { [weak self] in self?.cancel() }
+                guard backgroundMode != "busy" else { throw ExportError.message("请等待当前导出结束") }
+                continued = true
+                try checkCancellation()
+                source = try await prepareMerge(merging, in: dir, standalone: false)
+            } else { source = originalSource }
             let raw = try source.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
             guard raw.isRegularFile == true, (raw.fileSize ?? 0) > 0 else { throw ExportError.message("无法读取原视频") }
-            if manual, cap > 1, Int64(raw.fileSize ?? 0) >= cap {
+            if manual, !continued, cap > 1, Int64(raw.fileSize ?? 0) >= cap {
                 status = "正在请求后台导出"
                 backgroundMode = await ContinuedExport.shared.begin { [weak self] in self?.cancel() }
                 guard backgroundMode != "busy" else { throw ExportError.message("请等待当前导出结束") }
                 continued = true
                 try checkCancellation()
             }
-            let dir = files.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-            try files.createDirectory(at: dir, withIntermediateDirectories: false)
-            pending = dir
             let ext = source.pathExtension.lowercased()
             let sameFormat = dir.appendingPathComponent("FrameShrink").appendingPathExtension(ext)
             var output = sameFormat, input = source, compress = true
@@ -240,7 +319,7 @@ final class Exporter: ObservableObject {
                 } else {
                     let original = input
                     let settings = "video2-\(cap)-\(cpu)-\(audio.rawValue)-\(mkvAudio.rawValue)-\(movieAudio.rawValue)-\(edit)"
-                    let checkpoint = resume && NativeEngine.available ? try ResumeStore.directory(source, settings:settings) : nil
+                    let checkpoint = resume && merging == nil && NativeEngine.available ? try ResumeStore.directory(source, settings:settings) : nil
                     journal = checkpoint
                     let destination = output
                     let progress: VideoCompression.Progress = { [weak self] fraction, pass, frames in
@@ -304,7 +383,7 @@ final class Exporter: ObservableObject {
         let observer = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 self?.onExportProgress?(encoder.progress)
-                if self?.continued == true { ContinuedExport.shared.update(Double(encoder.progress)) }
+                self?.updateBackground(Double(encoder.progress))
                 self?.status = "系统正在本机导出 · \(Int(encoder.progress * 100))%"
                 do { try await Task.sleep(nanoseconds: 500_000_000) } catch { return }
             }
@@ -331,6 +410,11 @@ private struct ExportView: View {
     @EnvironmentObject private var watch: FolderWatch
     @Environment(\.scenePhase) private var scene
     @State private var source: URL?
+    @State private var mergeEnabled = false
+    @State private var continueAfterMerge = false
+    @State private var parts: [URL] = []
+    private var selected: URL? { mergeEnabled ? parts.first : source }
+    private var onlyMerge: Bool { mergeEnabled && !continueAfterMerge }
     @AppStorage("resume.enabled") private var resume = false
     @State private var clearResume = false
     @State private var deleteReceipt: DeliveryStore.Item?
@@ -427,7 +511,7 @@ private struct ExportView: View {
         }.disabled(model.busy || trial.running)
     }
 
-    private func startSplit(_ input: URL) {
+    private func startSplit(_ input: URL, merging: [URL]?) {
         func read(_ text: String, scale: Double) -> Int64? {
             guard let n = Double(text.replacingOccurrences(of: ",", with: ".")),
                   n.isFinite, n >= 0.001, n < 1_000_000_000 else { return nil }
@@ -437,7 +521,7 @@ private struct ExportView: View {
               let time = splitMode == .size ? 0 : read(segmentSeconds, scale: 1_000_000) else {
             model.status = "请输入有效的正数上限"; return
         }
-        Task { await model.split(input, bytes: size, micros: time, resume:resume, store: watch.store) }
+        Task { await model.split(input, bytes: size, micros: time, resume:resume, store: watch.store, merging:merging) }
     }
 
     private var deliveries: some View {
@@ -462,6 +546,7 @@ private struct ExportView: View {
                                 }.accessibilityLabel("分享成品")
                                 if !item.automatic {
                                     Button {
+                                        mergeEnabled = false
                                         source = url
                                         if url.pathExtension.lowercased() == "webm" { operation = .split }
                                         model.status = "已选为下一步的原片，处理完成前请保留副本"
@@ -477,6 +562,170 @@ private struct ExportView: View {
                     }
                 }.disabled(model.busy || trial.running || watch.working)
             }
+        }
+    }
+
+    private var inputSection: some View {
+        Section("原视频") {
+            if NativeEngine.available {
+                Toggle("合并视频", isOn: $mergeEnabled)
+                    .onChange(of: mergeEnabled) { enabled in
+                        editing = nil
+                        if enabled, parts.isEmpty, let source { parts = [source] }
+                        model.status = enabled ? "请添加至少两段同规格视频" : source == nil ? "请选择原视频" : "已选择原片"
+                    }
+            }
+            if mergeEnabled {
+                Text("按列表顺序复制原码流。逐段核对封装、画面、HDR、方向、音轨和编码参数，不一致即停止。部分播放器可能在 AAC 接缝播放少量填充音频。").font(.footnote)
+                ForEach(Array(parts.enumerated()), id: \.offset) { index, url in
+                    HStack {
+                        Text("\(index + 1). \(url.lastPathComponent)").lineLimit(2)
+                        Spacer()
+                        Button { parts.swapAt(index, index - 1) } label: {
+                            Image(systemName:"arrow.up").frame(minWidth:32,minHeight:44)
+                        }.disabled(index == 0).accessibilityLabel("上移")
+                        Button { parts.swapAt(index, index + 1) } label: {
+                            Image(systemName:"arrow.down").frame(minWidth:32,minHeight:44)
+                        }.disabled(index + 1 >= parts.count).accessibilityLabel("下移")
+                        Button(role:.destructive) { parts.remove(at:index) } label: {
+                            Image(systemName:"minus.circle").frame(minWidth:32,minHeight:44)
+                        }.accessibilityLabel("移出列表")
+                    }.buttonStyle(.borderless)
+                }
+                Button("添加视频（可多选）") { editing = nil; picking = true }
+                Toggle("合并后继续处理", isOn: $continueAfterMerge)
+                if continueAfterMerge {
+                    Text("合并通过后对整片执行下方操作。请预留中间文件空间，组合任务不保留断点。").font(.footnote)
+                }
+            } else {
+                Button(source?.lastPathComponent ?? "选择视频文件") { editing = nil; picking = true }
+            }
+        }.disabled(model.busy || trial.running)
+    }
+
+    private func start() {
+        editing = nil
+        guard let source = selected else { return }
+        let merging = mergeEnabled ? parts : nil
+        if let merging {
+            guard merging.count >= 2 else { model.status = "请添加至少两段视频"; return }
+            if onlyMerge {
+                Task { await model.merge(merging, store:watch.store) }
+                return
+            }
+            let ext = source.pathExtension.lowercased()
+            if operation != .split && (ext == "webm" || (ext == "mkv" && operation != .compress)) {
+                model.status = "WebM 合并后支持拆分，MKV 合并后支持压缩或拆分"
+                return
+            }
+        }
+        if operation == .split { startSplit(source, merging:merging); return }
+        var bytes: Int64 = 0
+        if needsCap {
+            guard let value = Double(cap.replacingOccurrences(of: ",", with: ".")),
+                  value.isFinite, value >= 0.001, value <= 1048576 else {
+                model.status = "请输入有效的 MiB 上限"; return
+            }
+            bytes = Int64(value * 1048576)
+        }
+        var edit: MovieEdit = .none
+        if operation == .orient { edit = .orientation(rotation, mirror) }
+        if operation == .speed || operation == .combined {
+            guard let speed = MovieEdit.rate(rate) else { model.status = "请输入正数倍速"; return }
+            edit = .speed(speed, changePitch: pitch, compress: needsCap)
+        }
+        Task { await model.process(source, cap: bytes, allowConversion: allowConversion, edit: edit,
+                                   audio: audio, cpu: cpu, mkvAudio: mkvAudio, movieAudio:movieAudio, resume:resume, store: watch.store, merging:merging) }
+    }
+
+    @ViewBuilder
+    private var settings: some View {
+        Section("处理目标") {
+            Picker("操作", selection: $operation) {
+                ForEach(Operation.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }
+            if operation == .orient {
+                Picker("顺时针旋转", selection: $rotation) {
+                    ForEach([0,90,180,270], id: \.self) { Text(String($0) + "°").tag($0) }
+                }
+                Picker("旋转后镜像", selection: $mirror) {
+                    ForEach(MirrorAxis.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }
+                Text("仅修改 MP4/MOV 的显示方向标记。原始画面、音轨、字幕和章节逐字节保留；播放软件需识别方向标记。").font(.footnote)
+            }
+            if operation == .speed || operation == .combined {
+                numberField(.rate, text: $rate)
+                Text("按源片的播放速度计算。保留全部原始视频帧，AAC 音频跟随变速。").font(.footnote)
+                DisclosureGroup("高级设置") { Toggle("允许音高随倍速变化", isOn: $pitch) }
+            }
+        }.disabled(model.busy || trial.running)
+        if operation == .split { splitFields } else if !mergeEnabled {
+            Section {
+                NavigationLink("监视文件夹 · 自动队列") {
+                    FolderWatchView(model:watch, preset:folderPreset)
+                }
+                Link("打开完整本地短片编辑器", destination: URL(string: "https://bcsdl.github.io/FrameShrink/")!)
+                Text("可在此设备的浏览器中选择短片并进行像素旋转或限制帧率。").font(.footnote)
+            }.disabled(model.busy || trial.running)
+        }
+        if needsCap {
+            Section("最终大小上限（MiB）") {
+                numberField(.cap, text: $cap)
+                Text(operation == .combined ? "先按所选倍速处理音轨，再压缩视频。" : "支持 MKV、MP4、MOV 和 M4V。小于上限时直接复制。").font(.footnote)
+                DisclosureGroup("高级 · 音频与兼容性") {
+                    Picker("音频策略", selection: $audio) {
+                        ForEach(AudioPolicy.allCases) { policy in Text(policy.title).tag(policy) }
+                    }
+                    if audio == .auto || audio == .emergency {
+                        Text("单轨应急会删除其余音轨。自动模式在原音频占可用空间 60% 以上时启用应急，35% 及以下复制，其余按原占比分配。").font(.footnote).foregroundColor(.orange)
+                    }
+                    if audio != .copy {
+                        if cpu && selected?.pathExtension.lowercased() == "mkv" {
+                            Picker("MKV 降码率时使用", selection: $mkvAudio) {
+                                ForEach(MKVAudioEncoder.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                            }
+                            Text("只在策略需要降低码率时转码，不主动混合声道。超出编码器声道限制时请选择原样复制。").font(.footnote)
+                        } else if cpu && NativeEngine.available {
+                            Picker("转换音轨时使用",selection:$movieAudio) {
+                                ForEach(MovieAudioEncoder.allCases, id:\.self) { Text($0.rawValue).tag($0) }
+                            }
+                            if movieAudio.lossless {
+                                Text("仅转换 16 或 24 位整数音频。FLAC 限 MP4，播放器兼容性有限。超预算时停止，不自动降为有损。").font(.footnote)
+                            }
+                        } else {
+                            Text("需要降码率时使用 AAC。MKV 多声道转码可选强制 CPU。").font(.footnote)
+                        }
+                    }
+                    if !cpu && audio == .copy && selected?.pathExtension.lowercased() != "mkv" {
+                        Toggle("使用系统兼容导出", isOn: $allowConversion)
+                        Text("兼容导出由系统选择编解码器，可能改变音频、色彩和其他元数据。").font(.footnote)
+                    }
+                }
+                if operation == .compress { Text("音频 · " + audio.title).font(.footnote) }
+            }.disabled(model.busy || trial.running)
+        }
+        if operation != .orient && operation != .split {
+            Section("编解码") {
+                Toggle("强制 CPU 软解软编", isOn: $cpu)
+                Text(cpu ? CodecSupport.cpuHint : "缺少视频硬解或硬编时会提示，可手动选择 CPU。原样复制的轨道无需编解码。").font(.footnote)
+                DisclosureGroup("本机音视频能力") {
+                    Text(codecSummary.isEmpty ? "正在检测…" : codecSummary).font(.footnote)
+                }
+            }.disabled(model.busy || trial.running)
+        }
+        if !mergeEnabled && NativeEngine.available && (needsCap || operation == .split) {
+            Section("断点续作") {
+                Toggle("保留已完成分段", isOn:$resume)
+                Text("中断后用同一文件和设置重新开始。长片压缩按约 90 秒后的独立关键帧分段，会额外占用空间。仅支持原格式压缩或原码流拆分。").font(.footnote)
+                Button("清除未完成任务的分段", role:.destructive) { clearResume = true }
+                    .confirmationDialog("清除全部续作分段？待保存成品不会删除。", isPresented:$clearResume, titleVisibility:.visible) {
+                        Button("清除分段",role:.destructive) {
+                            guard !model.busy && !watch.working else { return }
+                            do { try ResumeStore.clear(); model.status = "已清除续作分段" }
+                            catch { model.status = error.localizedDescription }
+                        }
+                    }
+            }.disabled(model.busy || trial.running || watch.working)
         }
     }
 
@@ -507,125 +756,15 @@ private struct ExportView: View {
                     }
                 }
                 deliveries
-                Section("原视频") {
-                    Button(source?.lastPathComponent ?? "选择视频文件") {
-                        editing = nil
-                        picking = true
-                    }
-                }.disabled(model.busy || trial.running)
-                Section("处理目标") {
-                    Picker("操作", selection: $operation) {
-                        ForEach(Operation.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                    }
-                    if operation == .orient {
-                        Picker("顺时针旋转", selection: $rotation) {
-                            ForEach([0,90,180,270], id: \.self) { Text(String($0) + "°").tag($0) }
-                        }
-                        Picker("旋转后镜像", selection: $mirror) {
-                            ForEach(MirrorAxis.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                        }
-                        Text("仅修改 MP4/MOV 的显示方向标记。原始画面、音轨、字幕和章节逐字节保留；播放软件需识别方向标记。").font(.footnote)
-                    }
-                    if operation == .speed || operation == .combined {
-                        numberField(.rate, text: $rate)
-                        Text("按源片的播放速度计算。保留全部原始视频帧，AAC 音频跟随变速。").font(.footnote)
-                        DisclosureGroup("高级设置") { Toggle("允许音高随倍速变化", isOn: $pitch) }
-                    }
-                }.disabled(model.busy || trial.running)
-                if operation == .split { splitFields } else {
-                    Section {
-                        NavigationLink("监视文件夹 · 自动队列") {
-                            FolderWatchView(model:watch, preset:folderPreset)
-                        }
-                        Link("打开完整本地短片编辑器", destination: URL(string: "https://bcsdl.github.io/FrameShrink/")!)
-                        Text("可在此设备的浏览器中选择短片并进行像素旋转或限制帧率。").font(.footnote)
-                    }.disabled(model.busy || trial.running)
-                }
-                if needsCap {
-                    Section("最终大小上限（MiB）") {
-                        numberField(.cap, text: $cap)
-                        Text(operation == .combined ? "先按所选倍速处理音轨，再压缩视频。" : "支持 MKV、MP4、MOV 和 M4V。小于上限时直接复制。").font(.footnote)
-                        DisclosureGroup("高级 · 音频与兼容性") {
-                            Picker("音频策略", selection: $audio) {
-                                ForEach(AudioPolicy.allCases) { policy in Text(policy.title).tag(policy) }
-                            }
-                            if audio == .auto || audio == .emergency {
-                                Text("单轨应急会删除其余音轨。自动模式在原音频占可用空间 60% 以上时启用应急，35% 及以下复制，其余按原占比分配。").font(.footnote).foregroundColor(.orange)
-                            }
-                            if audio != .copy {
-                                if cpu && source?.pathExtension.lowercased() == "mkv" {
-                                    Picker("MKV 降码率时使用", selection: $mkvAudio) {
-                                        ForEach(MKVAudioEncoder.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                                    }
-                                    Text("只在策略需要降低码率时转码，不主动混合声道。超出编码器声道限制时请选择原样复制。").font(.footnote)
-                                } else if cpu && NativeEngine.available {
-                                    Picker("转换音轨时使用",selection:$movieAudio) {
-                                        ForEach(MovieAudioEncoder.allCases, id:\.self) { Text($0.rawValue).tag($0) }
-                                    }
-                                    if movieAudio.lossless {
-                                        Text("仅转换 16 或 24 位整数音频。FLAC 限 MP4，播放器兼容性有限。超预算时停止，不自动降为有损。").font(.footnote)
-                                    }
-                                } else {
-                                    Text("需要降码率时使用 AAC。MKV 多声道转码可选强制 CPU。").font(.footnote)
-                                }
-                            }
-                            if !cpu && audio == .copy && source?.pathExtension.lowercased() != "mkv" {
-                                Toggle("使用系统兼容导出", isOn: $allowConversion)
-                                Text("兼容导出由系统选择编解码器，可能改变音频、色彩和其他元数据。").font(.footnote)
-                            }
-                        }
-                        if operation == .compress { Text("音频 · " + audio.title).font(.footnote) }
-                    }.disabled(model.busy || trial.running)
-                }
-                if operation != .orient && operation != .split {
-                    Section("编解码") {
-                        Toggle("强制 CPU 软解软编", isOn: $cpu)
-                        Text(cpu ? CodecSupport.cpuHint : "缺少视频硬解或硬编时会提示，可手动选择 CPU。原样复制的轨道无需编解码。").font(.footnote)
-                        DisclosureGroup("本机音视频能力") {
-                            Text(codecSummary.isEmpty ? "正在检测…" : codecSummary).font(.footnote)
-                        }
-                    }.disabled(model.busy || trial.running)
-                }
-                if NativeEngine.available && (needsCap || operation == .split) {
-                    Section("断点续作") {
-                        Toggle("保留已完成分段", isOn:$resume)
-                        Text("中断后用同一文件和设置重新开始。长片压缩按约 90 秒后的独立关键帧分段，会额外占用空间。仅支持原格式压缩或原码流拆分。").font(.footnote)
-                        Button("清除未完成任务的分段", role:.destructive) { clearResume = true }
-                            .confirmationDialog("清除全部续作分段？待保存成品不会删除。", isPresented:$clearResume, titleVisibility:.visible) {
-                                Button("清除分段",role:.destructive) {
-                                    guard !model.busy && !watch.working else { return }
-                                    do { try ResumeStore.clear(); model.status = "已清除续作分段" }
-                                    catch { model.status = error.localizedDescription }
-                                }
-                            }
-                    }.disabled(model.busy || trial.running || watch.working)
-                }
+                inputSection
+                if !onlyMerge { settings }
                 Section {
                     if model.busy {
                         ProgressView()
                         Button("取消") { model.cancel() }
                     } else {
-                        Button("开始处理") {
-                            editing = nil
-                            guard let source else { return }
-                            if operation == .split { startSplit(source); return }
-                            var bytes: Int64 = 0
-                            if needsCap {
-                                guard let value = Double(cap.replacingOccurrences(of: ",", with: ".")),
-                                      value.isFinite, value >= 0.001, value <= 1048576 else {
-                                    model.status = "请输入有效的 MiB 上限"; return
-                                }
-                                bytes = Int64(value * 1048576)
-                            }
-                            var edit: MovieEdit = .none
-                            if operation == .orient { edit = .orientation(rotation, mirror) }
-                            if operation == .speed || operation == .combined {
-                                guard let speed = MovieEdit.rate(rate) else { model.status = "请输入正数倍速"; return }
-                                edit = .speed(speed, changePitch: pitch, compress: needsCap)
-                            }
-                            Task { await model.process(source, cap: bytes, allowConversion: allowConversion, edit: edit,
-                                                       audio: audio, cpu: cpu, mkvAudio: mkvAudio, movieAudio:movieAudio, resume:resume, store: watch.store) }
-                        }.disabled(source == nil || trial.running || watch.working)
+                        Button(onlyMerge ? "开始合并" : mergeEnabled ? "合并并处理" : "开始处理") { start() }
+                            .disabled(selected == nil || (mergeEnabled && parts.count < 2) || trial.running || watch.working)
                     }
                     Text(model.status)
                 }
@@ -658,6 +797,7 @@ private struct ExportView: View {
         .onOpenURL { url in
             guard url.isFileURL, !upgrade.paused, !model.busy, !trial.running, model.product == nil,
                   ["mov","mp4","m4v","mkv","webm"].contains(url.pathExtension.lowercased()) else { return }
+            mergeEnabled = false
             source = url
             if url.pathExtension.lowercased() == "webm" { operation = .split }
             model.status = "已从其他应用打开，请选择处理目标"
@@ -666,8 +806,21 @@ private struct ExportView: View {
         .onChange(of:trial.running) { if $0 { watch.stopCurrent() } }
         .onChange(of:model.busy) { if $0 { watch.stopCurrent() } }
         .fileImporter(isPresented: $picking, allowedContentTypes: [.movie, .mpeg4Movie, .quickTimeMovie,
-                        UTType(filenameExtension: "mkv") ?? .data, UTType(filenameExtension: "webm") ?? .data]) { result in
-            if case .success(let url) = result { source = url; model.status = "已选择原片" }
+                        UTType(filenameExtension: "mkv") ?? .data, UTType(filenameExtension: "webm") ?? .data],
+                      allowsMultipleSelection: mergeEnabled) { result in
+            switch result {
+            case .success(let urls):
+                guard let first = urls.first, !model.busy, !trial.running else { return }
+                if mergeEnabled {
+                    parts.append(contentsOf: urls)
+                    model.status = "已选择 \(parts.count) 段，可调整顺序"
+                } else {
+                    source = first
+                    if first.pathExtension.lowercased() == "webm" { operation = .split }
+                    model.status = "已选择原片"
+                }
+            case .failure(let error): model.status = error.localizedDescription
+            }
         }
         .alert(item:$deleteReceipt) { item in
             Alert(title:Text("删除待保存副本？"), message:Text(item.name + " 将被移除，原片不受影响。"),
@@ -676,6 +829,7 @@ private struct ExportView: View {
                           let file = try watch.store.resolve(item.id).1
                           try watch.finishManualSave(item.id, discarded:true)
                           if source == file { source = nil }
+                          parts.removeAll { $0 == file }
                       }
                       catch { model.status = error.localizedDescription }
                   }, secondaryButton:.cancel(Text("保留")))
@@ -686,6 +840,7 @@ private struct ExportView: View {
                     do {
                         if let id = product.delivery { try watch.finishManualSave(id) }
                         if source == product.url { source = nil }
+                        parts.removeAll { $0 == product.url }
                         model.discard()
                         model.status = "已保存到所选位置"
                     } catch { model.status = "已导出，待保存副本仍保留 · " + error.localizedDescription }

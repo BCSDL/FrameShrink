@@ -4,6 +4,7 @@
 
 #ifdef FSR_NATIVE_ENGINE
 #include "FSSplit.h"
+#include "FSMerge.h"
 #include "FSNativeAudio.h"
 #include "FSVideoParts.h"
 // Source is local. The output is a fresh, private staging file.

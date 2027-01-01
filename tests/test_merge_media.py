@@ -130,3 +130,58 @@ def test_oriented_phone_tags_and_chain(tmp_path):
     assert float(data["format"]["duration"]) == pytest.approx(1.25, abs=.05)
     assert int(data["streams"][0]["nb_frames"]) == 150
     assert not list(tmp_path.glob(".frameshrink-merge-*"))
+
+
+@pytest.mark.parametrize("mode,options,seconds,frames", [
+    ("speed", dict(speed_factor="0.5"), 6.5, 195),
+    ("speed", dict(speed_factor="2", speed_change_pitch=True), 1.625, 195),
+    ("speed", dict(speed_factor="2", speed_max_fps="30"), 1.625, 49),
+    ("size", dict(target_bytes=89000), 3.25, 195),
+    ("size", dict(speed_factor="2", speed_enabled=True, target_bytes=52000), 1.625, 195),
+    ("quality", dict(speed_factor="0.5", speed_enabled=True), 6.5, 195),
+    ("quality", {}, 3.25, 195),
+    ("orient", dict(orientation_rotation=0, orientation_mirror="horizontal"), 3.25, 195),
+    ("orient", dict(orientation_rotation=90, orientation_mirror="vertical"), 3.25, 195),
+    ("orient", dict(orientation_rotation=90, orientation_method="metadata"), 3.25, 195),
+    ("split_size", dict(target_bytes=82000), 3.25, 195),
+    ("split_time", dict(split_seconds=1.6), 3.25, 195),
+    ("split_both", dict(target_bytes=82000, split_seconds=1.6), 3.25, 195),
+])
+def test_merge_combinations(tmp_path, monkeypatch, mode, options, seconds, frames):
+    from compressor.control import TaskControl
+    from compressor.planner import Settings
+    from compressor.splitter import destination_folder
+    monkeypatch.setenv("FRAMESHRINK_QA_HOME", str(tmp_path / "settings"))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    sources = [movie(tmp_path / f"part{i}.mov", i) for i in (2, 0, 1)]
+    dest = tmp_path / "all.mov"
+    settings = Settings(mode=mode, encoder="cpu", acceleration="cpu", **options)
+    merge_files(sources, dest, quiet, TaskControl(), settings=settings)
+    split = mode.startswith("split_")
+    files = sorted(destination_folder(dest).glob("*.mov")) if split else [dest]
+    if split:
+        assert len(files) >= 2
+    total = count = 0
+    for file in files:
+        data = json.loads(subprocess.check_output(["ffprobe", "-v", "error", "-count_frames",
+                        "-show_format", "-show_streams", "-of", "json", str(file)]))
+        video, audio = data["streams"]
+        assert audio["codec_name"] == "aac" and audio["sample_rate"] == "48000"
+        duration = float(data["format"]["duration"])
+        count += int(video["nb_read_frames"])
+        total += duration
+        if "target_bytes" in options:
+            assert 0 < file.stat().st_size < options["target_bytes"]
+        if "split_seconds" in options:
+            assert duration <= options["split_seconds"] + .002
+        if "speed_max_fps" in options:
+            from fractions import Fraction
+            assert Fraction(video["r_frame_rate"]) <= 30
+        if options.get("orientation_method") == "metadata":
+            assert abs(video["side_data_list"][0]["rotation"]) == 90
+        if options.get("orientation_mirror") == "vertical":
+            assert (video["width"], video["height"]) == (96, 160)
+    assert count == pytest.approx(frames, abs=1 if "speed_max_fps" in options else 0)
+    assert total == pytest.approx(seconds, abs=.1)
+    assert not list(tmp_path.glob(".frameshrink-merge-*"))
