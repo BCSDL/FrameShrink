@@ -21,6 +21,7 @@ final class PendingExport {
     final File media;
     private final File receipt;
     final String name, sourceUri, watchKey, ext;
+    final java.util.Set<String> sourceUris = new java.util.HashSet<>();
     final int count;
     final long bytes;
     private final byte[] expected;
@@ -38,6 +39,10 @@ final class PendingExport {
             bytes=in.readLong();
             expected=new byte[32];
             in.readFully(expected);
+            sourceUris.add(sourceUri);
+            // 0.2.16 receipts end after the digest. Append additional protected
+            // inputs so old installations can still read a new delivery.
+            while(in.available()>0)sourceUris.add(in.readUTF());
         }
         if(!ext.matches("mp4|mkv|mov|m4v|webm") || !watchKey.matches("([a-f0-9]{64})?") ||
                 count<0 || count>10000 || bytes<=0)throw new IOException("待保存记录不完整。");
@@ -58,6 +63,11 @@ final class PendingExport {
     }
     static PendingExport stage(File dir,File ready,String name,String uri,String watchKey,
                                String ext,int count,BooleanSupplier stopped) throws IOException {
+        return stage(dir,ready,name,uri,watchKey,ext,count,stopped,java.util.Collections.emptySet());
+    }
+    static PendingExport stage(File dir,File ready,String name,String uri,String watchKey,
+                               String ext,int count,BooleanSupplier stopped,
+                               java.util.Set<String> inputs) throws IOException {
         if(!dir.isDirectory()&&!dir.mkdirs())throw new IOException("无法暂存成品。");
         String key=UUID.randomUUID().toString();
         File record=new File(dir,key+".ready");
@@ -69,6 +79,7 @@ final class PendingExport {
                 DataOutputStream out=new DataOutputStream(new BufferedOutputStream(file))){
                 out.writeInt(0x46535231);out.writeUTF(ext);out.writeUTF(name);out.writeUTF(uri);
                 out.writeUTF(watchKey);out.writeInt(count);out.writeLong(bytes);out.write(digest.digest());
+                for(String input:inputs)if(!input.equals(uri))out.writeUTF(input);
                 out.flush();file.getFD().sync();
             }
             PendingExport entry=new PendingExport(dir,key);

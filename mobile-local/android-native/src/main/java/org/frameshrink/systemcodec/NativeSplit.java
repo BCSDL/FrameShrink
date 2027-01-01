@@ -42,6 +42,20 @@ final class NativeSplit {
     }
 
     private native int process(String input, String folder, String resume, long bytes, long micros) throws IOException;
+    private native int mergePaths(String[] inputs, String output) throws IOException;
+
+    static void merge(String[] inputs, File output, BooleanSupplier stopped, IntConsumer progress)
+            throws IOException {
+        if (!android.os.Process.is64Bit() || inputs.length < 2 || output.exists())
+            throw new IOException("请在 64 位应用中选择多段视频，并使用新的输出路径。");
+        try {
+            System.loadLibrary("frameshrink_split");
+            int result=new NativeSplit(stopped,progress).mergePaths(inputs,output.getAbsolutePath());
+            if(result!=0 || !output.isFile() || output.length()<=0)throw new IOException("合并结果未通过校验。");
+        } catch (LinkageError e) {
+            throw new IOException("无法加载原生 FFmpeg 合并引擎。",e);
+        }
+    }
 
     static File[] split(File input, File folder, File checkpoint, long bytes, long micros, BooleanSupplier stopped,
                         IntConsumer progress) throws IOException {

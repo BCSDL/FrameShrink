@@ -67,41 +67,95 @@ function busy(value) {
 el("cancel").onclick = () => {
   current?.terminate(); current = null; busy(false); status("已取消");
 };
-function reset() { clearResult(); status(el("source").files[0]?.name || "请选择视频"); }
+let clips = [];
+function reset() {
+  clearResult();
+  status(clips.length > 1 ? "已选择 " + clips.length + " 段视频 · " +
+    (clips.reduce((n, f) => n + f.size, 0) / 1048576).toFixed(2) + " MiB" : clips[0]?.name || "请选择视频");
+}
 function showOptions() {
   const mode=el("mode").value;
+  el("operation").textContent = clips.length > 1 ? "先合并，再执行所选操作" : "处理方式";
+  el("mergeNote").hidden = mode !== "merge" && clips.length < 2;
   for (const [id, visible] of Object.entries({sizeOpts:["size","combined"].includes(mode),codecOpts:mode==="size",speedOpts:["speed","combined"].includes(mode),
        orientOpts:mode==="orient",splitOpts:mode==="split",qualityNote:mode==="quality"})) el(id).hidden=!visible;
   busy(false);
 }
 el("form").addEventListener("input", reset);
 el("mode").onchange = () => { el("convertToH264").checked = false; showOptions(); reset(); };
-el("source").onchange = () => { el("convertToH264").checked = false; reset(); };
+function renderClips() {
+  el("selection").hidden = !clips.length;
+  el("queue").replaceChildren();
+  el("convertToH264").checked = false;
+  clips.forEach((file, index) => {
+    const item = document.createElement("li");
+    const name = document.createElement("span");
+    name.textContent = file.name;
+    item.append(name);
+    for (const [label, step] of [["上移", -1], ["下移", 1], ["移除", 0]]) {
+      const to = index + step;
+      if (to < 0 || to >= clips.length) continue;
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = label;
+      button.setAttribute("aria-label", label + "第 " + (index + 1) + " 段");
+      button.onclick = () => {
+        clips.splice(index, 1);
+        if (step) clips.splice(to, 0, file);
+        renderClips();
+      };
+      item.append(button);
+    }
+    el("queue").append(item);
+  });
+  showOptions(); reset();
+}
+for (const id of ["source", "append"]) el(id).onchange = () => {
+  const files = Array.from(el(id).files);
+  el(id).value = "";
+  if (!files.length) return;
+  clips = id === "source" ? files : clips.concat(files);
+  if (clips.length > 1) el("mode").value = "merge";
+  renderClips();
+};
 showOptions();
 el("form").onsubmit = async event => {
   event.preventDefault();
   if (current) return;
-  const file = el("source").files[0];
-  if (!file) return;
+  let file = clips[0];
+  if (!file) return status("请选择视频");
+  if (el("mode").value === "merge" && clips.length < 2) return status("仅合并需要至少两段视频，请追加视频。");
   clearResult(); busy(true); status("加载本地处理引擎");
-  const ff = new FFmpeg();
+  let ff = new FFmpeg();
   current = ff;
   try {
     const limit = Number(el("cap").value), mode=el("mode").value;
     const settings={mode,limitMiB:limit,convertToH264:mode==="size" && el("convertToH264").checked,
                     speed:el("speed").value,fps:el("fps").value.trim(),pitch:el("pitch").checked,
                     angle:Number(el("angle").value),mirror:el("mirror").value,method:el("method").value};
+    const report = message => { if (current===ff) status(message); };
+    const coreURL = new URL("./vendor/ffmpeg-core.js", location.href).href;
+    if (clips.length > 1) {
+      const {mergeClips} = await import("./merge.js");
+      if (current !== ff) return;
+      await ff.load({coreURL});
+      file = await mergeClips(ff, clips, report);
+      if (current !== ff) return;
+      // Reclaim the entire merge filesystem. The wasm ffprobe retains
+      // -show_frames and other flags, so the next edit needs a fresh worker.
+      ff.terminate();
+      current = ff = new FFmpeg();
+    }
     const needsEngine = mode==="size" ? file.size >= Math.floor(limit * 1024 ** 2) : !(mode==="orient" && settings.method==="metadata");
-    if (needsEngine) {
-      const coreURL = new URL("./vendor/ffmpeg-core.js", location.href).href;
+    if (needsEngine && mode !== "merge") {
       await ff.load({coreURL});
       ff.on("progress", ({progress}) => {
         if (current === ff && Number.isFinite(progress) && progress >= 0) el("progress").value = Math.min(1, progress);
       });
     }
     let result;
-    const report = message => { if (current===ff) status(message); };
-    if (mode==="split") {
+    if (mode==="merge") result = {blob: file, name: file.name};
+    else if (mode==="split") {
       const {splitClip}=await import("./split.js");
       const maxBytes=el("partMiB").value ? Math.floor(Number(el("partMiB").value)*1048576) : null;
       const maxSeconds=el("partSec").value ? Number(el("partSec").value) : null;
@@ -113,7 +167,8 @@ el("form").onsubmit = async event => {
     savedName = result.name || (result.original ? file.name : file.name.replace(/(\.[^.]+)$/, "_"+suffix[mode]+"$1"));
     url = URL.createObjectURL(saved);
     const save = el("save"); save.href = url; save.download = savedName; save.hidden = false;
-    status((result.original ? "已保留原文件" : result.converted ? "已转为 H.264 并通过校验" : "已通过校验") +
+    status((clips.length > 1 ? clips.length + " 段已合并 · " : "") +
+           (result.original ? "已保留原码流" : result.converted ? "已转为 H.264 并通过校验" : "已通过校验") +
            " · " + saved.size.toLocaleString() + " 字节");
   } catch (error) {
     if (current === ff) status("未生成成品 · " + (error.message || error));

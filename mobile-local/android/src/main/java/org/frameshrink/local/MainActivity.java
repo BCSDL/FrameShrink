@@ -2,6 +2,7 @@ package org.frameshrink.local;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.ClipData;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
@@ -29,6 +30,7 @@ import java.io.BufferedReader;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
@@ -44,6 +46,7 @@ public final class MainActivity extends Activity {
     private FrameLayout root;
     private EditorEngine engine;
     private ValueCallback<Uri[]> inputCallback;
+    private final HashSet<Uri> inputUris = new HashSet<>();
     private boolean choosingOutput;
     private long length;
     private AlertDialog saving;
@@ -100,6 +103,7 @@ public final class MainActivity extends Activity {
                 if (inputCallback != null) inputCallback.onReceiveValue(null);
                 inputCallback = callback;
                 Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                        .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, params.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE)
                         .setType("*/*").putExtra(Intent.EXTRA_MIME_TYPES,
                                 new String[]{"video/*", "application/octet-stream", "application/x-matroska"});
                 try { startActivityForResult(pick, OPEN_VIDEO); }
@@ -244,10 +248,22 @@ public final class MainActivity extends Activity {
         Uri uri = result == RESULT_OK && data != null ? data.getData() : null;
         if (uri != null && !"content".equals(uri.getScheme())) uri = null;
         if (request == OPEN_VIDEO && inputCallback != null) {
-            inputCallback.onReceiveValue(uri == null ? null : new Uri[]{uri});
+            ClipData picked = result == RESULT_OK && data != null ? data.getClipData() : null;
+            Uri[] files = uri == null ? null : new Uri[]{uri};
+            if (picked != null && picked.getItemCount() > 0) {
+                files = new Uri[picked.getItemCount()];
+                for (int i = 0; i < files.length; i++) {
+                    Uri item = picked.getItemAt(i).getUri();
+                    if (item == null || !"content".equals(item.getScheme())) { files = null; break; }
+                    files[i] = item;
+                }
+            }
+            if (files != null) Collections.addAll(inputUris, files);
+            inputCallback.onReceiveValue(files);
             inputCallback = null;
         } else if (request == CREATE_RESULT && choosingOutput) {
             if (uri == null) { finishSaving("已取消保存，可再次选择位置。"); return; }
+            if (inputUris.contains(uri)) { finishSaving("请为成品选择新文件。"); return; }
             final Uri selected = uri;
             saving = new AlertDialog.Builder(this).setMessage("正在保存成品…").setCancelable(false).show();
             writer.execute(() -> {

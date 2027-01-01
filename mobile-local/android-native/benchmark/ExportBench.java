@@ -71,12 +71,15 @@ public final class ExportBench extends Instrumentation {
         return null;
     }
     private void activityResult(int code,String file){
+        activityResultIntent(code,new Intent().setData(uri(file)));
+    }
+    private void activityResultIntent(int code,Intent data){
         // Same public Instrumentation API used by framework UI tests. Production handlers
         // accept the benchmark provider exactly as they accept a user-selected SAF URI.
         try {
             java.lang.reflect.Method result=app.getClass().getDeclaredMethod("onActivityResult",int.class,int.class,Intent.class);
             result.setAccessible(true);
-            result.invoke(app, code,Activity.RESULT_OK,new Intent().setData(uri(file)));
+            result.invoke(app, code,Activity.RESULT_OK,data);
         } catch(ReflectiveOperationException e){throw new IllegalStateException(e);}
     }
     private void selectActivity(boolean cpu) {
@@ -111,6 +114,61 @@ public final class ExportBench extends Instrumentation {
     private <T extends View> T described(Class<T> cls,String desc){
         for(View v:flatten(app.getWindow().getDecorView()))if(cls.isInstance(v)&&desc.contentEquals(v.getContentDescription()==null?"":v.getContentDescription()))return cls.cast(v);
         throw new IllegalStateException("Missing "+desc);
+    }
+    private void mergeTrial(String mode) throws Exception {
+        if(!APP.matches("org[.]frameshrink[.]systemcodec[.]test[0-9a-f]{16}"))
+            throw new IOException("Isolated merge test package required");
+        selectActivity(false);
+        int op=Integer.parseInt(mode);
+        runOnMainSync(()->{
+            android.content.ClipData clips=android.content.ClipData.newRawUri("test",uri("source-1.mp4"));
+            clips.addItem(new android.content.ClipData.Item(uri("source-2.mp4")));
+            clips.addItem(new android.content.ClipData.Item(uri("source-3.mp4")));
+            Intent result=new Intent();
+            result.setClipData(clips);
+            activityResultIntent(5,result);
+            if(!described(Button.class,"上移第3段").performClick())throw new IllegalStateException("Reorder failed");
+            find(CheckBox.class,"合并后继续处理").setChecked(op>=0);
+            Spinner operation=described(Spinner.class,"处理方式");
+            operation.setSelection(Math.max(op,0));
+            described(Spinner.class,"顺时针旋转").setSelection(1);
+            described(Spinner.class,"旋转后的镜像").setSelection(1);
+            described(Spinner.class,"拆分方式").setSelection(1);
+            described(EditText.class,"每段时长（秒）").setText("2.1");
+            described(EditText.class,"播放倍数").setText(args.getString("speed","2"));
+        });
+        waitForIdleSync();
+        runOnMainSync(()->{
+            Spinner operation=described(Spinner.class,"处理方式");
+            operation.getOnItemSelectedListener().onItemSelected(operation,operation.getSelectedView(),
+                    operation.getSelectedItemPosition(),operation.getSelectedItemId());
+            Button start=find(Button.class,op<0?"开始合并":"合并并继续处理");
+            if(start==null||!start.isEnabled()||!start.performClick())throw new IllegalStateException("Merge unavailable");
+        });
+        long deadline=now()+90000;
+        String outcome;
+        while(!(outcome=detail()).contains("校验通过")){
+            if(outcome.contains("失败")||now()>deadline||outcome.contains("无法启动"))throw new IOException("Merge: "+outcome);
+            Thread.sleep(150);
+        }
+        if(op==4){
+            File pending=new File(getTargetContext().getNoBackupFilesDir(),"deliveries");
+            File[] dirs=pending.listFiles(f->f.isDirectory()&&f.getName().endsWith(".parts"));
+            if(dirs==null||dirs.length!=1)throw new IOException("Missing split result");
+            File[] parts=dirs[0].listFiles();
+            if(parts==null||parts.length<2)throw new IOException("Expected two or more parts");
+            File dir=new File(getTargetContext().getExternalFilesDir(null),session);
+            for(File part:parts)java.nio.file.Files.copy(part.toPath(),new File(dir,part.getName()).toPath());
+        }else{
+            runOnMainSync(()->activityResult(2,"source-2.mp4"));
+            if(!detail().contains("不能共用目标"))throw new IOException("Input protection failed");
+            runOnMainSync(()->activityResult(2,"out-1.mp4"));
+            while(!detail().contains("已保存")){
+                if(detail().contains("失败")||now()>deadline)throw new IOException("Save: "+detail());
+                Thread.sleep(150);
+            }
+        }
+        event("merge",battery().put("mode",mode).put("result",outcome));
     }
     private void splitTrial() throws Exception {
         selectActivity(false);
@@ -365,6 +423,7 @@ public final class ExportBench extends Instrumentation {
                 modes=new String[]{"probe"};
             }
             if(args.containsKey("checkpoint"))resumeTrial(args.getString("checkpoint"));
+            if(args.containsKey("merge"))mergeTrial(args.getString("merge"));
             if("1".equals(args.getString("split"))) splitTrial();
             if(!modes[0].equals("probe")) {
                 boolean wait="1".equals(args.getString("unplug"));

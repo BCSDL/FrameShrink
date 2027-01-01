@@ -23,6 +23,7 @@ public final class RecoveryTest {
         check(!original.exists());
         PendingExport record=PendingExport.list(dir).get(0);
         check(record.watchKey.equals(key)&&record.bytes==3&&record.sourceUri.equals("content://input"));
+        check(record.sourceUris.equals(Collections.singleton("content://input")));
         record.check();
         Files.write(record.media.toPath(),new byte[]{1,3,8});
         reject(record::check);
@@ -31,8 +32,10 @@ public final class RecoveryTest {
         File parts=new File("parts");
         check(parts.mkdir());
         for(int i=1;i<=2;i++)Files.write(new File(parts,"part-0000"+i+".mkv").toPath(),payload);
-        PendingExport.stage(dir,parts,"camera.mkv","content://input","","mkv",2,()->false);
+        Set<String> originals=new HashSet<>(Arrays.asList("content://input","content://second","content://third"));
+        PendingExport.stage(dir,parts,"camera.mkv","content://input","","mkv",2,()->false,originals);
         record=PendingExport.list(dir).get(0);
+        check(record.sourceUris.equals(originals));
         record.check();
         check(record.count==2 && record.bytes==6);
         Files.delete(new File(record.media,"part-00002.mkv").toPath());

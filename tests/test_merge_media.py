@@ -102,7 +102,11 @@ def test_chapters_and_subtitles(tmp_path):
     merge_files(sources, out, quiet, threading.Event())
     info = json.loads(subprocess.check_output(["ffprobe", "-v", "error", "-show_chapters", "-of", "json", str(out)]))
     assert [c["tags"]["title"] for c in info["chapters"]] == ["chapter 0", "chapter 1"]
-    assert float(info["chapters"][1]["start_time"]) == pytest.approx(1.)
+    # The fixture is remuxed after subtitle insertion. Some Matroska muxers
+    # then report 999 ticks, not 1000. The chapter must start at the actual cut.
+    cut = subprocess.check_output(["ffprobe", "-v", "error", "-show_entries", "format=duration",
+                                   "-of", "default=nw=1:nk=1", str(sources[0])])
+    assert float(info["chapters"][1]["start_time"]) == pytest.approx(float(cut), abs=1e-6)
     assert packets(out)[1] == sum((packets(s)[1] for s in sources), [])
 
 

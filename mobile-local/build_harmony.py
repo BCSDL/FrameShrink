@@ -23,6 +23,8 @@ def hap_version(path):
                     "resources/rawfile/editor/vendor/ffmpeg-core.wasm"}
         if tuple(map(int, version.split("."))) >= (0, 2, 11):
             required.update({"libs/arm64-v8a/libfscodecs.so", "libs/x86_64/libfscodecs.so"})
+        if tuple(map(int, version.split("."))) >= (0, 2, 18):
+            required.add("resources/rawfile/editor/merge.js")
         if tuple(map(int, version.split("."))) >= (0, 2, 16):
             required.add("resources/rawfile/LICENSE.txt")
             if (not app.get("versionCode", 0) >= 216 or metadata["module"].get("requestPermissions")

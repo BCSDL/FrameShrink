@@ -225,7 +225,7 @@ struct Index {
     Scroll() {
       Column({space:16}) {
         Text('帧度 · 本机导出 ' + this.installed).fontSize(28).fontWeight(FontWeight.Bold)
-        Button('打开本地编辑器 · 变速、旋转与拆分').enabled(!this.busy && !this.opening && !this.choosing).onClick(() => {
+        Button('本地编辑器 · 合并、变速、旋转与拆分').enabled(!this.busy && !this.opening && !this.choosing).onClick(() => {
           this.getUIContext().getRouter().pushUrl({url: 'pages/Editor'});
         })
         Row({space:8}) {

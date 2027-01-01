@@ -95,7 +95,7 @@ function audioFilters(s, ps, origin, speed, changePitch) {
   );
   return filters.join(",");
 }
-function chapterMeta(chapters, origin, speed) {
+export function chapterMeta(chapters, origin, speed) {
   const lines = [";FFMETADATA1"];
   for (const ch of chapters) {
     const first = Math.round(((Number(ch.start_time) - origin) * 1e6) / speed),
@@ -106,7 +106,7 @@ function chapterMeta(chapters, origin, speed) {
   }
   return utf8.encode(lines.join("\n") + "\n");
 }
-function chaptersMatch(before, after, origin, speed) {
+export function chaptersMatch(before, after, origin, speed) {
   ensure(before.length === after.length, "章节数量改变。");
   before.forEach((ch, i) => {
     const out = after[i];

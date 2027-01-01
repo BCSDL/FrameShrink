@@ -39,7 +39,7 @@ struct Editor {
   private bridge: ExportBridge = new ExportBridge((name, type, size) => { this.save(name, size); },
     (offset, text) => { this.accept(offset, text); });
   private destination?: fs.File;
-  private sourceUri: string = '';
+  private sourceUris: Set<string> = new Set<string>();
   private choosing: boolean = false;
   private active: boolean = true;
   private writtenBytes: number = 0;
@@ -84,8 +84,8 @@ struct Editor {
   private async select(fileList: FileSelectorResult): Promise<void> {
     try {
       const docs = new picker.DocumentViewPicker(this.context());
-      const uris = await docs.select({maxSelectNumber: 1});
-      this.sourceUri = uris.length ? uris[0] : '';
+      const uris = await docs.select({maxSelectNumber: 100});
+      for (const uri of uris) { this.sourceUris.add(uri); }
       fileList.handleFileList(uris);
     } catch { fileList.handleFileList([]); }
   }
@@ -99,7 +99,7 @@ struct Editor {
       const docs = new picker.DocumentViewPicker(this.context());
       const uris = await docs.save({newFileNames: [name.replace(/[\\/:*?"<>|]/g, '_')]});
       if (!this.active || !uris.length) { this.message = '已取消保存'; return; }
-      if (uris[0] === this.sourceUri) throw new Error('请为成品选择新文件');
+      if (this.sourceUris.has(uris[0])) throw new Error('请为成品选择新文件');
       const output = fs.openSync(uris[0], fs.OpenMode.READ_WRITE);
       if (fs.statSync(output.fd).size !== 0) {
         fs.closeSync(output); throw new Error('请选择新建的空文件');

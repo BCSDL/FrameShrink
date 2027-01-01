@@ -85,6 +85,7 @@ def verify(browser, http, source, target, fixtures):
     verify_edits(page, target, fixtures)
     verify_cpu_codecs(page, target, fixtures[-1])
     verify_split(page, target)
+    verify_merge(page, target)
     context.close()
     return message
 
@@ -322,6 +323,106 @@ def verify_split(page, target):
         assert hashes==[row["data_hash"] for row in source_packets]
 
 
+def verify_merge(page, target):
+    """Exercise the offline worker and all post-merge modes, including a new worker after validation."""
+    def run(mode, dest=None, reject=False):
+        page.select_option("#mode", mode)
+        if mode in {"size", "combined"}:
+            page.fill("#cap", "0.12")
+        if mode in {"speed", "combined"}:
+            page.fill("#speed", "2")
+            page.fill("#fps", "")
+            page.locator("#pitch").set_checked(False)
+        if mode == "orient":
+            page.select_option("#angle", "90")
+            page.select_option("#mirror", "horizontal")
+            page.select_option("#method", "metadata")
+        if mode == "split":
+            page.fill("#partMiB", "")
+            page.fill("#partSec", "1.6")
+        page.click("#start")
+        page.wait_for_function("!document.querySelector('#start').disabled", timeout=180000)
+        status = page.locator("#status").inner_text()
+        if reject:
+            assert page.locator("#save").is_hidden() and "未生成成品" in status, status
+            return
+        assert page.locator("#save").is_visible(), (mode, status)
+        with page.expect_download() as dl:
+            page.click("#save")
+        dl.value.save_as(dest or target)
+
+    def payloads(path):
+        return [p["data_hash"] for p in video_packets(path)]
+
+    first, second, third = [target.with_name(f"merge-{n}.mp4") for n in range(3)]
+    for index, file in enumerate((first, second, third)):
+        seconds = 1 + index / 2
+        ff("-y", "-f", "lavfi", "-i", f"testsrc2=s=160x96:r=30:d={seconds}",
+           "-f", "lavfi", "-i", f"sine=f={400 + 100*index}:r=48000:d={seconds}",
+           "-c:v", "libx264", "-preset", "ultrafast", "-crf", "12", "-g", "15",
+           "-keyint_min", "15", "-sc_threshold", "0", "-bf", "0", "-c:a", "aac", "-b:a", "96k", file)
+    page.set_input_files("#source", [first, second])
+    page.set_input_files("#append", third)
+    page.locator("#queue li").last.get_by_text("上移", exact=True).click()
+    assert page.locator("#queue li").count() == 3
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    order = [first, third, second]
+    hashes = [value for file in order for value in payloads(file)]
+    run("merge")
+    assert payloads(target) == hashes
+    assert target.stat().st_size > int(.12 * 1048576)
+    pixel = ("-map", "0:v", "-fps_mode", "passthrough", "-threads", "1", "-f", "hash", "-hash", "sha256", "-")
+    expected = ff("-i", target, *pixel)
+    for mode in ("speed", "combined", "size", "quality", "orient"):
+        run(mode)
+        out = media(target, "-show_streams", "-show_format")
+        assert abs(float(out["format"]["duration"]) - (2.25 if mode in {"speed", "combined"} else 4.5)) < .05
+        if mode in {"size", "combined"}:
+            assert target.stat().st_size < int(.12 * 1048576)
+        if mode in {"orient", "speed"}:
+            assert payloads(target) == hashes
+        if mode == "quality":
+            assert expected == ff("-i", target, *pixel)
+    archive = target.with_suffix(".zip")
+    run("split", archive)
+    with zipfile.ZipFile(archive) as parts:
+        actual = []
+        assert len(parts.namelist()) >= 3
+        for part in parts.namelist():
+            target.write_bytes(parts.read(part))
+            actual.extend(payloads(target))
+        assert actual == hashes
+    page.set_input_files("#source", [first, second, target.with_name("hdr.mp4")])
+    run("merge", reject=True)
+    # Only track six differs. A comparator that checks only the first soundtrack would accept it.
+    multi = target.with_name("libx265-audio.mkv")
+    changed = target.with_name("track6.mkv")
+    ff("-y", "-i", multi, "-map", "0", "-c", "copy", "-c:a:5", "pcm_s16le", changed)
+    page.set_input_files("#source", [multi, changed])
+    run("merge", reject=True)
+    page.set_input_files("#source", [multi, multi])
+    merged = target.with_suffix(".mkv")
+    run("merge", merged)
+    assert payloads(merged) == payloads(multi) * 2
+    before, after = audio_signature(multi), audio_signature(merged)
+    assert len(before[0]) == 6 and before[0] == after[0]
+    for index in range(1, 7):
+        def track(rows):
+            return [p["data_hash"] for p in rows if p["stream_index"] == index]
+        assert track(before[1]) * 2 == track(after[1])
+    hdr = target.with_name("hdr.mp4")
+    page.set_input_files("#source", [hdr, hdr])
+    run("merge")
+    assert payloads(target) == payloads(hdr) * 2
+    assert media(target, "-show_streams")["streams"][0]["color_transfer"] == "smpte2084"
+    chaptered = target.with_name("chapters.mkv")
+    page.set_input_files("#source", [chaptered, chaptered])
+    run("merge", merged)
+    assert payloads(merged) == payloads(chaptered) * 2
+    assert [ch["tags"]["title"] for ch in media(merged, "-show_chapters")["chapters"]] == ["A", "B", "A", "B"]
+    assert len(media(merged, "-select_streams", "s", "-show_packets")["packets"]) == 4
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--browsers", nargs="+", choices=["chromium", "webkit"], default=["chromium","webkit"])
@@ -342,7 +443,7 @@ def main():
                     try:
                         message = verify(browser, http, source, Path(tmp) / "saved.mp4", fixtures)
                         print(f"{engine} offline export: {message}; copy, cancellation, size, speed, orientation, "
-                              "lossless, HEVC conversion, multi-audio and split checks passed.", flush=True)
+                              "lossless, HEVC conversion, multi-audio, split and merge combinations passed.", flush=True)
                     finally:
                         browser.close()
         finally:

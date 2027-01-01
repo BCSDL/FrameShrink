@@ -278,9 +278,9 @@ def checkpoint_trial(work, package, upgrade=False):
                 raise ValueError("Not a temporary upgrade test")
             if "Success" not in adb("install","-t","-r",work/"upgrade.apk"):
                 raise RuntimeError("In-place update failed")
-            if "versionCode=2016 " not in adb("shell","dumpsys","package",package):
+            if "versionCode=2018 " not in adb("shell","dumpsys","package",package):
                 raise ValueError("Updated version mismatch")
-            print("In-place update 2014 -> 2016 accepted", flush=True)
+            print("In-place update 2014 -> 2018 accepted", flush=True)
         remote = f"/sdcard/Android/data/{package}/files/{phase}"
         adb("shell", "mkdir", "-p", remote)
         adb("push", source, remote + "/source.mkv")

@@ -12,7 +12,7 @@ import java.io.IOException;
 
 /** Runs on-device in the isolated instrumentation package, without a network or installer launch. */
 final class UpdateTest {
-    private static final String VERSION = "0.2.16";
+    private static final String VERSION = "0.2.18";
     private static final byte[] PAYLOAD = {1, 2, 3};
 
     private static JSONObject release(String version, boolean signed, boolean preview) throws Exception {
@@ -28,10 +28,10 @@ final class UpdateTest {
     static void verify(Context app, File apk, boolean installed) throws Exception {
         JSONObject next = release(VERSION, true, false);
         JSONArray index = new JSONArray().put(release(VERSION, false, false)).put(next)
-                .put(release("0.2.17", true, true)).put(release("0.2.18", true, false).put("draft", true));
+                .put(release("0.2.19", true, true)).put(release("0.2.20", true, false).put("draft", true));
         ReleaseApk chosen = ReleaseApk.select(index, 2014, false);
         if (chosen == null || chosen.preview || !chosen.signed || !VERSION.equals(chosen.version)
-                || ReleaseApk.select(index, 2016, false) != null || ReleaseApk.select(index, 2014, true).code != 2017)
+                || ReleaseApk.select(index, 2018, false) != null || ReleaseApk.select(index, 2014, true).code != 2019)
             throw new IOException("Channel, version, signed APK or draft selection failed");
         JSONObject bad = release(VERSION, true, false);
         JSONObject asset = bad.getJSONArray("assets").getJSONObject(0);

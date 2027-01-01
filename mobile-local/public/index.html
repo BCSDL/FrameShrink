@@ -4,8 +4,13 @@
 <title>帧度 · 本地视频处理</title><link rel="icon" href="./icon-192.png"><link rel="stylesheet" href="./style.css"></head><body><main>
 <header><span>FrameShrink</span><p id="offline">手机本地处理</p></header><h1>视频处理</h1>
 <p class="intro">选择手机中的视频，处理完成后另存成品。</p>
-<form id="form"><label for="source">原视频</label><input type="file" id="source" accept="video/*,.mkv,.mov,.m4v" required>
-<label for="mode">处理方式</label><select id="mode"><option value="size">指定大小</option><option value="quality">最高画质</option><option value="speed">仅变速</option><option value="combined">压缩并变速</option><option value="orient">旋转与镜像</option><option value="split">原码流拆分</option></select>
+<form id="form"><label for="source">选择视频 <small>可多选，重新选择会替换列表</small></label><input type="file" id="source" accept="video/*,.mkv,.mov,.m4v,.webm" multiple>
+<div id="selection" hidden>
+<ol id="queue" aria-label="视频顺序"></ol>
+<label for="append">追加视频</label><input type="file" id="append" accept="video/*,.mkv,.mov,.m4v,.webm" multiple>
+</div>
+<p id="mergeNote" class="hint" hidden>多段视频按列表顺序原码流合并。封装、各轨规格或方向不一致就停止。合计限 96 MiB、10 分钟。部分播放器可能在 AAC 接缝处播放少量填充音频。</p>
+<label id="operation" for="mode">处理方式</label><select id="mode"><option value="size">指定大小</option><option value="quality">最高画质</option><option value="speed">仅变速</option><option value="combined">压缩并变速</option><option value="orient">旋转与镜像</option><option value="split">原码流拆分</option><option value="merge">仅合并 · 不重编码</option></select>
 <div id="sizeOpts"><label for="cap">最终大小上限 <small>MiB</small></label><input type="number" id="cap" min="0.001" max="96" step="any" value="8" inputmode="decimal" required>
 <p class="hint">1 MiB = 1,048,576 字节。成品须小于上限。</p>
 <details id="codecOpts"><summary>高级视频设置</summary>

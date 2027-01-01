@@ -1,5 +1,8 @@
 #include <jni.h>
 #include "FSSplit.h"
+#include "FSMerge.h"
+#include <stdlib.h>
+#include <string.h>
 #include <libavcodec/codec.h>
 
 typedef struct {
@@ -45,6 +48,47 @@ Java_org_frameshrink_systemcodec_NativeSplit_process(JNIEnv *e, jobject operatio
         if (ex) (*e)->ThrowNew(e, ex, message[0] ? message : "Split failed");
     }
     return count;
+}
+
+JNIEXPORT jint JNICALL
+Java_org_frameshrink_systemcodec_NativeSplit_mergePaths(JNIEnv *e, jobject operation,
+        jobjectArray sources, jstring output) {
+    jclass type = (*e)->GetObjectClass(e, operation);
+    if (!type) return -1;
+    Listener l = {e, operation, (*e)->GetMethodID(e, type, "update", "(I)Z")};
+    if (!l.report || !sources || !output) return -1;
+    jsize count = (*e)->GetArrayLength(e, sources);
+    if (count < 2) return -1;
+    const char **paths = calloc((size_t)count, sizeof(*paths));
+    if (!paths) return -1;
+    int result = -1;
+    char message[768] = {0};
+    for (jsize i = 0; i < count; ++i) {
+        jstring source = (jstring)(*e)->GetObjectArrayElement(e, sources, i);
+        if (!source) goto done;
+        const char *value = (*e)->GetStringUTFChars(e, source, NULL);
+        if (!value) goto done;
+        // The Java caller creates private ASCII paths. Don't retain a JNI
+        // reference or a pinned string per file for the duration of a merge.
+        paths[i] = strdup(value);
+        (*e)->ReleaseStringUTFChars(e, source, value);
+        (*e)->DeleteLocalRef(e, source);
+        if (!paths[i]) goto done;
+    }
+    const char *path = (*e)->GetStringUTFChars(e, output, NULL);
+    if (path) {
+        result = fs_merge(paths, count, path, update, &l, message, sizeof(message));
+        (*e)->ReleaseStringUTFChars(e, output, path);
+    }
+done:
+    for (jsize i = 0; i < count; ++i) free((void *)paths[i]);
+    free(paths);
+    if (result != 0 && !(*e)->ExceptionCheck(e)) {
+        jclass ex = (*e)->FindClass(e, "java/io/IOException");
+        message[sizeof(message)-1]=0;
+        if (ex) (*e)->ThrowNew(e, ex, message[0] ? message : "Merge failed");
+    }
+    return result;
 }
 
 /* Registry inspection only. No user text or arbitrary codec options are

@@ -132,7 +132,7 @@ def stage_project(work, *, abis=("arm64-v8a", "x86_64")):
     build_main8(project, abis)
     bridge = project.parent / "ios" / "Sources"
     bridge.mkdir(parents=True)
-    for name in ("FSBridge.c", "FSBridge.h", "FSSplit.c", "FSSplit.h"):
+    for name in ("FSBridge.c", "FSBridge.h", "FSSplit.c", "FSSplit.h", "FSMerge.c", "FSMerge.h"):
         shutil.copy2(here.parent / "ios" / "Sources" / name, bridge / name)
     return project
 
