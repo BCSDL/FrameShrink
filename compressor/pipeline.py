@@ -118,6 +118,8 @@ def select_pipeline(plan, encoder, device):
         reason = "当前后端尚未验证完整硬件解码通路。"
         if plan.settings.decode_mode == "cpu":
             reason = "高级设置明确选择 CPU 解码。"
+        elif (plan.settings.width or plan.settings.height) and plan.settings.resize_engine == "libplacebo":
+            reason = "CPU 解码 → libplacebo Vulkan 缩放 → GPU 编码。"
         elif plan.settings.width or plan.settings.height or plan.settings.frame_rate or plan.settings.pixel_format != "source":
             reason = "当前高级规格转换需要软件滤镜；保持 GPU 编码。"
         elif plan.info.video.get("codec_name") not in ("h264", "hevc", "av1", "vp9", "mpeg2video"):

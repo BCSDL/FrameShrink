@@ -318,11 +318,17 @@ def probe(path, ffprobe="ffprobe", exact=True, progress=None, cancel=None) -> Me
         try:
             frames = _json_command([ffprobe, "-v", "error", "-select_streams",
                                    str(result.video["index"]), "-read_intervals", "%+#8",
-                                   "-show_frames", "-show_entries", "frame=side_data_list",
+                                   "-show_frames", "-show_entries", "frame=side_data_list,color_range",
                                    "-of", "json", path], cancel)
             side_data = []
             fingerprints = set()
             for frame in frames.get("frames", []):
+                # MKV Colour/Range and the bitstream VUI can disagree. FFmpeg
+                # may convert levels silently if given the container tag.
+                tag = result.video.get("color_range")
+                decoded = frame.get("color_range")
+                if tag in ("tv", "pc") and decoded in ("tv", "pc") and tag != decoded:
+                    raw["color_range_conflict"] = {"stream": tag, "frame": decoded}
                 for entry in frame.get("side_data_list", []):
                     key = json.dumps(entry, sort_keys=True)
                     if key not in fingerprints:

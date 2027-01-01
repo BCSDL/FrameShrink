@@ -207,6 +207,24 @@ def vbv_buffer_seconds(duration):
     return min(8., max(3., duration * .004))
 
 
+def use_vbv(plan):
+    """Leave the short-clip and sampled long-form policies unchanged."""
+    duration = plan.info.duration
+    if duration >= MIN_SECONDS:
+        return True
+    if not plan.target_bytes or not plan.info.exact_sizes or duration <= 0:
+        return False
+    # For medium recordings dominated by copied audio, one VBV buffer
+    # fits inside the existing mux reserve. Avoid three extra trial encodes.
+    seconds = vbv_buffer_seconds(duration)
+    if seconds > duration * .02 or seconds * plan.video_bitrate / 8 > plan.reserve_bytes / 2:
+        return False
+    if not plan.audio_actions or not all(a["codec"] == "copy" for a in plan.audio_actions):
+        return False
+    copied = sum(plan.info.stream_bytes(s) or 0 for s in plan.info.audios)
+    return copied * 2 >= plan.target_bytes
+
+
 def calibrate(plan, encoder, pixel, device, parallel, work, cancel, progress):
     from . import engine
 

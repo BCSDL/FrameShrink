@@ -924,7 +924,7 @@ public final class MainActivity extends Activity {
             EditedMediaItem item=new EditedMediaItem.Builder(sourceItem.build()).setRemoveVideo(true)
                     .setSpeed(new SpeedParameters(provider,!pitch)).build();
             Transformer.Builder builder=new Transformer.Builder(this).setAudioMimeType(MimeTypes.AUDIO_AAC);
-            DeviceCodecs.configure(this,builder,j.cpu,null,0);
+            DeviceCodecs.configure(this,builder,j.cpu,null,0,null);
             transformer=builder.addListener(new Transformer.Listener(){
                 public void onCompleted(Composition c,ExportResult r){
                     if(!active(j))return;transformer=null;
@@ -1019,7 +1019,7 @@ public final class MainActivity extends Activity {
             // Prefer CBR only when a preferred encoder advertises it for this MIME type.
             VideoEncoderSettings.Builder requested = new VideoEncoderSettings.Builder().setBitrate(j.bitrate).setMaxBFrames(0);
             String mime=j.before.videoMime;
-            List<MediaCodecInfo> encoders = DeviceCodecs.videoEncoders(mime,j.cpu);
+            List<MediaCodecInfo> encoders = DeviceCodecs.videoEncoders(mime,j.cpu,j.before);
             if (!encoders.isEmpty() && encoders.get(0).getCapabilitiesForType(mime)
                     .getEncoderCapabilities().isBitrateModeSupported(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR))
                 requested.setBitrateMode(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR);
@@ -1030,7 +1030,7 @@ public final class MainActivity extends Activity {
             }
             Transformer.Builder builder = new Transformer.Builder(this).setVideoMimeType(mime);
             if(j.audioRate>0)builder.setAudioMimeType(MimeTypes.AUDIO_AAC);
-            DeviceCodecs.configure(this,builder,j.cpu,settings,j.audioRate);
+            DeviceCodecs.configure(this,builder,j.cpu,settings,j.audioRate,j.before);
             transformer = builder
                     .addListener(new Transformer.Listener() {
                         @Override public void onCompleted(Composition comp,ExportResult result) {
@@ -1097,7 +1097,7 @@ public final class MainActivity extends Activity {
             try{
                 status.setText("硬件续作 · 分段 "+n+" / "+total+" · 第 "+j.attempt+" 轮");
                 Transformer.Builder builder=new Transformer.Builder(this).setVideoMimeType(j.before.videoMime);
-                DeviceCodecs.configure(this,builder,false,settings,0);
+                DeviceCodecs.configure(this,builder,false,settings,0,j.before);
                 transformer=builder.addListener(new Transformer.Listener(){
                     @Override public void onCompleted(Composition comp,ExportResult result){
                         if(!active(j))return;

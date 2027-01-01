@@ -95,6 +95,30 @@ SHA256 {digest}
     (target / "NOTICE.txt").write_text(text, encoding="utf-8")
 
 
+def embed_reader(work, app):
+    from tools.build_native_scan import portable, smoke, NAME, DIRECTORY
+    build = work / "reader-build"
+    build.mkdir()
+    src = portable(build)
+    if sys.platform == "darwin":
+        binaries = app / "Contents/Frameworks" / DIRECTORY
+        notices = app / "Contents/Resources/notices" / DIRECTORY
+    else:
+        binaries = app / "_internal" / DIRECTORY
+        notices = app / "notices" / DIRECTORY
+    binaries.mkdir()
+    notices.mkdir()
+    for path in src.iterdir():
+        executable = path.name == NAME or path.name.endswith(".dylib") or ".so." in path.name
+        dest = (binaries if executable else notices) / path.name
+        shutil.copy2(path, dest)
+        if sha256(dest) != sha256(path):
+            raise RuntimeError("Bundled native reader changed during assembly")
+    check = work / "reader-check"
+    check.mkdir()
+    smoke(binaries / NAME, check)
+
+
 def freeze(work, media, arch):
     command = [sys.executable, "-B", "-m", "PyInstaller", "--noconfirm", "--clean",
                "--onedir", "--noupx", "--log-level", "WARN", "--name", "FrameShrink",
@@ -122,6 +146,7 @@ def freeze(work, media, arch):
     shutil.copytree(media, dest)
     if not ffmpeg_setup._intact(dest, ffmpeg_setup._package()[2]):
         raise RuntimeError("Media binaries changed during application assembly")
+    embed_reader(work, app)
     return app
 
 

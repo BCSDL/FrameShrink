@@ -122,7 +122,7 @@ def main():
         project.mkdir()
         for entry in ["pyproject.toml", "LICENSE", "requirements.txt"]:
             shutil.copy2(ROOT / entry, project)
-        for pattern in ["compressor/*.py", "compressor/assets/*.svg", "compressor/native/*.cpp",
+        for pattern in ["compressor/*.py", "compressor/assets/*.svg", "compressor/native/*.cpp", "compressor/native/*.h",
                         "mobile/*.py", "mobile/requirements.txt", "mobile/web/*.html",
                         "mobile/web/*.js", "mobile/web/*.css"]:
             for src in ROOT.glob(pattern):

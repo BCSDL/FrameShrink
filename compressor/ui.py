@@ -249,6 +249,10 @@ class AdvancedDialog(QDialog):
         self.pixel.setCurrentIndex(max(0, self.pixel.findData(settings.pixel_format)))
         for name, widget in (("输出宽度", self.width), ("输出高度", self.height), ("输出帧率", self.fps), ("像素格式", self.pixel)):
             form.addRow(name, widget)
+        self.resize_engine = combo([("Lanczos（默认）", "lanczos"), ("libplacebo · Vulkan EWA Lanczos", "libplacebo")])
+        self.resize_engine.setCurrentIndex(max(0, self.resize_engine.findData(settings.resize_engine)))
+        form.addRow("缩放引擎", self.resize_engine)
+        form.addRow(label("只在指定宽或高时缩放。libplacebo 需要 Vulkan，限标明色彩的 SDR 4:2:0 原像素格式，不能与强制 CPU 同用。", "muted"))
         form.addRow(label("只填写宽或高时，另一边按比例计算。更改帧率会改变时间轴；降色深会丢失精度。HDR 色彩转换暂不提供：更改标签与转换实际色彩不同。", "muted"))
         tabs.addTab(page, "视频规格")
         page = QWidget()
@@ -276,8 +280,14 @@ class AdvancedDialog(QDialog):
         self.speed_max_fps.setPlaceholderText("留空保留全部帧，例如 60 或 60000/1001")
         self.speed_change_pitch = QCheckBox("允许音高随倍速变化")
         self.speed_change_pitch.setChecked(settings.speed_change_pitch)
+        self.speed_audio_engine = combo([("atempo（默认）", "atempo"), ("Rubber Band · 高质量", "rubberband")])
+        self.speed_audio_engine.setCurrentIndex(max(0, self.speed_audio_engine.findData(settings.speed_audio_engine)))
+        self.speed_audio_engine.setEnabled(not settings.speed_change_pitch)
+        self.speed_change_pitch.toggled.connect(self.speed_audio_engine.setDisabled)
         form.addRow("输出帧率上限 (fps)", self.speed_max_fps)
         form.addRow(self.speed_change_pitch)
+        form.addRow("保音高引擎", self.speed_audio_engine)
+        form.addRow(label("Rubber Band 使用更多 CPU。若所选 FFmpeg 缺少此滤镜，任务会停止并提示。", "muted"))
         form.addRow(label("上限仅在变速后的帧率超过设定值时生效，届时需舍去部分帧。默认同步调整各音轨的播放速度并保持音高。", "muted"))
         speed_tab = tabs.addTab(page, "变速")
         tabs.setTabEnabled(speed_tab, changing_speed)
@@ -302,6 +312,7 @@ class AdvancedDialog(QDialog):
                        validation_mode=self.validation.currentData(),
                        audio_policy=self.audio.currentData(), width=self.width.value(), height=self.height.value(),
                        frame_rate=self.fps.text().strip(), pixel_format=self.pixel.currentData(),
+                       resize_engine=self.resize_engine.currentData(), speed_audio_engine=self.speed_audio_engine.currentData(),
                        speed_max_fps=self.speed_max_fps.text().strip(), speed_change_pitch=self.speed_change_pitch.isChecked(),
                        fit_strategy=self.fit.currentData(), max_attempts=self.attempts.value(), size_tolerance=self.tolerance.value() / 100,
                        selected_devices=[key for key, box in self.device_boxes if box.isChecked()] or (["none"] if self.device_boxes else self.settings.selected_devices))
@@ -332,6 +343,10 @@ class MainWindow(QMainWindow):
         tools = self.menuBar().addMenu("工具")
         self.merge_action = tools.addAction("同规格无损合并…", self._merge)
         tools.addAction("画质试编与逐帧对比…", self._quality_preview)
+        from .hardware_monitor import open_monitor
+        tools.addAction("硬件实时监测…", lambda: open_monitor(self))
+        from .component_dialog import open_components
+        tools.addAction("组件管理与修复…", lambda: open_components(self))
         tools.addSeparator()
         tools.addAction("检查桌面更新…", lambda: self._check_updates(False))
         tools.addAction("查看发布历史与旧版本…", lambda: QDesktopServices.openUrl(
@@ -809,6 +824,7 @@ class MainWindow(QMainWindow):
         else:
             value.speed_max_fps = ""
             value.speed_change_pitch = False
+            value.speed_audio_engine = "atempo"
         value.process_audio = value.mode == "quality" and self.audio_check.isChecked()
         value.resume_segments = self.resume_check.isChecked() and compression and not changing_speed
         value.resource_percent = self.budget.value()
@@ -1210,7 +1226,8 @@ class MainWindow(QMainWindow):
                                           "mirror": self.orientation_mirror.currentData(), "method": self.orientation_method.currentData(),
                                           "device": self.orientation_device.currentData()},
                     "speed_draft": {"factor": self.speed_factor.text(), "checked": self.speed_check.isChecked(),
-                                    "max_fps": self.settings.speed_max_fps, "change_pitch": self.settings.speed_change_pitch},
+                                    "max_fps": self.settings.speed_max_fps, "change_pitch": self.settings.speed_change_pitch,
+                                    "audio_engine": self.settings.speed_audio_engine},
                     "compression_draft": {"resume_segments": self.resume_check.isChecked(),
                                           "decode_mode": self.settings.decode_mode,
                                           "process_audio": self.audio_check.isChecked(), "frame_rate": self.settings.frame_rate,
@@ -1250,6 +1267,7 @@ class MainWindow(QMainWindow):
             draft = snapshot.get("speed_draft", {})
             self.settings.speed_max_fps = draft.get("max_fps", self.settings.speed_max_fps)
             self.settings.speed_change_pitch = draft.get("change_pitch", self.settings.speed_change_pitch)
+            self.settings.speed_audio_engine = draft.get("audio_engine", self.settings.speed_audio_engine)
             self.speed_factor.setText(draft.get("factor", str(self.settings.speed_factor)))
             self.speed_check.setChecked(draft.get("checked", self.settings.speed_enabled))
             compression_draft = snapshot.get("compression_draft", {})
@@ -1386,7 +1404,7 @@ class MainWindow(QMainWindow):
         self.add_files([url.toLocalFile() for url in event.mimeData().urls() if url.isLocalFile()])
 
     def closeEvent(self, event):
-        if self.merge_active:
+        if self.merge_active or getattr(self, "component_active", False):
             event.ignore()
             return
         self._save_queue()

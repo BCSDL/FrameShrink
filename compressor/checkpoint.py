@@ -246,6 +246,8 @@ def recover_publication(plan, output, cancel=None, progress=None):
             recorded.setdefault(key, default)
         recorded.setdefault("below_limit", "copy")
         recorded.setdefault("scene_budget", False)
+        recorded.setdefault("speed_audio_engine", "atempo")
+        recorded.setdefault("resize_engine", "lanczos")
         settings.pop("resource_percent", None)
         recorded.pop("resource_percent", None)
         if settings != recorded or plan.target_bytes != report.get("target_bytes"):
@@ -358,6 +360,9 @@ class Checkpoint:
         settings.pop("below_limit", None)
         if not settings["scene_budget"]:
             settings.pop("scene_budget")
+        if settings["resize_engine"] == "lanczos" or not (settings["width"] or settings["height"]):
+            settings.pop("resize_engine")
+        settings.pop("speed_audio_engine")
         # Scheduling and validation controls may change between invocations
         # without changing a video's encoded packets.
         # The speed pipeline has its own staging and never creates these checkpoints.

@@ -57,7 +57,8 @@ def _unchanged(infos):
 def _describe(infos):
     first = infos[0]
     rows = [f"{i:02d}　{Path(info.path).name}　{info.duration:.3f} 秒　"
-            f"{info.size * 8 / info.duration / 1000:,.0f} kb/s" for i, info in enumerate(infos, 1)]
+            f"{info.size * 8 / info.duration / 1000:,.0f} kb/s　"
+            f"{getattr(info, 'verification_backend', 'ffprobe')}" for i, info in enumerate(infos, 1)]
     rows += ["", f"封装 {first.suffix}　共 {len(first.streams)} 轨　音轨 {len(first.audios)} 条"]
     if any(info.raw.get("merge_priming") for info in infos):
         rows.insert(0, "音轨含编码预填充。保留原包时，忽略时间戳的播放器可能在接缝处播放少量填充音频。\n")
@@ -73,7 +74,7 @@ def _describe(infos):
     return "\n".join(rows)
 
 
-def _inspect(paths, progress, cancel, check=None):
+def _inspect(paths, progress, cancel, check=None, *, mediainfo=False):
     if len(paths) < 2:
         raise ValueError("请至少添加两段视频。")
     infos, problems = [], []
@@ -91,6 +92,11 @@ def _inspect(paths, progress, cancel, check=None):
         infos.append(info)
     if problems:
         raise ValueError(f"规格不同，整组已拒绝。以第 1 段为基准\n{infos[0].path}\n\n" + "\n\n".join(problems))
+    extra_report = ""
+    if mediainfo:
+        from .media_inspection import crosscheck
+        extra_report = crosscheck(infos, progress, cancel)
+        _unchanged(infos)
 
     total = sum(x.duration for x in infos)
     offset = 0.
@@ -112,12 +118,12 @@ def _inspect(paths, progress, cancel, check=None):
     _unchanged(infos)
     if problems:
         raise ValueError("全片规格不同，整组已拒绝。\n" + "\n\n".join(problems))
-    return infos
+    return infos, extra_report
 
 
-def compare_files(paths, progress, cancel):
-    infos = _inspect(paths, progress, cancel)
-    return f"全部 {len(infos)} 段规格一致，已完成全片检查。\n\n" + _describe(infos)
+def compare_files(paths, progress, cancel, *, mediainfo=False):
+    infos, extra = _inspect(paths, progress, cancel, mediainfo=mediainfo)
+    return f"全部 {len(infos)} 段规格一致，已完成全片检查。\n\n" + _describe(infos) + extra
 
 
 def _chapters(infos):
@@ -217,7 +223,7 @@ def _process_merged(merged, dest, settings, devices, progress, cancel):
     return f"后续处理已完成，成品 {result['path']}\n报告 {result['report_path']}"
 
 
-def merge_files(paths, output, progress, cancel, *, settings=None, devices=()):
+def merge_files(paths, output, progress, cancel, *, settings=None, devices=(), mediainfo=False):
     """Join into a new file on the destination volume, verify it, then publish."""
     e._check_cancel(cancel)
     dest = Path(output).expanduser().absolute()
@@ -239,7 +245,7 @@ def merge_files(paths, output, progress, cancel, *, settings=None, devices=()):
         journal.write("合并", "\n".join([*map(str, paths), f"输出 {dest}"]))
         with ExitStack() as stack:
             check = PacketCheck(stack)
-            infos = _inspect(paths, progress, cancel, check)
+            infos, extra = _inspect(paths, progress, cancel, check, mediainfo=mediainfo)
             dest.parent.mkdir(parents=True, exist_ok=True)
             if shutil.disk_usage(dest.parent).free < sum(info.size for info in infos):
                 raise RuntimeError("输出盘空间不足以保存合并文件。")
@@ -247,7 +253,7 @@ def merge_files(paths, output, progress, cancel, *, settings=None, devices=()):
             candidate = work / ("merged" + infos[0].suffix)
             total = sum(i.duration for i in infos)
             cmd = _command(infos, candidate)
-            journal.write("原码流合并", _describe(infos))
+            journal.write("原码流合并", _describe(infos) + extra)
             e._run_encode(cmd, total, lambda p, m: progress(.47 + p * .18, m), cancel,
                           getattr(cancel, "percent", 100), work, "按顺序复制全部轨道")
             preserve_container_hdr(infos[0].path, candidate)
@@ -260,7 +266,9 @@ def merge_files(paths, output, progress, cancel, *, settings=None, devices=()):
                 e.publish_verified(candidate, dest, cancel)
                 result = str(dest)
             report = (f"已无损合并 {len(infos)} 段　合并时长 {actual.duration:.3f} 秒\n{result}\n"
-                      f"已核对 {sum(actual.packet_counts.values()):,} 个数据包。\n\n" + _describe(infos))
+                      f"已核对 {sum(actual.packet_counts.values()):,} 个数据包。"
+                      f"成品全片校验使用 {getattr(actual, 'verification_backend', 'ffprobe')}。\n\n"
+                      + _describe(infos) + extra)
         journal.write("成功", report)
         return report
     except Exception as exc:

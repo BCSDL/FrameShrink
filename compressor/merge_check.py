@@ -1,4 +1,4 @@
-"""One bounded, full FFprobe pass per file, including all packets and decoded frames."""
+"""Full-stream checks. Use the native verifier for supported MKV or do the entire FFprobe pass."""
 from collections import defaultdict
 from contextlib import closing
 from itertools import chain
@@ -37,6 +37,20 @@ class PacketCheck:
         self.reading = True
         for log in self.logs.values():
             log.seek(0)
+
+    def checkpoint(self):
+        return {key: log.tell() for key, log in self.logs.items()}
+
+    def restore(self, positions):
+        # Unsupported metadata may be encountered *after* thousands of packets.
+        # Discard this input's prefix, or rewind expected data on output.
+        for key, log in list(self.logs.items()):
+            if key not in positions:
+                self.logs.pop(key).close()
+                continue
+            log.seek(positions[key])
+            if not self.reading:
+                log.truncate()
 
     def _exchange(self, key, layout, *expected):
         if not self.reading:
@@ -144,6 +158,12 @@ def _aac_tail_span(record, stream, span):
 def scan(info, progress, cancel, check=None, offset=0., *, output=False):
     if output:
         check.begin_output()
+    from .merge_native import try_scan
+    e._check_cancel(cancel)
+    if try_scan(info, progress, cancel, check, offset):
+        info.verification_backend = "libavcodec"
+        return
+    info.verification_backend = "ffprobe"
     streams = {s["index"]: s for s in info.streams}
     chapters = info.raw["merge_chapter_streams"]
     base, side, frames = {}, defaultdict(dict), defaultdict(int)

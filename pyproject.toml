@@ -27,5 +27,5 @@ dependencies = {file = "requirements.txt"}
 lan = {file = "mobile/requirements.txt"}
 
 [tool.setuptools.package-data]
-compressor = ["assets/*.svg", "native/*.cpp"]
+compressor = ["assets/*.svg", "native/*.cpp", "native/*.h"]
 mobile = ["web/*.html", "web/*.js", "web/*.css"]

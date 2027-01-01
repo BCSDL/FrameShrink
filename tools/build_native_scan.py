@@ -18,6 +18,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 
 from compressor.native_scan import DIRECTORY, NAME
 from tools.artifact_cleanup import ROOT, scratch
@@ -51,8 +52,20 @@ def build(work: Path, cxx=None, *, source=SOURCE, output=NAME):
     if os.name == "nt":
         flags += ["-municode"] if source == SOURCE else []
     binary = work / output
-    subprocess.run([cc, "-std=c++17", "-O3", "-Wall", "-Wextra", "-I", SOURCE.parent,
-                    source, "-o", binary, *flags], env=env, cwd=work, check=True, timeout=120)
+    # GCC canonicalizes even relative paths for as/ld. Stage private inputs
+    # in a separate lease when the checkout is on a different code page.
+    args = [cc, "-std=c++17", "-O3", "-Wall", "-Wextra"]
+    if os.name == "nt" and not (str(work) + str(source)).isascii():
+        with scratch("native-compile", base=Path(tempfile.gettempdir()) / "FrameShrink") as local:
+            for file in {source, SOURCE, SOURCE.with_name("merge_verify.h")}:
+                shutil.copy2(file, local / file.name)
+            tmp = dict(env, TMPDIR=str(local), TEMP=str(local), TMP=str(local))
+            subprocess.run([*args, "-I.", source.name, "-o", NAME, *flags],
+                           env=tmp, cwd=local, check=True, timeout=120)
+            shutil.copy2(local / NAME, binary)
+    else:
+        subprocess.run([*args, "-I", SOURCE.parent, source, "-o", binary, *flags],
+                       env=env, cwd=work, check=True, timeout=120)
     return binary, env
 
 
@@ -106,14 +119,23 @@ def _msys_tools(work, compiler_bin, env):
             fetch(work / name, "https://repo.msys2.org/msys/x86_64/" + name, digest)
             subprocess.run([usr / "tar.exe", "-xf", name, "usr/bin/"], env=env, cwd=work,
                            check=True, timeout=30)
+    # The strict verifier actually decodes every frame. Keep FFmpeg's x86 SIMD
+    # implementations, using a build-only assembler inside the same scratch.
+    if not shutil.which("nasm", path=env["PATH"]):
+        name = "mingw-w64-ucrt-x86_64-nasm-3.02-1-any.pkg.tar.zst"
+        fetch(work / name, "https://repo.msys2.org/mingw/ucrt64/" + name,
+              "e60cf678bedee3d6c9a9264f8dec5897520e5ff7e3ae80c2b90b2628c5f51d58")
+        subprocess.run([usr / "tar.exe", "-xf", name, "ucrt64/bin/nasm.exe"], env=env,
+                       cwd=work, check=True, timeout=30)
+        env["PATH"] += os.pathsep + str(work / "ucrt64/bin")
     return shell
 
 
 def _build_portable(work, stage, cxx=None, archive=None):
     import tarfile
 
-    if sys.platform not in {"win32", "darwin"}:
-        raise ValueError("Use system development libraries on Linux.")
+    if sys.platform not in {"win32", "darwin", "linux"}:
+        raise ValueError("Unsupported native reader platform.")
     selected = compiler(cxx)
     if not selected:
         raise RuntimeError("No C++ compiler")
@@ -131,7 +153,7 @@ def _build_portable(work, stage, cxx=None, archive=None):
         "--disable-autodetect", "--disable-everything", "--disable-static", "--enable-shared",
         "--disable-programs", "--disable-doc", "--disable-network", "--disable-debug",
         "--disable-avdevice", "--disable-avfilter", "--disable-swresample", "--disable-swscale",
-        "--disable-x86asm", "--enable-protocol=file", "--enable-parsers",
+        "--enable-protocol=file", "--enable-parsers",
         "--enable-demuxer=mov,matroska,hevc,h264,avi,mpegts,mpegps,ogg,flv",
         "--enable-decoder=h264,hevc,vp8,vp9,av1,aac,aac_latm,ac3,eac3,alac,flac,opus,vorbis,mp3float,"
         "mp2float,dca,truehd,mlp,pcm_f32le,pcm_f32be,pcm_s16le,pcm_s16be,pcm_s24le,pcm_s24be,"
@@ -139,8 +161,12 @@ def _build_portable(work, stage, cxx=None, archive=None):
     ]
     if windows:
         flags.extend(["--target-os=mingw32", "--cc=gcc", "--extra-ldflags=-static-libgcc"])
-    else:
+    elif sys.platform == "darwin":
         flags.extend(["--cc=clang", "--install-name-dir=@loader_path"])
+        if not shutil.which("nasm"):
+            flags.append("--disable-x86asm")
+    elif not shutil.which("nasm"):
+        flags.append("--disable-x86asm")
     jobs = str(min(10, os.cpu_count() or 2))
     # Relative paths inside the extracted tree keep GNU make free from shell
     # quoting problems when the checkout path contains spaces or Chinese.
@@ -156,13 +182,18 @@ def _build_portable(work, stage, cxx=None, archive=None):
     if windows:
         linker += ["-municode", "-static-libgcc", "-static-libstdc++", "-Wl,-Bstatic", "-lstdc++", "-lwinpthread",
                    "-Wl,-Bdynamic", "-s"]
+    elif sys.platform == "linux":
+        # DT_RPATH also resolves the reader's indirect libav* dependencies.
+        linker += ["-Wl,--disable-new-dtags,-rpath,$ORIGIN", "-Wl,-rpath-link," + str(runtime / "lib")]
     subprocess.run([cc, "-std=c++17", "-O3", "-Wall", "-Wextra", "-I", runtime / "include",
                     SOURCE, "-o", binary, *linker], env=env, cwd=work, check=True, timeout=120)
     for name, abi in (("avformat", 62), ("avcodec", 62), ("avutil", 60)):
         library = (runtime / "bin" / f"{name}-{abi}.dll" if windows else
-                   runtime / "lib" / f"lib{name}.{abi}.dylib")
+                   runtime / "lib" / (f"lib{name}.so.{abi}" if sys.platform == "linux"
+                                      else f"lib{name}.{abi}.dylib"))
         shutil.copy2(library, stage / library.name)
-    for file in [source, ff / "COPYING.LGPLv2.1", SOURCE, ROOT / "LICENSE", Path(__file__)]:
+    for file in [source, ff / "COPYING.LGPLv2.1", SOURCE, SOURCE.with_name("merge_verify.h"),
+                 ROOT / "LICENSE", Path(__file__)]:
         shutil.copy2(file, stage / file.name)
     if windows:
         # libavutil imports POSIX synchronization even with native W32 threads.
@@ -199,7 +230,13 @@ def smoke(binary, work, env=None):
 
 def portable(work, cxx=None, archive=None):
     stage = work / DIRECTORY
-    binary = _build_portable(work, stage, cxx, archive)
+    if os.name == "nt" and not str(work).isascii():
+        with scratch("native-toolchain", base=Path(tempfile.gettempdir()) / "FrameShrink") as local:
+            _build_portable(local, local / DIRECTORY, cxx, archive)
+            shutil.copytree(local / DIRECTORY, stage)
+        binary = stage / NAME
+    else:
+        binary = _build_portable(work, stage, cxx, archive)
     smoke(binary, work)
     return stage
 

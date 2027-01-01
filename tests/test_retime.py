@@ -176,6 +176,18 @@ def test_speed_only_preserves_every_original_frame_and_audio_pitch(high_fps, tmp
     assert_aligned(high_fps.path, out, float(speed))
 
 
+@pytest.mark.parametrize("speed", ("0.5", "2"))
+def test_rubberband_renumbers_neither_track_nor_video_packet(high_fps, tmp_path, speed):
+    if b" rubberband " not in tool("ffmpeg", ["-filters"]):
+        pytest.skip("This FFmpeg build has no Rubber Band filter")
+    out = tmp_path / ("rubberband" + high_fps.suffix)
+    report = deliver(high_fps, out, mode="speed", speed_factor=speed, speed_audio_engine="rubberband")
+    assert report["retime"]["audio_engine"] == "rubberband"
+    assert packet_hashes(out, "v:0") == packet_hashes(high_fps.path, "v:0")
+    assert_video_clock(high_fps.path, out, float(speed))
+    assert_aligned(high_fps.path, out, float(speed))
+
+
 @pytest.mark.parametrize("speed", ("1", "0.5", "2"))
 def test_size_cap_with_independent_speed_control(high_fps, tmp_path, speed):
     out = tmp_path / ("compressed" + high_fps.suffix)

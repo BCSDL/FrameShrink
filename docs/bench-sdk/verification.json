@@ -1,0 +1,255 @@
+{
+  "baseline": "v0.2.18 (bc26bd544842748e8e18a3b55a8fca0e9e141e98)",
+  "candidate": "local SDK preview",
+  "desktop": {
+    "os": "Windows 11 x64",
+    "gpu": "NVIDIA GeForce RTX 4090 Laptop GPU",
+    "logical_cpus": 32,
+    "source": "Synthetic, 360s 1920x1080 60 fps HEVC Main 10 BT.2020 PQ HDR10, 6 stereo 48 kHz PCM float32 tracks, MKV",
+    "monitoring": "Approx. 90ms interval, process tree CPU time and summed working sets. NVML board readings include other GPU clients. Not system power.",
+    "merge": {
+      "repeats_each": 2,
+      "input_seconds": [
+        180,
+        180
+      ],
+      "output_counts": [
+        21600,
+        16896,
+        16896,
+        16896,
+        16896,
+        16896,
+        16896
+      ],
+      "container_tag": "tv",
+      "bitstream_range": "pc",
+      "legacy_checked_candidate_seconds": 151.6003,
+      "runs": [
+        {
+          "label": "base1",
+          "seconds": 160.155,
+          "cpu_seconds": 177.55,
+          "process_cpu_machine_pct": 3.46,
+          "python_cpu_seconds": 22.19,
+          "rss_peak_MiB": 130.97,
+          "gpu_watts_mean": 8.24,
+          "output_bytes": 1449857568,
+          "samples": 1475,
+          "check1_seconds": 38.703,
+          "check2_seconds": 39.47,
+          "check3_seconds": 79.608
+        },
+        {
+          "label": "base2",
+          "seconds": 154.668,
+          "cpu_seconds": 172.12,
+          "process_cpu_machine_pct": 3.48,
+          "python_cpu_seconds": 22.17,
+          "rss_peak_MiB": 131.46,
+          "gpu_watts_mean": 8.01,
+          "output_bytes": 1449857568,
+          "samples": 1420,
+          "check1_seconds": 38.315,
+          "check2_seconds": 38.388,
+          "check3_seconds": 75.891
+        },
+        {
+          "label": "final1",
+          "seconds": 42.724,
+          "cpu_seconds": 206.88,
+          "process_cpu_machine_pct": 15.13,
+          "python_cpu_seconds": 5.97,
+          "rss_peak_MiB": 161.2,
+          "gpu_watts_mean": 8.25,
+          "output_bytes": 1449857568,
+          "samples": 392,
+          "check1_seconds": 9.983,
+          "check2_seconds": 10.064,
+          "check3_seconds": 20.129
+        },
+        {
+          "label": "final2",
+          "seconds": 42.467,
+          "cpu_seconds": 207.31,
+          "process_cpu_machine_pct": 15.26,
+          "python_cpu_seconds": 5.97,
+          "rss_peak_MiB": 161.36,
+          "gpu_watts_mean": 8.92,
+          "output_bytes": 1449857568,
+          "samples": 391,
+          "check1_seconds": 10.051,
+          "check2_seconds": 10.191,
+          "check3_seconds": 20.049
+        }
+      ]
+    },
+    "compression": {
+      "source_sha256": "c5d2a1db5274262906363629c1ecdfdf7337507852f81681c978103f693bd455",
+      "range": "pc",
+      "engine": "NVDEC + HEVC NVENC p7 hq fullres multipass, forced split, copied audio, strict full validation",
+      "target_bytes": 1153433600,
+      "baseline": {
+        "label": "baseClean1",
+        "seconds": 249.722,
+        "cpu_seconds": 424.92,
+        "process_cpu_machine_pct": 5.32,
+        "python_cpu_seconds": 30.11,
+        "rss_peak_MiB": 564.33,
+        "gpu_watts_mean": 40.27,
+        "output_bytes": 1136518733,
+        "stages": {
+          "source_probe_seconds": 0.7584,
+          "job_to_publication_seconds": 248.9497,
+          "stage_wall_seconds": {
+            "prepare_and_preflight": 0.5675,
+            "first_pass_planning": 0.002,
+            "size_decisions": 0.9112,
+            "encode_and_mux": 191.7565,
+            "hdr_metadata": 2.264,
+            "media_properties": 0.2993,
+            "frame_timestamps": 26.4288,
+            "full_decode": 20.6821,
+            "final_checks": 6.0381,
+            "publish_media": 0.0004
+          }
+        },
+        "samples": 2296,
+        "verified": {
+          "audio": true,
+          "hdr10": true,
+          "video": true
+        },
+        "frames": 21600,
+        "attempt_bytes": [
+          1159760986,
+          1136518733
+        ],
+        "sha256": "fb9d06ba6c5f82b50b95f677e84f9601757fa6064a75126e90203858acf952e2",
+        "video_range": "pc",
+        "audio_packets": 101376,
+        "fill_percent": 98.5335,
+        "gpu_estimated_Wh": 2.793
+      },
+      "candidate": {
+        "label": "newClean1",
+        "seconds": 149.446,
+        "cpu_seconds": 387.02,
+        "process_cpu_machine_pct": 8.09,
+        "python_cpu_seconds": 19.92,
+        "rss_peak_MiB": 568.5,
+        "gpu_watts_mean": 34.89,
+        "output_bytes": 1147367002,
+        "stages": {
+          "source_probe_seconds": 0.7638,
+          "job_to_publication_seconds": 148.6756,
+          "stage_wall_seconds": {
+            "prepare_and_preflight": 0.6154,
+            "first_pass_planning": 0.002,
+            "size_decisions": 0.0003,
+            "encode_and_mux": 95.7903,
+            "hdr_metadata": 1.0878,
+            "media_properties": 0.2933,
+            "frame_timestamps": 26.6605,
+            "full_decode": 20.939,
+            "final_checks": 3.2864,
+            "publish_media": 0.0005
+          }
+        },
+        "samples": 1374,
+        "verified": {
+          "audio": true,
+          "hdr10": true,
+          "video": true
+        },
+        "frames": 21600,
+        "attempt_bytes": [
+          1147367002
+        ],
+        "sha256": "0d0dd3286a4ed09d14cf0fa7b8fe9169805660eb7c4e0bd2fb9e9a9f45b23ed4",
+        "video_range": "pc",
+        "audio_packets": 101376,
+        "fill_percent": 99.474,
+        "gpu_estimated_Wh": 1.448
+      }
+    },
+    "preview_exe_sha256": "3744cfde222a0cb6a721780725a8b788a5f207da71224825ed2be41f8fdbcd48"
+  },
+  "android": {
+    "device": "Kirin 980",
+    "mode": "CPU libx265, 90s 640x360 30fps Main 10 HDR10 MKV, 6 stereo PCM float32 48kHz, USB powered",
+    "monitoring": "CPU process elapsed CPU time, VmRSS sampled each second, no driver wake lock. Charge not measured.",
+    "target_bytes": 234881024,
+    "source_sha256": "bc25db4326ab4c9335fbb1226210720c473e4712e15424cfa5f63f21071d22cd",
+    "both_outputs_sha256": "3001210a387a88eeef5909a2c5878747804ad89691603c499668638086c1f521",
+    "baseline": {
+      "seconds": 240.424,
+      "attempts": 1,
+      "source_bytes": 263602585,
+      "output_bytes": 234503210,
+      "samples": 242,
+      "screen_off_all": true,
+      "bench_wake": false,
+      "cpu_seconds": 523.48,
+      "rss_peak_MiB": 253.02,
+      "audio_packets": 25314,
+      "checks": {
+        "size": true,
+        "video": true,
+        "hdr10": true,
+        "audio_1": true,
+        "audio_2": true,
+        "audio_3": true,
+        "audio_4": true,
+        "audio_5": true,
+        "audio_6": true
+      }
+    },
+    "candidate": {
+      "seconds": 241.168,
+      "attempts": 1,
+      "source_bytes": 263602585,
+      "output_bytes": 234503210,
+      "samples": 243,
+      "screen_off_all": true,
+      "bench_wake": false,
+      "cpu_seconds": 525.312,
+      "rss_peak_MiB": 252.73,
+      "audio_packets": 25314,
+      "checks": {
+        "size": true,
+        "video": true,
+        "hdr10": true,
+        "audio_1": true,
+        "audio_2": true,
+        "audio_3": true,
+        "audio_4": true,
+        "audio_5": true,
+        "audio_6": true
+      }
+    }
+  },
+  "validation": {
+    "pytest_full": 644,
+    "subtests": 4,
+    "skipped": 0,
+    "focused_after_report_changes": 151,
+    "focused_including_unix_layout": 65,
+    "packaged_windows": [
+      "quality",
+      "split",
+      "speed",
+      "orientation",
+      "merge",
+      "merge_and_speed",
+      "hdr10_6pcm_10248_packets",
+      "NVENC_query"
+    ],
+    "linux_wsl_checked_packets": 15372,
+    "harmony_hap_abis": [
+      "arm64-v8a",
+      "x86_64"
+    ],
+    "ios": "Swift syntax only"
+  }
+}

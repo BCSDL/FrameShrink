@@ -146,7 +146,7 @@ def _audio_duration(stream):
     return 0.
 
 
-def _audio_options(info, stream, slot, speed, pitch):
+def _audio_options(info, stream, slot, speed, pitch, audio_engine="atempo"):
     codec = stream["codec_name"]
     encoder = {"opus": "libopus", "mp3": "libmp3lame", "vorbis": "libvorbis"}.get(codec, codec)
     sr = int(stream["sample_rate"])
@@ -168,7 +168,12 @@ def _audio_options(info, stream, slot, speed, pitch):
     if remaining != 1:
         count = max(1, math.ceil(abs(math.log2(remaining))))
         step = min(2, max(.5, remaining ** (1 / count)))
-        filters += [f"atempo={step:.17g}"] * count
+        # Split ratios outside [0.5, 2] for both backends. Leave the pitch-following
+        # path alone, including its correction for integer sample rates.
+        if not pitch and audio_engine == "rubberband":
+            filters += [f"rubberband=tempo={step:.17g}:pitch=1:pitchq=quality:channels=together"] * count
+        else:
+            filters += [f"atempo={step:.17g}"] * count
     if duration:
         filters += [f"apad=whole_len={samples}", f"atrim=end_sample={samples}"]
     start = (finite_number(stream.get("start_time")) - _origin(info)) / float(speed)
@@ -334,7 +339,7 @@ def _check_cap(out, stream, cap, tolerance, cancel, percent):
     return count
 
 
-def retime_media(info, destination, speed, *, max_fps=None, change_pitch=False,
+def retime_media(info, destination, speed, *, max_fps=None, change_pitch=False, audio_engine="atempo",
                  progress=lambda fraction, message: None, cancel=None, percent=100, telemetry=None):
     """Create and verify a private candidate in the source container; caller publishes it."""
     speed = positive_ratio(speed, "倍速")
@@ -345,7 +350,14 @@ def retime_media(info, destination, speed, *, max_fps=None, change_pitch=False,
     excluded = chapter_stream_indices(info)
     streams = [s for s in info.streams if s["index"] not in excluded]
     limited = {s["index"] for s in streams if _needs_cap(info, s, speed, cap, cancel, percent)}
+    if audio_engine not in {"atempo", "rubberband"}:
+        raise ValueError("未知的音频变速引擎。")
+    active_engine = ("copy" if speed == 1 or not info.audios else
+                     "asetrate" if change_pitch else audio_engine)
+    if active_engine == "rubberband":
+        engine.require_media_filter("rubberband", cancel)
     report = {"speed": str(speed), "source_duration": info.duration, "video_copy": not limited,
+              "audio_engine": active_engine,
               "audio_mode": "copy" if speed == 1 else "follow_speed" if change_pitch else "preserve_pitch",
               "max_fps": str(cap) if cap else None, "streams": [s["index"] for s in streams]}
     if speed == 1 and not limited:
@@ -399,7 +411,7 @@ def retime_media(info, destination, speed, *, max_fps=None, change_pitch=False,
                 if _is_picture(stream):
                     copied_video.add(video_ordinal)
             elif kind == "audio" and speed != 1:
-                command += _audio_options(info, stream, slot, speed, change_pitch)
+                command += _audio_options(info, stream, slot, speed, change_pitch, audio_engine)
             if kind == "video":
                 video_ordinal += 1
         if info.suffix in (".mp4", ".mov", ".m4v"):

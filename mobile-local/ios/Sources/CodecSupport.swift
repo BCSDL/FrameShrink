@@ -44,37 +44,50 @@ enum CodecSupport {
         return "仅使用系统软件编解码器。缺少对应组件时停止，原样复制音轨无需解码。"
     }
 
+    static func encoderStatus(prepared: Bool, hardware: Bool?) -> String {
+        guard prepared else { return "不可用或正忙" }
+        guard let hardware else { return "无法确认" }
+        return hardware ? "支持" : "未使用硬件"
+    }
+
+    @available(iOS 17.4, *)
+    private static func encoderProbe(_ codec: CMVideoCodecType, main10: Bool = false) -> String {
+        var session: VTCompressionSession?
+        let spec = [kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder as String: true]
+        let pixels = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange]
+        let attributes: CFDictionary? = main10 ? (pixels as CFDictionary) : nil
+        let result = VTCompressionSessionCreate(allocator: nil, width: 1920, height: 1080, codecType: codec,
+            encoderSpecification: spec as CFDictionary, imageBufferAttributes: attributes,
+            compressedDataAllocator: nil, outputCallback: nil, refcon: nil, compressionSessionOut: &session)
+        defer { if let session { VTCompressionSessionInvalidate(session) } }
+        guard result == noErr, let encoder = session else {
+            return encoderStatus(prepared: false, hardware: nil)
+        }
+        if main10 && VTSessionSetProperty(encoder, key: kVTCompressionPropertyKey_ProfileLevel,
+                                         value: kVTProfileLevel_HEVC_Main10_AutoLevel) != noErr {
+            return encoderStatus(prepared: false, hardware: nil)
+        }
+        guard VTCompressionSessionPrepareToEncodeFrames(encoder) == noErr else {
+            return encoderStatus(prepared: false, hardware: nil)
+        }
+        var property: CFTypeRef?
+        let status = withUnsafeMutablePointer(to: &property) {
+            VTSessionCopyProperty(encoder, key: kVTCompressionPropertyKey_UsingHardwareAcceleratedVideoEncoder,
+                                  allocator: nil, valueOut: UnsafeMutableRawPointer($0))
+        }
+        return encoderStatus(prepared: true, hardware: status == noErr ? (property as? NSNumber)?.boolValue : nil)
+    }
+
     static func summary() -> String {
         var lines = ["视频 · 硬解 / 硬编（1080p 探测）"]
         for (name, code) in [("H.264", kCMVideoCodecType_H264), ("HEVC", kCMVideoCodecType_HEVC),
                              ("AV1", kCMVideoCodecType_AV1)] {
             var enc = "无法确认"
-            if #available(iOS 17.4, *) {
-                var session: VTCompressionSession?
-                let spec = [kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder as String: true]
-                let status = VTCompressionSessionCreate(allocator: nil, width: 1920, height: 1080, codecType: code,
-                    encoderSpecification: spec as CFDictionary, imageBufferAttributes: nil, compressedDataAllocator: nil,
-                    outputCallback: nil, refcon: nil, compressionSessionOut: &session)
-                enc = status == noErr && session != nil ? "支持" : "不可用"
-                if let session { VTCompressionSessionInvalidate(session) }
-            }
+            if #available(iOS 17.4, *) { enc = encoderProbe(code) }
             lines.append(name + "  " + (VTIsHardwareDecodeSupported(code) ? "支持" : "不支持") + " / " + enc)
         }
         if #available(iOS 17.4, *) {
-            let spec = [kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder as String:true]
-            let pixels = [kCVPixelBufferPixelFormatTypeKey as String:kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange]
-            var session: VTCompressionSession?
-            var supported = false
-            if VTCompressionSessionCreate(allocator:nil,width:1920,height:1080,codecType:kCMVideoCodecType_HEVC,
-                    encoderSpecification:spec as CFDictionary,imageBufferAttributes:pixels as CFDictionary,
-                    compressedDataAllocator:nil,outputCallback:nil,refcon:nil,compressionSessionOut:&session) == noErr,
-               let encoder = session {
-                supported = VTSessionSetProperty(encoder,key:kVTCompressionPropertyKey_ProfileLevel,
-                                                value:kVTProfileLevel_HEVC_Main10_AutoLevel) == noErr &&
-                            VTCompressionSessionPrepareToEncodeFrames(encoder) == noErr
-            }
-            if let session { VTCompressionSessionInvalidate(session) }
-            lines.append("HEVC Main 10 硬编初始化 · " + (supported ? "通过" : "不可用或正忙"))
+            lines.append("HEVC Main 10 硬编初始化 · " + encoderProbe(kCMVideoCodecType_HEVC, main10: true))
         }
         lines.append("\n视频 · 强制 CPU\n" + cpuHint)
         if NativeEngine.available {

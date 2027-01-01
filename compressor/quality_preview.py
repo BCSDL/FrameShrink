@@ -61,7 +61,7 @@ def sample(plan, device, start, directory, cancel, status):
                 and v["pix_fmt"] in ("yuv420p", "yuv420p10le"))
     source = str(v["index"])
     width, height = e.output_dimensions(plan)
-    resize = f"scale={width}:{height}:flags=lanczos," if (width, height) != (v["width"], v["height"]) else ""
+    resize = e.resize_filter(plan) + "," if plan.settings.width or plan.settings.height else ""
     fmt = v["pix_fmt"] if plan.settings.pixel_format == "source" else plan.settings.pixel_format
     def compare(vmaf):
         n = 3 if vmaf else 2

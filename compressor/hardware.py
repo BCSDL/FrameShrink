@@ -152,6 +152,9 @@ def _run(args: list[str], timeout: float = 12) -> subprocess.CompletedProcess[st
 
 
 def _resolve_executable(name: str) -> str:
+    from .components import EXTRAS, external
+    if name in EXTRAS:
+        return external(name)
     found = shutil.which(str(name))
     if found:
         return str(Path(found).resolve())
@@ -592,33 +595,41 @@ class ResourceGovernor:
             self._resume()
 
 
-def telemetry() -> dict[str, Any]:
-    """Return available system-wide measurements, never invented GPU values.
+def gpu_telemetry():
+    """Prefer the driver API. Keep a bounded CLI fallback for other setups."""
+    from .nvidia import nvml_readings
 
-    CPU first sampling may be zero. Unsupported NVIDIA readings are ``None``.
-    Other vendors remain absent until a supported telemetry API is available.
-    """
-    report: dict[str, Any] = {"timestamp": time.time(), "cpu_percent": None,
-                              "memory_percent": None, "gpus": []}
-    if psutil is not None:
-        report["cpu_percent"] = psutil.cpu_percent(interval=None)
-        report["memory_percent"] = psutil.virtual_memory().percent
+    readings = nvml_readings()
+    if readings:
+        return "NVML", readings
 
-    def number(value: str) -> float | None:
+    def number(value: str, maximum=math.inf) -> float | None:
         try:
-            return float(value)
+            parsed = float(value)
+            return parsed if math.isfinite(parsed) and 0 <= parsed <= maximum else None
         except ValueError:
             return None
 
     for row in _nvidia_rows(["index", "name", "utilization.gpu", "utilization.encoder",
-                             "memory.used", "memory.total"]):
+                             "memory.used", "memory.total", "utilization.decoder", "power.draw"]):
         try:
             index = int(row[0])
         except ValueError:
             continue
-        report["gpus"].append({
+        readings.append({
             "index": index, "name": row[1], "kind": "nvenc",
-            "gpu_percent": number(row[2]), "encoder_percent": number(row[3]),
+            "gpu_percent": number(row[2], 100), "encoder_percent": number(row[3], 100),
             "memory_used_mib": number(row[4]), "memory_total_mib": number(row[5]),
+            "decoder_percent": number(row[6], 100), "power_w": number(row[7]),
         })
+    return "nvidia-smi" if readings else None, readings
+
+
+def telemetry() -> dict[str, Any]:
+    """System-wide readings. CPU first sample may be zero. Unavailable metrics are None."""
+    report: dict[str, Any] = {"timestamp": time.time(), "cpu_percent": None, "memory_percent": None}
+    if psutil is not None:
+        report["cpu_percent"] = psutil.cpu_percent(interval=None)
+        report["memory_percent"] = psutil.virtual_memory().percent
+    report["gpu_source"], report["gpus"] = gpu_telemetry()
     return report

@@ -195,7 +195,8 @@ def download(update: Update, folder: Path, cancelled: Event, progress=lambda per
 
 def idle(parent, *, install=None):
     """Run the final handoff under the same lock as watched-folder admission."""
-    if any(getattr(parent, flag, False) for flag in ("busy", "analysis_active", "analysis_pending", "preview_active", "merge_active")):
+    if any(getattr(parent, flag, False) for flag in ("busy", "analysis_active", "analysis_pending", "preview_active",
+                                                    "merge_active", "component_active")):
         return False
     panel = getattr(parent, "watch_panel", None)
     runner = getattr(panel, "runner", None)

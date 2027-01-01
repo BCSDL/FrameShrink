@@ -70,6 +70,7 @@ ROOT = Path(__file__).resolve().parent
 parser = argparse.ArgumentParser()
 parser.add_argument("--studio", type=Path, default=os.environ.get("DEVECO_STUDIO_HOME", "C:/Program Files/Huawei/DevEco Studio"))
 parser.add_argument("--temp", type=Path, help="ASCII directory for DevEco build tools")
+parser.add_argument("--verify-only", action="store_true", help="Verify a staged build and clean it without publishing")
 args = parser.parse_args()
 studio = Path(args.studio).resolve()
 env = {**os.environ, "DEVECO_STUDIO_HOME": str(studio), "DEVECO_SDK_HOME": str(studio / "sdk"),
@@ -99,4 +100,14 @@ with package_work("harmony", args.temp) as work:
         actual = json.loads(package.read("module.json"))["app"]
     if any(actual.get(key) != expected[key] for key in ("versionCode", "versionName", "bundleName")):
         raise ValueError("The HAP and AppScope metadata differ.")
-    print(publish_hap(result, work))
+    version = hap_version(result)
+    with ZipFile(result) as package:
+        for abi in ("arm64-v8a", "x86_64"):
+            code = package.read(f"libs/{abi}/libfscodecs.so")
+            for symbol in (b"OH_AVSource_CreateWithFD", b"OH_AVDemuxer_ReadSampleBuffer",
+                           b"OH_AVMuxer_WriteSampleBuffer", b"OH_AVCodec_GetCapabilityByCategory"):
+                if symbol not in code:
+                    raise ValueError(f"Missing AVCodec Kit API {symbol!r} for {abi}")
+    print(f"Verified HarmonyOS {version} AVCodec Kit on arm64-v8a and x86_64")
+    if not args.verify_only:
+        print(publish_hap(result, work))

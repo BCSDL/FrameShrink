@@ -7,9 +7,20 @@ from .ffmpeg_setup import private_bin
 
 def main():
     task_args = list(sys.argv[1:])
-    # Bundled tools take precedence; a source checkout can use PATH.
+    if task_args == ["--query-nvenc"]:
+        from .nvenc_caps import report_stdout
+        return report_stdout()
+    from .components import selected, packages, intact
+    # A verified, explicitly installed engine is activated only on restart.
     base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[1]))
-    directories = [str(base / "bin")] if (base / "bin").is_dir() else []
+    override = selected("ffmpeg")
+    directories = [str(override)] if override else []
+    bundled = base / "bin"
+    spec = packages().get("ffmpeg")
+    bundle_bad = getattr(sys, "frozen", False) and spec is not None and not intact(bundled, spec)
+    invalid = bundle_bad and not override
+    if not bundle_bad and bundled.is_dir():
+        directories.append(str(bundled))
     installed = private_bin()
     if installed:
         directories.append(str(installed))
@@ -34,6 +45,8 @@ def main():
     if task_args == ["--verify-update"]:
         # Installer health check. Do not start any queues or access preferences.
         import subprocess
+        if spec and not intact(bundled, spec):
+            return 1
         for name in ("ffmpeg", "ffprobe"):
             subprocess.run([base / "bin" / (name + (".exe" if os.name == "nt" else "")), "-version"], capture_output=True,
                            check=True, timeout=20, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
@@ -47,6 +60,14 @@ def main():
             # Hold this handle until process exit, including after the UI closes.
             if not kernel.CreateMutexW(None, False, r"Local\FrameShrink.Installed"):
                 raise ctypes.WinError(ctypes.get_last_error())
+    if invalid:
+        from .component_dialog import offer_repair
+        if not offer_repair():
+            return 1
+        repaired = selected("ffmpeg")
+        if not repaired:
+            return 1
+        os.environ["PATH"] = str(repaired) + os.pathsep + os.environ["PATH"]
     window = MainWindow()
     available = app.primaryScreen().availableGeometry()
     window.resize(min(1270, available.width() - 40), min(930, available.height() - 70))

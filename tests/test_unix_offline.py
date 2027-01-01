@@ -10,6 +10,35 @@ from tools import artifact_cleanup as cleanup
 from tools import build_unix_offline as unix
 
 
+@pytest.mark.parametrize(("system", "relative", "lib"), [
+    ("darwin", "Contents/Frameworks", "libavcodec.62.dylib"),
+    ("linux", "_internal", "libavcodec.so.62"),
+])
+def test_reader_stays_with_libraries_after_packaging(monkeypatch, tmp_path, system, relative, lib):
+    from tools import build_native_scan as scan
+    monkeypatch.setattr(sys, "platform", system)
+    monkeypatch.setattr(scan, "NAME", "frameshrink-scan")
+    app = tmp_path / "FrameShrink.app"
+    (app / relative).mkdir(parents=True)
+    notices = app / ("Contents/Resources/notices" if system == "darwin" else "notices")
+    notices.mkdir(parents=True)
+    def build(work):
+        stage = work / scan.DIRECTORY
+        stage.mkdir()
+        for item in (lib, scan.NAME, "merge_verify.h", "NOTICE.txt", "ffmpeg.tar.xz"):
+            (stage / item).write_text(item)
+        return stage
+    checked = []
+    monkeypatch.setattr(scan, "portable", build)
+    monkeypatch.setattr(scan, "smoke", lambda path, work: checked.append(path))
+    unix.embed_reader(tmp_path, app)
+    target = app / relative / scan.DIRECTORY
+    assert checked == [target / scan.NAME]
+    assert {item.name for item in target.iterdir()} == {scan.NAME, lib}
+    assert {item.name for item in (notices / scan.DIRECTORY).iterdir()} == {
+        "merge_verify.h", "NOTICE.txt", "ffmpeg.tar.xz"}
+
+
 @pytest.mark.parametrize("endpoint,content,valid", [
     ("https://cdn.example.test/runtime", b"pinned", True),
     ("http://cdn.example.test/runtime", b"pinned", False),

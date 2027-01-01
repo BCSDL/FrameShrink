@@ -4,6 +4,13 @@ import AVFoundation
 
 @MainActor
 final class EditTests: XCTestCase {
+    func testHardwareProbeRequiresPreparationAndVerifiedHardware() {
+        XCTAssertEqual(CodecSupport.encoderStatus(prepared: false, hardware: true), "不可用或正忙")
+        XCTAssertEqual(CodecSupport.encoderStatus(prepared: true, hardware: nil), "无法确认")
+        XCTAssertEqual(CodecSupport.encoderStatus(prepared: true, hardware: false), "未使用硬件")
+        XCTAssertEqual(CodecSupport.encoderStatus(prepared: true, hardware: true), "支持")
+    }
+
     func testCompressedReaderReturnsAllMKVPictures() async throws {
         let src = try XCTUnwrap(Bundle(for: type(of: self)).url(forResource: "six", withExtension: "mkv"))
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

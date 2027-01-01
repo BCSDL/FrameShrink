@@ -41,6 +41,7 @@ def run_speed_job(plan, output_path, progress, cancel, device, telemetry):
         directory = Path(folder)
         candidate = directory / ("retimed" + plan.info.suffix)
         details = retime_media(plan.info, candidate, speed, max_fps=cap,
+                               audio_engine=settings.speed_audio_engine,
                                change_pitch=settings.speed_change_pitch, percent=settings.resource_percent,
                                progress=_part_progress(progress, 0., weight), cancel=cancel, telemetry=telemetry)
         elapsed = time.perf_counter() - start

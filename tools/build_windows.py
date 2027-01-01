@@ -15,14 +15,13 @@ from zipfile import ZipFile, ZIP_DEFLATED
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from compressor import __version__
+from compressor.components import WIN_ENGINE, intact
 from tools.artifact_cleanup import publish_files, scratch
 
 
 ISCC = ("https://github.com/jrsoftware/issrc/releases/download/is-7_1_1/innosetup-7.1.1-x64.exe",
         "8a5a6711c3766a6e5fb74f280ba0e3551e719ce94538d901fdbd1f8f9920b3f0")
-FFMPEG = ("https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-11-30-12-45/"
-          "ffmpeg-n9.1-7-gb19b76de55-win64-gpl-shared-9.1.zip",
-          "65b78c3dd8e2885e1ac98f8ff39ae04fde4d88e9373fe30f24b87a4644ff3df4")
+FFMPEG = (WIN_ENGINE.url, WIN_ENGINE.digest)
 ASSETS = ROOT / "packaging/desktop"
 
 
@@ -122,12 +121,10 @@ def add_media(work, app):
     dest = app / "_internal/bin"
     dest.mkdir()
     with ZipFile(archive) as z:
-        for name in ("ffmpeg.exe", "ffprobe.exe", "avcodec-63.dll", "avdevice-63.dll",
-                     "avfilter-12.dll", "avformat-63.dll", "avutil-61.dll",
-                     "swresample-7.dll", "swscale-10.dll"):
+        for name in WIN_ENGINE.files:
             with z.open(f"{archive.stem}/bin/{name}") as src, (dest / name).open("xb") as dst:
                 shutil.copyfileobj(src, dst)
-        if not _usable(dest):
+        if not intact(dest, WIN_ENGINE) or not _usable(dest):
             raise RuntimeError("FFmpeg pair failed")
         collect(app / "notices", dest / "ffmpeg.exe")
         (app / "notices/FFmpeg.txt").write_bytes(z.read(archive.stem + "/LICENSE.txt"))
@@ -154,7 +151,7 @@ def freeze(work, icon, scanner):
         root.mkdir()
         for name in ("frameshrink-scan.exe", "avformat-62.dll", "avcodec-62.dll", "avutil-60.dll",
                      "libwinpthread-1.dll", "LICENSE", "COPYING.LGPLv2.1", "mingw-notices.txt",
-                     "NOTICE.txt", "build_native_scan.py", "packet_scan.cpp", LIB + ".tar.xz"):
+                     "NOTICE.txt", "build_native_scan.py", "packet_scan.cpp", "merge_verify.h", LIB + ".tar.xz"):
             src = scanner / name
             if src.resolve(strict=True) != src or not src.is_file():
                 raise ValueError(src)

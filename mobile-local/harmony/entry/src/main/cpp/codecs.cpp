@@ -3,6 +3,10 @@
 #include <multimedia/player_framework/native_avcodec_base.h>
 #include <string>
 
+napi_value mediaTask(napi_env, napi_callback_info);
+napi_value stopMedia(napi_env, napi_callback_info);
+napi_value mediaProgress(napi_env, napi_callback_info);
+
 // Query both categories independently. The preferred codec on its own does
 // not tell us whether another implementation is available on this device.
 static std::string capabilities(const char *mime, bool encoder)
@@ -24,7 +28,8 @@ static napi_value report(napi_env env, napi_callback_info)
         {"AV1", "video/av01"}, {"VP9", "video/x-vnd.on2.vp9"},
         {"AAC", OH_AVCODEC_MIMETYPE_AUDIO_AAC}, {"MP3", OH_AVCODEC_MIMETYPE_AUDIO_MPEG},
         {"FLAC", OH_AVCODEC_MIMETYPE_AUDIO_FLAC}, {"Opus", OH_AVCODEC_MIMETYPE_AUDIO_OPUS},
-        {"Vorbis", OH_AVCODEC_MIMETYPE_AUDIO_VORBIS}
+        {"Vorbis", OH_AVCODEC_MIMETYPE_AUDIO_VORBIS}, {"ALAC", "audio/alac"},
+        {"AC-3", "audio/ac3"}, {"E-AC-3", "audio/eac3"}, {"PCM", "audio/raw"}
     };
     std::string text;
     for (const auto &item : list) {
@@ -40,8 +45,13 @@ static napi_value report(napi_env env, napi_callback_info)
 
 static napi_value init(napi_env env, napi_value exports)
 {
-    napi_property_descriptor item = {"report", nullptr, report, nullptr, nullptr, nullptr, napi_default, nullptr};
-    if (napi_define_properties(env, exports, 1, &item) != napi_ok) return nullptr;
+    napi_property_descriptor items[] = {
+        {"report", nullptr, report, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"mediaTask", nullptr, mediaTask, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"stopMedia", nullptr, stopMedia, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"mediaProgress", nullptr, mediaProgress, nullptr, nullptr, nullptr, napi_default, nullptr}
+    };
+    if (napi_define_properties(env, exports, 4, items) != napi_ok) return nullptr;
     return exports;
 }
 

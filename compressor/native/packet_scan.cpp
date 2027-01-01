@@ -1,5 +1,5 @@
 // Streaming packet inspector. Keep ffprobe's compact field order and precision.
-// No decoder or network inputs. The Python supervisor owns cancellation and retry.
+// Only --verify-merge enables decoding. No network inputs.
 #include <charconv>
 #include <cstdint>
 #include <cstdio>
@@ -19,7 +19,14 @@ extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
 #include <libavutil/avutil.h>
+#include <libavutil/mastering_display_metadata.h>
+#include <libavutil/sha.h>
+#include <libavutil/pixdesc.h>
+#include <libavutil/channel_layout.h>
 }
+#include <algorithm>
+#include <array>
+#include <map>
 
 namespace {
 using Byte = std::uint8_t;
@@ -215,7 +222,9 @@ static bool emit_dynamic(const AVPacket *pkt, const AVStream *st, std::string &r
     return std::fwrite(row.data(), 1, row.size(), stdout) == row.size();
 }
 
-static int packets(const char *path, bool dynamic) {
+#include "merge_verify.h"
+
+static int packets(const char *path, bool dynamic, bool verify) {
     av_log_set_level(AV_LOG_ERROR);
     AVFormatContext *in = nullptr;
     AVDictionary *options = nullptr;
@@ -229,6 +238,7 @@ static int packets(const char *path, bool dynamic) {
     auto release = [](AVPacket *packet) { av_packet_free(&packet); };
     std::unique_ptr<AVPacket, decltype(release)> packet(av_packet_alloc(), release);
     if (!packet || !in->pb || avformat_find_stream_info(in, nullptr) < 0) return 3;
+    if (verify) return verify_merge(in, packet.get());
     int video = -1;
     if (dynamic) {
         if (!in->iformat || !std::strstr(in->iformat->name, "matroska")) return 6;
@@ -266,18 +276,20 @@ static int packets(const char *path, bool dynamic) {
 #ifdef _WIN32
 int wmain(int argc, wchar_t **argv) {
     bool dynamic = argc == 3 && !lstrcmpW(argv[1], L"--dynamic");
-    if (!dynamic && argc != 2) return 1;
+    bool verify = argc == 3 && !lstrcmpW(argv[1], L"--verify-merge");
+    if (!dynamic && !verify && argc != 2) return 1;
     int n = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, argv[argc - 1], -1, nullptr, 0, nullptr, nullptr);
     if (n <= 0) return 1;
     std::vector<char> path(n);
     if (!WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, argv[argc - 1], -1, path.data(), n, nullptr, nullptr)) return 1;
     _setmode(_fileno(stdout), _O_BINARY);
-    return packets(path.data(), dynamic);
+    return packets(path.data(), dynamic, verify);
 }
 #else
 int main(int argc, char **argv) {
     bool dynamic = argc == 3 && !std::strcmp(argv[1], "--dynamic");
-    return argc == 2 || dynamic ? packets(argv[argc - 1], dynamic) : 1;
+    bool verify = argc == 3 && !std::strcmp(argv[1], "--verify-merge");
+    return argc == 2 || dynamic || verify ? packets(argv[argc - 1], dynamic, verify) : 1;
 }
 #endif
 #endif

@@ -5,7 +5,7 @@ from PySide6.QtCore import Qt, QThread, Signal, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QDialog, QFileDialog, QHBoxLayout, QHeaderView, QLabel,
-    QLineEdit, QPlainTextEdit, QProgressBar, QPushButton, QTableWidget,
+    QLineEdit, QMenu, QPlainTextEdit, QProgressBar, QPushButton, QTableWidget,
     QTableWidgetItem, QVBoxLayout,
 )
 
@@ -16,22 +16,27 @@ from .merge import compare_files, final_suffix, merge_files
 class MergeWorker(QThread):
     progress = Signal(float, str)
 
-    def __init__(self, parent, paths, output, settings=None, devices=()):
+    def __init__(self, parent, paths, output, settings=None, devices=(), *, mediainfo=False, inspect=None):
         super().__init__(parent)
         self.paths = tuple(paths)
         self.output = output
         self.settings, self.devices = settings, devices
+        self.mediainfo = mediainfo
+        self.inspect = inspect
         self.cancel = TaskControl(settings.resource_percent if settings else 100)
         self.message = ""
         self.success = False
 
     def run(self):
         try:
-            if self.output is None:
-                self.message = compare_files(self.paths, self.progress.emit, self.cancel)
+            if self.inspect:
+                from .media_inspection import inspect_dynamic
+                self.message = inspect_dynamic(self.paths[0], self.inspect, self.progress.emit, self.cancel)
+            elif self.output is None:
+                self.message = compare_files(self.paths, self.progress.emit, self.cancel, mediainfo=self.mediainfo)
             else:
                 self.message = merge_files(self.paths, self.output, self.progress.emit, self.cancel,
-                                           settings=self.settings, devices=self.devices)
+                                           settings=self.settings, devices=self.devices, mediainfo=self.mediainfo)
             self.success = True
         except Exception as exc:
             self.message = str(exc)
@@ -88,6 +93,19 @@ class MergeDialog(QDialog):
         self.table.setAlternatingRowColors(True)
         self.table.itemSelectionChanged.connect(self.refresh_controls)
         layout.addWidget(self.table, 3)
+        extras = QHBoxLayout()
+        self.mediainfo = QCheckBox("用 MediaInfo 追加核对各段轨道")
+        self.mediainfo.setToolTip("需要 MediaInfo CLI。额外检查不会替代完整校验，存在差异或工具不可用会停止。")
+        self.hdr_button = QPushButton("分析所选片段的 HDR…")
+        self.hdr_button.setToolTip("只读分析 HEVC 主视频轨，需要可选工具。")
+        menu = QMenu(self.hdr_button)
+        for title, tool in (("HDR10+ · hdr10plus_tool", "hdr10plus_tool"), ("Dolby Vision · dovi_tool", "dovi_tool")):
+            menu.addAction(title).triggered.connect(lambda checked=False, name=tool: self.start(False, name))
+        self.hdr_button.setMenu(menu)
+        extras.addWidget(self.mediainfo)
+        extras.addStretch()
+        extras.addWidget(self.hdr_button)
+        layout.addLayout(extras)
         self.chain = QCheckBox("合并后继续处理")
         self.chain.setVisible(self.settings is not None)
         if self.settings:
@@ -187,6 +205,8 @@ class MergeDialog(QDialog):
         self.btn_down.setEnabled(idle and 0 <= row < n - 1)
         self.btn_remove.setEnabled(idle and 0 <= row < n)
         self.btn_compare.setEnabled(idle and n >= 2)
+        self.mediainfo.setEnabled(idle)
+        self.hdr_button.setEnabled(idle and 0 <= row < n)
         self.btn_merge.setEnabled(idle and n >= 2 and bool(self.output_line.text().strip()))
         self.btn_cancel.setEnabled(not idle and not self.worker.cancel.is_set())
         self.btn_pause.setVisible(not idle)
@@ -238,8 +258,10 @@ class MergeDialog(QDialog):
     def open_output(self):
         QDesktopServices.openUrl(QUrl.fromLocalFile(self.last_folder))
 
-    def start(self, merge):
-        if self.worker is not None or len(self.paths) < 2:
+    def start(self, merge, inspect=None):
+        if self.worker is not None or (not inspect and len(self.paths) < 2):
+            return
+        if inspect and (merge or not 0 <= self.table.currentRow() < len(self.paths)):
             return
         output = self.output_line.text().strip() if merge else None
         settings = self.settings if merge and self.chain.isChecked() else None
@@ -256,7 +278,9 @@ class MergeDialog(QDialog):
             if settings.acceleration in ("gpu", "mixed") and not devices:
                 self.status.setText("没有可用的所选设备，请等待硬件检测完成或更换主界面的设备设置。")
                 return
-        self.worker = MergeWorker(self, self.paths, output, settings, devices)
+        selected = [self.paths[self.table.currentRow()]] if inspect else self.paths
+        self.worker = MergeWorker(self, selected, output, settings, devices,
+                                  mediainfo=self.mediainfo.isChecked(), inspect=inspect)
         if self.settings:
             self.worker.cancel.set_percent(self.settings.resource_percent)
         self.worker.progress.connect(self.update_progress)
@@ -278,7 +302,8 @@ class MergeDialog(QDialog):
         self.btn_pause.setText("暂停")
         if worker.success:
             self.progress_bar.setValue(1000)
-            self.status.setText("合并完成，已通过校验。" if worker.output else "对照完成。")
+            self.status.setText("HDR 分析完成。" if worker.inspect else
+                                "合并完成，已通过校验。" if worker.output else "对照完成。")
             if worker.output:
                 self.last_folder = str(Path(worker.output).expanduser().absolute().parent)
                 self.btn_open.show()

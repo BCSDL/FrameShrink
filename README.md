@@ -1,14 +1,16 @@
 # 帧度 FrameShrink
 
-[开发版功能、验证范围与使用说明](docs/development.md) · [可选原生扫描器](docs/native-scan.md)
+[开发版功能、验证范围与使用说明](docs/development.md) · [原生扫描器](docs/native-scan.md) · [0.2.19 组件与 HDR 六轨实测](docs/sdk-integration.md)
 
 中文视频压缩、变速、旋转镜像、原码流拆分与同规格合并工具。桌面版在本机使用 FFmpeg，可按严格的大小上限交付视频，或保留原画质。FrameShrink 原创源码采用 [MIT 许可证](LICENSE)，各依赖见 [第三方组件](THIRD_PARTY.md)。
 
 ## 下载与平台状态
 
-**[下载 0.2.18](https://github.com/BCSDL/FrameShrink/releases/tag/v0.2.18)**　[Windows 安装版](https://github.com/BCSDL/FrameShrink/releases/download/v0.2.18/FrameShrink-0.2.18-Windows-Setup.exe) · [免安装 ZIP](https://github.com/BCSDL/FrameShrink/releases/download/v0.2.18/FrameShrink-0.2.18-Windows-Portable.zip) · [macOS / Linux](docs/unix-offline.md)
+**[下载 0.2.19](https://github.com/BCSDL/FrameShrink/releases/tag/v0.2.19)**　[Windows 安装版](https://github.com/BCSDL/FrameShrink/releases/download/v0.2.19/FrameShrink-0.2.19-Windows-Setup.exe) · [免安装 ZIP](https://github.com/BCSDL/FrameShrink/releases/download/v0.2.19/FrameShrink-0.2.19-Windows-Portable.zip) · [macOS / Linux](docs/unix-offline.md)
 
-**[移动版 0.2.18](https://github.com/BCSDL/FrameShrink/releases/tag/v0.2.18)**　[Android 正式签名 APK](https://github.com/BCSDL/FrameShrink/releases/download/v0.2.18/FrameShrink-0.2.18-android-system-signed.apk) · [iPhone / iPad 安装说明](docs/IOS.md) · [鸿蒙未签名 HAP](https://github.com/BCSDL/FrameShrink/releases/download/v0.2.18/FrameShrink-HarmonyOS-unsigned.hap)
+**[移动版 0.2.19](https://github.com/BCSDL/FrameShrink/releases/tag/v0.2.19)**　[Android 正式签名 APK](https://github.com/BCSDL/FrameShrink/releases/download/v0.2.19/FrameShrink-0.2.19-android-system-signed.apk) · [iPhone / iPad 安装说明](docs/IOS.md) · [鸿蒙未签名 HAP](https://github.com/BCSDL/FrameShrink/releases/download/v0.2.19/FrameShrink-HarmonyOS-unsigned.hap)
+
+0.2.19 加入原生合并校验、硬件监测、组件修复与移动端设备能力检查。[六音轨实测与限制](docs/sdk-integration.md) · [变速、缩放与元数据](docs/media-inspection.md) · [鸿蒙原生处理](docs/harmony-avcodec.md)
 
 桌面版 0.2.17 优化了长视频的双卡分段调度。查看 [HEVC 10 位 HDR 实测记录](docs/bench-20261229/hybrid-long-20261230.json)。
 

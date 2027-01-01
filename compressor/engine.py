@@ -32,7 +32,7 @@ from .progress import ProgressEstimator
 from .journal import JobJournal
 from .control import TaskControl, FitControl
 from .pipeline import SOFTWARE, select_pipeline, decode_options
-from .calibration import MIN_SECONDS, calibrate, measured_retry_bitrate, vbv_buffer_seconds
+from .calibration import MIN_SECONDS, calibrate, measured_retry_bitrate, vbv_buffer_seconds, use_vbv
 
 CREATE_FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 _caps = None
@@ -66,13 +66,14 @@ def _lines(command, cancel=None, percent=100, cwd=None, *, timeout_seconds=None,
     """Cancelable streaming stdout with bounded stderr retained for diagnostics."""
     _check_cancel(cancel)
     from .native_scan import spawn_options
-    options = spawn_options(command) if "--dynamic" in command else {}
+    options = spawn_options(command) if "--dynamic" in command or "--verify-merge" in command else {}
     proc = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                             stdin=subprocess.DEVNULL, text=True, encoding="utf-8",
                             errors="replace", creationflags=CREATE_FLAGS, cwd=options.pop("cwd", cwd), **options)
     # Progress records must be delivered immediately, even when an encode is
     # slow. Bulk ffprobe/framehash output can use bounded batches instead.
-    bulk_output = "--dynamic" in command or "-show_packets" in command or "-show_frames" in command or "framemd5" in command or "framehash" in command
+    bulk_output = any(option in command for option in
+                      ("--dynamic", "--verify-merge", "-show_packets", "-show_frames", "framemd5", "framehash"))
     lines = queue.Queue(maxsize=8 if bulk_output else 256)
     errors = collections.deque(maxlen=80)
     done = threading.Event()
@@ -143,6 +144,16 @@ def _tool(name):
     if not found:
         raise RuntimeError(f"找不到 {name}，请将 FFmpeg 与 FFprobe 放入 bin 文件夹或 PATH。")
     return found
+
+
+def require_media_filter(name, cancel):
+    filters = set()
+    for line in _lines([_tool("ffmpeg"), "-hide_banner", "-filters"], cancel, timeout_seconds=15):
+        fields = line.split()
+        if len(fields) >= 2:
+            filters.add(fields[1])
+    if name not in filters:
+        raise RuntimeError(f"当前 FFmpeg 不含 {name} 滤镜，请更换引擎或改回默认设置。")
 
 
 def _side_data(info):
@@ -345,6 +356,15 @@ def output_dimensions(plan):
     return width or source_w, height or source_h
 
 
+def resize_filter(plan):
+    """Keep the preview reference and the actual resize on the same scaler."""
+    width, height = output_dimensions(plan)
+    if plan.settings.resize_engine == "libplacebo":
+        return (f"libplacebo=w={width}:h={height}:format={plan.info.video['pix_fmt']}:"
+                "upscaler=ewa_lanczos:downscaler=ewa_lanczos:apply_dolbyvision=0:apply_filmgrain=0")
+    return f"scale={width}:{height}:flags=lanczos"
+
+
 def build_command(plan, destination, encoder, pixel, device, bitrate, pass_number=0, stats="pass", preflight=False):
     first = pass_number == 1 or preflight
     device_args = device_options(device) if device and device.get("kind") != "cpu" else {"input_args": [], "encoder_args": []}
@@ -382,8 +402,8 @@ def build_command(plan, destination, encoder, pixel, device, bitrate, pass_numbe
         cmd += [f"-bsf:{slot}", f"{plan.video_codec}_metadata=chroma_sample_loc_type={location}"]
     filters = []
     if plan.settings.width or plan.settings.height:
-        width, height = output_dimensions(plan)
-        filters += [f"scale={width}:{height}:flags=lanczos", f"setsar={plan.info.video.get('sample_aspect_ratio', '1:1').replace(':', '/')}"]
+        filters.append(resize_filter(plan))
+        filters.append(f"setsar={plan.info.video.get('sample_aspect_ratio', '1:1').replace(':', '/')}")
     if plan.settings.frame_rate:
         filters += [f"fps={plan.settings.frame_rate}"]
     if filters:
@@ -510,6 +530,8 @@ def _rotation(stream):
 
 def verify_properties(plan, output_info, *, check_encode_origin=False):
     failures = []
+    if plan.settings.strict and output_info.raw.get("color_range_conflict"):
+        failures.append("输出封装色彩范围与实际解码画面冲突")
     if check_encode_origin and not plan.settings.frame_rate:
         # Encoding shifts a positive input origin to zero and keeps negative
         # decoder preroll. A common mux shift is invisible to relative A/V tests.
@@ -609,17 +631,21 @@ def verify_properties(plan, output_info, *, check_encode_origin=False):
     return failures
 
 
-def _timestamps(path, stream_index, cancel, percent, verified_dynamic=False):
+def _timestamps(path, stream_index, cancel, percent, verified_dynamic=False, expected_range=None):
     from .media import unsupported_side_data
     # ffprobe defaults to a single decoder thread, even when ffmpeg's
     # decoder uses automatic threading for the same stream.
     cmd = [_tool("ffprobe"), "-v", "error", "-threads", "auto", "-select_streams", str(stream_index),
-           "-show_frames", "-show_entries", "frame=best_effort_timestamp_time:frame_side_data=side_data_type", "-of", "compact=p=0:nk=0", str(path)]
+           "-show_frames", "-show_entries", "frame=best_effort_timestamp_time,color_range:frame_side_data=side_data_type", "-of", "compact=p=0:nk=0", str(path)]
     for line in _lines(cmd, cancel, percent):
         if unsupported_side_data(line.lower(), verified_dynamic):
             raise RuntimeError("完整帧扫描发现当前不支持保留的动态 HDR／立体元数据，未发布输出。")
         match = re.search(r"(?:^|\|)best_effort_timestamp_time=([+-]?[\d.]+)", line)
         if match:
+            if expected_range in ("tv", "pc"):
+                decoded = re.search(r"(?:^|\|)color_range=(tv|pc)(?:\||$)", line)
+                if decoded and decoded.group(1) != expected_range:
+                    raise RuntimeError("逐帧检查发现画面色彩范围与封装标签冲突，未发布输出。")
             yield float(match.group(1))
 
 
@@ -628,13 +654,15 @@ def _verify_frames(plan, output_info, cancel, progress, telemetry=None):
     estimator = ProgressEstimator(plan.info.duration, clock=clock,
                                   frame_total=plan.info.packet_counts.get(plan.info.video["index"], 0))
     last_update = clock()
+    expected_range = plan.info.video.get("color_range") if plan.settings.strict else None
     if plan.settings.frame_rate:
-        count = sum(1 for _ in _timestamps(output_info.path, output_info.video["index"], cancel, plan.settings.resource_percent))
+        count = sum(1 for _ in _timestamps(output_info.path, output_info.video["index"], cancel,
+                                             plan.settings.resource_percent, expected_range=expected_range))
         expected = float(Fraction(plan.settings.frame_rate))
         if count < 1 or abs(count / max(.001, plan.info.duration) - expected) > max(1, expected * .08):
             raise RuntimeError("高级帧率转换的实际帧数校验失败。")
         return count
-    extra = (True,) if getattr(plan, "dynamic_hdr", False) else ()
+    extra = (getattr(plan, "dynamic_hdr", False), expected_range)
     source = _timestamps(plan.info.path, plan.info.video["index"], cancel, plan.settings.resource_percent, *extra)
     output = _timestamps(output_info.path, output_info.video["index"], cancel, plan.settings.resource_percent, *extra)
     first_a = first_b = None
@@ -703,8 +731,18 @@ def verify_copied(plan, output_info, indices, mapping, cancel):
     from .trackclock import TrackClock
     with TrackClock(plan.info, output_info, mapping, indices) as clocks:
         pct = plan.settings.resource_percent
-        source = _packet_hashes(plan.info, indices, cancel, pct, clocks, False)
-        dest = _packet_hashes(output_info, [mapping[i] for i in indices], cancel, pct, clocks, True)
+        mapped = [mapping[i] for i in indices]
+        if pct == 100 and len(indices) > 1 and plan.info.duration >= 120 and (os.cpu_count() or 1) >= 4:
+            from concurrent.futures import ThreadPoolExecutor
+            # Separate input/output spools. Both readers exit before TrackClock
+            # closes its files, even on error or cancellation.
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                reader = pool.submit(_packet_hashes, plan.info, indices, cancel, pct, clocks, False)
+                dest = _packet_hashes(output_info, mapped, cancel, pct, clocks, True)
+                source = reader.result()
+        else:
+            source = _packet_hashes(plan.info, indices, cancel, pct, clocks, False)
+            dest = _packet_hashes(output_info, mapped, cancel, pct, clocks, True)
         for index in indices:
             if source.get(index) != dest.get(mapping[index]):
                 raise RuntimeError(f"校验失败：要求原样保留的流 {index} 数据发生变化，未发布输出。")
@@ -869,6 +907,8 @@ def _run_job(plan, output_path: str, progress: Callable, cancel=None, device=Non
     if plan.passthrough:
         from .delivery import deliver_copy
         return deliver_copy(plan, output, cancel, progress)
+    if plan.settings.resize_engine == "libplacebo" and (plan.settings.width or plan.settings.height):
+        require_media_filter("libplacebo", cancel)
     # Packet side data alone can miss mid-stream HEVC SEI on FFprobe-only hosts.
     # The full validation path checks decoded frames unless the output is retimed.
     if (plan.settings.strict and plan.info.video.get("codec_name") == "hevc"
@@ -908,7 +948,7 @@ def _run_job(plan, output_path: str, progress: Callable, cancel=None, device=Non
         work = None if plan.settings.resume_segments else resources.enter_context(
             tempfile.TemporaryDirectory(prefix=".frameshrink-", dir=output.parent))
         try:
-            if not plan.settings.resume_segments and target and plan.info.duration >= MIN_SECONDS and encoder.endswith("_nvenc") and not (
+            if not plan.settings.resume_segments and target and encoder.endswith("_nvenc") and use_vbv(plan) and not (
                     configuration and configuration["segments"]):
                 chosen_device = dict(chosen_device, bounded_vbr=True)
             # Parallel preparation already tested every selected pipeline.
@@ -966,6 +1006,10 @@ def _run_job(plan, output_path: str, progress: Callable, cancel=None, device=Non
         if calibration.get("bounded_vbr") is False:
             chosen_device["bounded_vbr"] = False
             progress(0, "三处试编均显著低于预算，采用可变码率以充分利用复杂场景所需空间。")
+        if chosen_device.get("bounded_vbr") and plan.info.duration < MIN_SECONDS:
+            message = "保留音轨占目标一半以上，使用原预算内的 NVENC 码率缓冲区，减少整片重试。"
+            warnings.append(message)
+            progress(0, message)
         bitrate = int(calibration["bitrate"])
         if checkpoint:
             bitrate = checkpoint.initial_bitrate(bitrate)

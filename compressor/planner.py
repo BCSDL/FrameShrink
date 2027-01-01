@@ -49,6 +49,8 @@ class Settings:
     orientation_method: str = "pixels"
     below_limit: str = "copy"
     scene_budget: bool = False
+    speed_audio_engine: str = "atempo"
+    resize_engine: str = "lanczos"
 
     @property
     def retiming(self) -> bool:
@@ -261,8 +263,14 @@ def _retime_plan(info: MediaInfo, settings: Settings) -> Plan:
         plan.notes.append(f"最高 {float(cap):.6g} fps，超过上限时按时间选帧。")
     else:
         plan.notes.append("保留全部原帧，优先复制视频码流并调整时间戳。")
-    if info.audios:
-        plan.notes.append("音轨同步变速，音高随速度变化。" if settings.speed_change_pitch else "音轨同步变速并保持原音高。")
+    if settings.speed_audio_engine not in {"atempo", "rubberband"}:
+        plan.errors.append("未知的音频变速引擎。")
+    if info.audios and speed != 1:
+        if settings.speed_change_pitch:
+            plan.notes.append("音轨同步变速，音高随速度变化。")
+        else:
+            name = "Rubber Band" if settings.speed_audio_engine == "rubberband" else "atempo"
+            plan.notes.append(f"使用 {name} 同步调整各音轨速度，保持原音高。")
     if combined:
         plan.notes.append("先变速，再按实际成品时长和轨道大小计算压缩方案。")
     return plan
@@ -309,6 +317,22 @@ def build_plan(info: MediaInfo, settings: Settings) -> Plan:
         plan.errors.append("质量值必须为 0–51；0 表示无损视频编码。")
     if not 0 <= settings.width <= 16384 or not 0 <= settings.height <= 16384:
         plan.errors.append("高级分辨率必须在 0–16384 之间，0 表示跟随源。")
+    if settings.resize_engine not in {"lanczos", "libplacebo"}:
+        plan.errors.append("未知的缩放引擎。")
+    elif settings.resize_engine == "libplacebo" and (settings.width or settings.height):
+        if settings.acceleration == "cpu":
+            plan.errors.append("libplacebo 缩放需要 Vulkan GPU。强制 CPU 时请选择 Lanczos。")
+        video = info.video or {}
+        if (video.get("color_transfer") not in {"bt709", "smpte170m", "bt470bg", "iec61966-2-1"}
+                or video.get("color_primaries") not in {"bt709", "smpte170m", "bt470bg"}
+                or video.get("color_space") not in {"bt709", "smpte170m", "bt470bg"}
+                or video.get("color_range") not in {"tv", "pc"}
+                or any(any(word in str(entry).lower() for word in ("hdr", "mastering display", "dolby", "dovi",
+                                                                  "content light", "2094")) for entry in info.side_data)):
+            plan.errors.append("libplacebo 仅支持已明确标记色彩的 SDR 素材。请保留原分辨率或选择 Lanczos。")
+        if settings.pixel_format != "source" or video.get("pix_fmt") not in {"yuv420p", "yuv420p10le"}:
+            plan.errors.append("libplacebo 当前要求保留源像素格式，支持 4:2:0 的 8 位或 10 位画面。")
+        plan.notes.append("仅缩放画面，使用 libplacebo 的 EWA Lanczos，Vulkan 设备由驱动选择。")
     if settings.frame_rate:
         try:
             positive_ratio(settings.frame_rate, "高级帧率")
@@ -339,6 +363,8 @@ def build_plan(info: MediaInfo, settings: Settings) -> Plan:
         plan.estimated_bytes = info.size
         plan.notes = ["原片已严格低于上限，直接复制并回读校验整个文件的 SHA-256，不重新编码。"]
         return plan
+    if settings.strict and info.raw.get("color_range_conflict"):
+        plan.errors.append("原片的封装色彩范围与解码画面冲突（全范围和有限范围），请先确认并修正标签，以免重编码改变明暗。")
     if info.packet_index.get('error') == '发现未支持的视频附加元数据':
         kinds = set(info.packet_index.get("metadata_types", ()))
         if (info.packet_index.get("scanner") == "native" and info.suffix == suffix == ".mkv"

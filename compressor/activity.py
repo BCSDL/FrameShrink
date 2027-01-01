@@ -19,7 +19,7 @@ from uuid import UUID
 
 import psutil
 
-from .hardware import _nvidia_rows
+from .hardware import gpu_telemetry
 
 
 @dataclass(frozen=True)
@@ -306,12 +306,11 @@ def _aggregate_gpu() -> float | None:
                 readings.append(float(path.read_text()))
             except (OSError, ValueError):
                 continue
-    for row in _nvidia_rows(["utilization.gpu", "utilization.encoder", "utilization.decoder"]):
-        for value in row:
-            try:
-                readings.append(float(value))
-            except ValueError:
-                continue
+    # Use aggregate driver load only when per-process attribution is unavailable.
+    # Encoder / decoder saturation may coexist with minimal 3D / compute use.
+    for gpu in gpu_telemetry()[1]:
+        readings.extend(gpu[field] for field in ("gpu_percent", "encoder_percent", "decoder_percent")
+                        if gpu[field] is not None)
     return max((v for v in readings if 0 <= v <= 100), default=None)
 
 

@@ -11,6 +11,17 @@ aiohttp (Apache-2.0) and its dependencies.
 - psutil: https://github.com/giampaolo/psutil/blob/master/LICENSE
 - FFmpeg: https://ffmpeg.org/legal.html
 
+## Optional desktop components
+
+The component manager uses [pinned packages and checksums](compressor/components.py).
+[MediaInfo CLI](https://mediaarea.net/MediaInfo),
+[hdr10plus_tool](https://github.com/quietvoid/hdr10plus_tool) and
+[dovi_tool](https://github.com/quietvoid/dovi_tool) run as separate, optional
+programs. Their archives are not bundled with the desktop application.
+Rubber Band and libplacebo are used through filters provided by the selected
+FFmpeg build. The NVIDIA monitor queries the installed driver. FrameShrink
+does not ship the NVIDIA drivers or SDK.
+
 ## Windows offline GUI packages
 
 The Windows Setup EXE and Portable ZIP contain the frozen GUI with Python,

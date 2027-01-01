@@ -110,17 +110,21 @@ final class DeviceCodecs {
         }
         throw unsupported(cpu,"AAC 编码");
     }
-    static List<MediaCodecInfo> videoEncoders(String mime,boolean cpu) {
+    static List<MediaCodecInfo> videoEncoders(String mime,boolean cpu,MediaCheck source) {
         List<MediaCodecInfo> out=new ArrayList<>();
+        // Never let a later Media3 query lose the preflight's depth and geometry.
+        // Audio-only edits must not silently start a video encoder.
+        if(source==null||!mime.equals(source.videoMime))return out;
         for(MediaCodecInfo info:devices())
-            if(info.isEncoder()&&selected(info,cpu)&&fits(info,mime,false,0,0,0,0))out.add(info);
+            if(info.isEncoder()&&selected(info,cpu)&&
+                    fits(info,mime,source.tenBit,source.width,source.height,0,0))out.add(info);
         return out;
     }
     static void configure(Context context,Transformer.Builder builder,boolean cpu,
-                          VideoEncoderSettings video,int audioRate) {
+                          VideoEncoderSettings video,int audioRate,MediaCheck source) {
         DefaultEncoderFactory.Builder factory=new DefaultEncoderFactory.Builder(context).setEnableFallback(false);
         if(video!=null)factory.setRequestedVideoEncoderSettings(video);
-        factory.setVideoEncoderSelector(mime->ImmutableList.copyOf(videoEncoders(mime,cpu)));
+        factory.setVideoEncoderSelector(mime->ImmutableList.copyOf(videoEncoders(mime,cpu,source)));
         if(audioRate>0)factory.setRequestedAudioEncoderSettings(new AudioEncoderSettings.Builder()
                 .setBitrate(audioRate).setProfile(CodecProfileLevel.AACObjectLC).build());
         DefaultEncoderFactory enc=factory.build();
