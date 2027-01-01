@@ -79,7 +79,8 @@ class WatchPanel(QObject):
     def manual(self):
         if self.runner:
             w = self.window
-            self.runner.set_flag(self.runner.manual, bool(w.analysis_active or w.analysis_pending or w.busy))
+            self.runner.set_flag(self.runner.manual, bool(w.analysis_active or w.analysis_pending or w.busy
+                                                          or getattr(w, "merge_active", False)))
 
     def toggle_pause(self):
         if self.runner:

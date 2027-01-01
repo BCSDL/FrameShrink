@@ -128,6 +128,24 @@ def main():
                 if gpu_check and not window.capabilities:
                     return
                 state["started"] = True
+                if "--bundle-merge" in task_args:
+                    from compressor.merge_dialog import MergeDialog
+                    timer.stop()
+                    dialog = MergeDialog(window, window.paths, window.output.text())
+                    dialog.show()
+                    dialog.chain.setChecked("--bundle-chain" in task_args)
+                    dialog.btn_merge.click()
+
+                    def wait_for_merge():
+                        if dialog.worker is not None:
+                            QTimer.singleShot(150, wait_for_merge)
+                            return
+                        (root / "merge-check.txt").write_text(dialog.report_area.toPlainText(), encoding="utf-8")
+                        dialog.close()
+                        window.close()
+
+                    wait_for_merge()
+                    return
                 window._start()
             elif state["started"] and not window.busy:
                 timer.stop()

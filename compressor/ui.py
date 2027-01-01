@@ -326,9 +326,11 @@ class MainWindow(QMainWindow):
         self.analysis_worker = self.encoding_worker = None
         self.analysis_active = False
         self.busy = False
+        self.merge_active = False
         self.previous_device_mode = "auto"
         self._construct()
         tools = self.menuBar().addMenu("工具")
+        self.merge_action = tools.addAction("同规格无损合并…", self._merge)
         tools.addAction("画质试编与逐帧对比…", self._quality_preview)
         tools.addSeparator()
         tools.addAction("检查桌面更新…", lambda: self._check_updates(False))
@@ -401,6 +403,10 @@ class MainWindow(QMainWindow):
         titles.addWidget(title)
         titles.addWidget(label("保留媒体规格 · 自动分配码率 · 输出后实测校验", "muted"))
         top.addLayout(titles, 1)
+        self.merge_button = QPushButton("合并视频…")
+        self.merge_button.setToolTip("独立打开同规格合并列表，可调整顺序，保留所有音视频原码流。")
+        self.merge_button.clicked.connect(self._merge)
+        top.addWidget(self.merge_button)
         self.hardware_label = label("● 正在实测硬件编码能力…", "accent")
         self.hardware_label.setMaximumWidth(410)
         self.hardware_label.setMinimumWidth(300)
@@ -672,6 +678,20 @@ class MainWindow(QMainWindow):
         self.hardware_label.setToolTip("\n".join(d.get("reason", "") for d in data.get("devices", [])))
         self.log.appendPlainText("设备检测：" + "；".join(d["name"] + " / " + ", ".join(d.get("encoders", [])) for d in data.get("devices", []) if d.get("usable")))
         self._preview()
+
+    def _merge(self):
+        if self.busy or self.merge_active:
+            return
+        from .merge_dialog import MergeDialog
+        dialog = MergeDialog(self, self.paths, self.output.text().strip())
+        self.merge_active = True
+        self.watch_panel.manual()
+        try:
+            dialog.exec()
+        finally:
+            self.merge_active = False
+            self.watch_panel.manual()
+            dialog.deleteLater()
 
     def _choose_files(self):
         paths, _ = QFileDialog.getOpenFileNames(self, "选择源视频", self.preferences.value("input_dir", ""), "视频 (*.mkv *.mp4 *.mov *.m4v *.webm *.avi *.ts *.m2ts);;所有文件 (*)")
@@ -1116,6 +1136,8 @@ class MainWindow(QMainWindow):
 
     def _set_busy(self, value):
         self.busy = value
+        self.merge_button.setEnabled(not value)
+        self.merge_action.setEnabled(not value)
         if value:
             self.control_timer.start()
         else:
@@ -1364,6 +1386,9 @@ class MainWindow(QMainWindow):
         self.add_files([url.toLocalFile() for url in event.mimeData().urls() if url.isLocalFile()])
 
     def closeEvent(self, event):
+        if self.merge_active:
+            event.ignore()
+            return
         self._save_queue()
         self.preferences.setValue("desktop_profile_v1", json.dumps(self._snapshot([]), ensure_ascii=False))
         watch_running = self.watch_panel.shutdown()

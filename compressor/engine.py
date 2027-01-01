@@ -62,7 +62,7 @@ def _check_cancel(cancel):
         raise Cancelled("任务已取消，原文件未改动。")
 
 
-def _lines(command, cancel=None, percent=100, cwd=None, *, timeout_seconds=None):
+def _lines(command, cancel=None, percent=100, cwd=None, *, timeout_seconds=None, fail_on_stderr=False):
     """Cancelable streaming stdout with bounded stderr retained for diagnostics."""
     _check_cancel(cancel)
     from .native_scan import spawn_options
@@ -124,7 +124,7 @@ def _lines(command, cancel=None, percent=100, cwd=None, *, timeout_seconds=None)
                 yield line.rstrip("\r\n")
         code = proc.wait()
         readers[1].join(timeout=2)
-        if code:
+        if code or (fail_on_stderr and errors):
             raise RuntimeError("FFmpeg / FFprobe 处理失败：\n" + "\n".join(errors)[-8000:])
     finally:
         done.set()
